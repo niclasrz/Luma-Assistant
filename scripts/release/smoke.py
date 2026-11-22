@@ -23,7 +23,7 @@ def smoke(output: str) -> None:
 
     results = {}
     app = QApplication([])
-    app.setApplicationName("Luma")
+    app.setApplicationName("Luma Assistant")
     results["resources"] = not QIcon(str(resource_path("assets", "luma_icon.png"))).isNull()
     results["keywords"] = resource_path("audio", "keywords.txt").is_file()
     results["calculator"] = process_command("calculate 8 + 4") == "Result: 12"

@@ -17,4 +17,4 @@ mkdir -p build/release
 "$PYTHON" -m pip freeze > build/release/environment.txt
 git rev-parse HEAD > build/release/commit.txt
 "$PYTHON" scripts/release/build_info.py
-printf 'BUILT: dist/Luma.app\n'
+printf 'BUILT: dist/LumaAssistant.app\n'
