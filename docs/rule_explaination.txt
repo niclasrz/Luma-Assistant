@@ -1,0 +1,5 @@
+Luma follows this simple Python package convention:
+
+Each Python package directory contains an `__init__.py` file.
+
+The file may be empty. Its main purpose here is to mark the directory explicitly as a Python package.

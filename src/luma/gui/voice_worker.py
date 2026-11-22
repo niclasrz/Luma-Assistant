@@ -1,0 +1,128 @@
+"""Record audio and process spoken commands outside the GUI thread."""
+
+import logging
+import re
+import sqlite3
+from pathlib import Path
+
+import numpy as np
+from PySide6.QtCore import QObject, QThread, Signal
+
+from luma.audio.microphone import record_audio
+from luma.audio.speech_to_text import transcribe_audio
+from luma.core.command import Intent
+from luma.core.controller import process_command
+from luma.nlu.router import route_command
+from luma.paths import database_path
+from luma.search.matcher import AmbiguousFiles, can_open_indexed
+
+
+def _strip_wake_prefix(text: str) -> str:
+    return re.sub(r"^(?:hey )?luma(?:[,.!:]\s*|\s+)", "", text, flags=re.IGNORECASE).strip()
+
+
+def _german_hint(text: str) -> bool:
+    words = set(text.casefold().split())
+    return bool(words & {"bitte", "datei", "wie", "ist", "das", "wetter", "rechne", "öffne", "draussen"})
+
+
+class VoiceWorker(QThread):
+    files_ready = Signal(object)
+    file_opened = Signal(object, object)
+    selection_ready = Signal(object, str)
+    processing_started = Signal()
+    transcript_ready = Signal(str)
+    result_ready = Signal(str)
+    error_occurred = Signal(str)
+
+    def __init__(
+        self, microphone_name: str | None = None, *,
+        selection_context: object | None = None, audio: np.ndarray | None = None,
+    ) -> None:
+        super().__init__()
+        self.microphone_name = microphone_name
+        self.selection_context = selection_context
+        self.audio = audio
+
+    def run(self) -> None:
+        try:
+            audio = self.audio if self.audio is not None else record_audio(
+                device_name=self.microphone_name,
+                stop_requested=self.isInterruptionRequested,
+            )
+            if self.isInterruptionRequested():
+                return
+            self.processing_started.emit()
+
+            used_german = False
+            try:
+                transcript = transcribe_audio(audio)
+            except ValueError:
+                used_german = True
+                transcript = transcribe_audio(audio, language="de")
+
+            if self.isInterruptionRequested():
+                return
+
+            if self.audio is not None:
+                transcript = _strip_wake_prefix(transcript)
+                if not transcript or transcript.casefold().rstrip(".!?") == "luma":
+                    self.result_ready.emit("No command detected after the wake word.")
+                    return
+            if self.selection_context is not None:
+                self.selection_ready.emit(self.selection_context, transcript)
+                return
+
+            if (not used_german and route_command(transcript).intent is Intent.UNKNOWN
+                    and _german_hint(transcript)):
+                # A second transcription pass is an optional improvement.
+                # An error on the second pass must not discard a valid first result.
+                try:
+                    german_transcript = transcribe_audio(audio, language="de")
+                except Exception:
+                    logging.getLogger(__name__).debug("Optional German transcription failed", exc_info=True)
+                else:
+                    if self.audio is not None:
+                        german_transcript = _strip_wake_prefix(german_transcript)
+                    if route_command(german_transcript).intent is not Intent.UNKNOWN:
+                        transcript = german_transcript
+
+            if self.isInterruptionRequested():
+                return
+            self.transcript_ready.emit(transcript)
+            response = process_command(transcript, source="voice", on_file_opened=self.file_opened.emit)
+            if self.isInterruptionRequested():
+                return
+            self.result_ready.emit(response)
+        except AmbiguousFiles as error:
+            if not self.isInterruptionRequested():
+                self.files_ready.emit(error.search)
+        except InterruptedError:
+            return
+        except Exception as error:
+            logging.getLogger(__name__).debug("Voice processing failed", exc_info=True)
+            if not self.isInterruptionRequested():
+                self.error_occurred.emit(str(error))
+
+
+class FileOpenWorker(QThread):
+    result_ready = Signal(str)
+
+    opened = Signal(object)
+
+    def __init__(self, path: Path, parent: QObject | None = None, *, db_path: Path | None = None):
+        super().__init__(parent)
+        self.path = path
+        self.db_path = db_path
+
+    def run(self) -> None:
+        from luma.actions.files import open_file_error
+        try:
+            db = self.db_path if self.db_path is not None else database_path()
+            error = (open_file_error(self.path) if can_open_indexed(self.path, db)
+                     else f"File is no longer available in the approved index: {self.path}")
+        except (OSError, sqlite3.Error) as exc:
+            error = str(exc)
+        if error is None:
+            self.opened.emit(self.path)
+        self.result_ready.emit(error or f"Opened file: {self.path}")

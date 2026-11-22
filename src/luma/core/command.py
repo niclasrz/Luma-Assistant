@@ -1,0 +1,31 @@
+import re
+from dataclasses import dataclass
+from enum import Enum
+
+
+class Intent(Enum):
+    OPEN_FILE = "open_file"
+    CALCULATE = "calculate"
+    WEATHER = "weather"
+    UNKNOWN = "unknown"
+
+
+@dataclass
+class Command:
+    intent: Intent
+    target: str | None = None
+
+
+def file_selection_command(text: str) -> int | str | None:
+    words = " ".join(re.findall(r"\w+", text.casefold()))
+    actions = {
+        "cancel": "cancel", "abbrechen": "cancel",
+        "show newer files": "newer", "neuere dateien anzeigen": "newer",
+        "show older files": "older", "ältere dateien anzeigen": "older",
+    }
+    if words in actions:
+        return actions[words]
+    ordinal = re.fullmatch(r"(?:the )?(first|second|third|1|2|3)(?: one| file)?", words)
+    if ordinal:
+        return {"first": 0, "second": 1, "third": 2, "1": 0, "2": 1, "3": 2}[ordinal[1]]
+    return None

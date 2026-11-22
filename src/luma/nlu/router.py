@@ -1,0 +1,116 @@
+import re
+
+from rapidfuzz.distance import DamerauLevenshtein
+
+from luma.actions.calculator import calculate
+from luma.core.command import Command, Intent
+from luma.weather.recognition import weather_period
+
+OPEN_PREFIXES = (
+    "open ",
+    "öffne ",
+)
+
+OPEN_PREFIXES_WITHOUT_SPACE = (
+    "öffne",
+)
+
+CALCULATE_PREFIXES = (
+    "calculate ",
+    "berechne ",
+    "rechne ",
+)
+
+
+def route_command(text: str) -> Command:
+    cleaned = text.strip()
+
+    # Ignore empty input.
+    if not cleaned:
+        return Command(
+            intent=Intent.UNKNOWN,
+            target=None,
+        )
+
+    # Normalize only for case-insensitive prefix matching.
+    lowered = cleaned.lower()
+
+    # Recognize both English and German file-opening commands.
+    for prefix in OPEN_PREFIXES:
+        if lowered.startswith(prefix):
+            target = cleaned[len(prefix):].strip()
+
+            if not target:
+                return Command(
+                    intent=Intent.UNKNOWN,
+                    target=None,
+                )
+
+            return Command(
+                intent=Intent.OPEN_FILE,
+                target=target,
+            )
+
+    # Speech transcription may omit the space after the German prefix.
+    for prefix in OPEN_PREFIXES_WITHOUT_SPACE:
+        if lowered.startswith(prefix):
+            target = cleaned[len(prefix):].strip()
+
+            if not target:
+                return Command(
+                    intent=Intent.UNKNOWN,
+                    target=None,
+                )
+
+            return Command(
+                intent=Intent.OPEN_FILE,
+                target=target,
+            )
+
+    # Calculation command prefixes in English and German.
+    for prefix in CALCULATE_PREFIXES:
+        if lowered.startswith(prefix):
+            expression = cleaned[len(prefix):].strip()
+
+            if expression.lower() == "kurz":
+                expression = ""
+            elif expression.lower().startswith("kurz "):
+                expression = expression[5:].strip()
+
+            if not expression:
+                return Command(
+                    intent=Intent.UNKNOWN,
+                    target=None,
+                )
+
+            return Command(
+                intent=Intent.CALCULATE,
+                target=expression,
+            )
+
+    parts = cleaned.split(maxsplit=1)
+    if len(parts) == 2:
+        word, expression = parts
+        if expression.lower().startswith("kurz "):
+            expression = expression[5:].strip()
+        if (
+            word.isalpha()
+            and any(
+                DamerauLevenshtein.distance(word.lower(), prefix.strip(), score_cutoff=1) == 1
+                for prefix in CALCULATE_PREFIXES
+            )
+            and calculate(expression) is not None
+        ):
+            return Command(intent=Intent.CALCULATE, target=expression)
+
+    if re.fullmatch(
+        r"(?:the )?(?:(?:newest|latest|oldest) .+\.\w+|.+(?: file|\.\w+) from (?:today|yesterday))",
+        cleaned.rstrip("?!.,"), re.IGNORECASE,
+    ):
+        return Command(intent=Intent.OPEN_FILE, target=cleaned)
+
+    period = weather_period(cleaned)
+    if period is not None:
+        return Command(intent=Intent.WEATHER, target=period)
+
+    return Command(intent=Intent.UNKNOWN, target=None)

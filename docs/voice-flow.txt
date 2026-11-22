@@ -1,0 +1,38 @@
+Wake word "Luma" / click orb
+               |
+               v
+          WorkerManager
+               |
+               v
+           VoiceWorker
+               |
+               v
+         Microphone + VAD
+               |
+               v
+         Whisper (STT)
+               |
+               v
+           Controller
+               |
+               v
+             Router
+               |
+        Intent recognized?
+           /         \
+          YES         NO
+           |           |
+           |       Local model fallback
+           |           |
+           |         Validator
+           |           |
+           +-----+-----+
+                 |
+                 v
+         Controller / action
+                 |
+                 v
+           Result and log
+                 |
+                 v
+                GUI

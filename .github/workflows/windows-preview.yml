@@ -1,0 +1,83 @@
+name: Windows CI and preview
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Python 3.12 x64
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Install Luma and test tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Compile Python modules
+        run: python -m compileall -q src
+      - name: Prepare allowed test workspace
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\Documents" | Out-Null
+      - name: Run Windows and platform-neutral tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pytest --basetemp="$env:USERPROFILE\Documents\LumaAssistantPytest" -q tests/test_windows_compat.py tests/test_command.py tests/test_router.py tests/test_calculator.py tests/test_controller.py tests/test_ai_interpreter.py tests/test_ai_validator.py tests/test_weather.py tests/test_weather_service.py tests/test_weather_formatter.py tests/test_files.py tests/test_indexer.py tests/test_database.py tests/test_matcher.py tests/test_catalog.py tests/test_microphone.py tests/test_voice_worker.py tests/test_desktop_setup.py
+      - name: Install PyInstaller
+        run: python -m pip install "pyinstaller>=6.12,<7"
+      - name: Package unsigned Luma.exe
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --clean --onedir --windowed --name LumaAssistant --paths src `
+            --add-data "src/luma/assets/luma_icon.png;luma/assets" `
+            --add-data "src/luma/audio/keywords.txt;luma/audio" `
+            --hidden-import luma.audio.windows_stt `
+            --hidden-import luma.windows_models `
+            --hidden-import luma.ai.gguf_backend `
+            --hidden-import luma.location.windows `
+            --collect-all faster_whisper `
+            --collect-all ctranslate2 `
+            --collect-all sherpa_onnx `
+            --collect-all av `
+            --exclude-module mlx `
+            --exclude-module mlx_lm `
+            --exclude-module mlx_whisper `
+            scripts/release/entry.py
+      - name: Smoke test packaged GUI startup
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $exe = (Resolve-Path "dist/LumaAssistant/LumaAssistant.exe").Path
+          $process = Start-Process -FilePath $exe -PassThru
+          try {
+            Start-Sleep -Seconds 8
+            $process.Refresh()
+            if ($process.HasExited) {
+              throw "Luma.exe exited during startup (exit code $($process.ExitCode))."
+            }
+          } finally {
+            $process.Refresh()
+            if (-not $process.HasExited) {
+              Stop-Process -Id $process.Id -Force
+            }
+          }
+      - name: Upload Windows preview files
+        uses: actions/upload-artifact@v4
+        with:
+          name: LumaAssistant-Windows-preview
+          path: dist/LumaAssistant/
+          if-no-files-found: error
+          retention-days: 14

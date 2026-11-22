@@ -1,0 +1,31 @@
+Text input             GUI / voice
+     |                      |
+     |                 WorkerManager
+     |                      |
+     |                  VoiceWorker
+     |                      |
+     |                   Whisper
+     |                      |
+     +-----------+----------+
+                 |
+             Controller
+                 |
+               Router
+                 |
+          Intent recognized?
+            /         \
+           YES         NO
+            |           |
+            |      Local model fallback
+            |           |
+            |        Validator
+            |           |
+            +-----+-----+
+                  |
+              Controller
+                  |
+            Execute action
+                  |
+            Result and log
+                  |
+             Terminal / GUI

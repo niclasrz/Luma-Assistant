@@ -1,0 +1,92 @@
+from collections import deque
+from collections.abc import Callable
+
+import numpy as np
+import sherpa_onnx
+import sounddevice as sd
+
+from luma.audio.microphone import record_from_stream
+from luma.models import WAKE_FILES, wake_directory
+from luma.paths import resource_path
+
+KEYWORDS_FILE = resource_path("audio", "keywords.txt")
+
+
+def create_keyword_spotter() -> sherpa_onnx.KeywordSpotter:
+    """Create the keyword spotter used for wake-word detection."""
+
+    model_dir = wake_directory()
+    tokens, encoder, decoder, joiner = (str(model_dir / filename) for filename in WAKE_FILES)
+    return sherpa_onnx.KeywordSpotter(
+        tokens=tokens,
+        encoder=encoder,
+        decoder=decoder,
+        joiner=joiner,
+        keywords_file=str(KEYWORDS_FILE),
+        num_threads=1,
+        sample_rate=16000,
+        max_active_paths=4,
+        keywords_score=3.0,
+        keywords_threshold=0.10,
+        provider="cpu",
+    )
+
+
+def listen_for_wake_word(
+    device_name: str | None = None,
+    stop_requested: Callable[[], bool] | None = None,
+    capture: Callable[[np.ndarray], None] | None = None,
+    detected: Callable[[], None] | None = None,
+) -> bool:
+    """Listen until the wake word is detected or listening is interrupted."""
+
+    spotter = create_keyword_spotter()
+    sherpa_stream = spotter.create_stream()
+
+    sample_rate = 16000
+    block_duration = 0.1
+    block_size = int(sample_rate * block_duration)
+
+    device = device_name if device_name else None
+    recent = deque(maxlen=3)
+
+    with sd.InputStream(
+        device=device,
+        samplerate=sample_rate,
+        channels=1,
+        dtype="float32",
+        blocksize=block_size,
+    ) as audio_stream:
+        while True:
+            if stop_requested is not None and stop_requested():
+                raise InterruptedError(
+                    "Wake word listening interrupted."
+                )
+
+            chunk, _ = audio_stream.read(block_size)
+            audio_chunk = chunk.flatten()
+            recent.append(audio_chunk)
+
+            sherpa_stream.accept_waveform(
+                sample_rate,
+                audio_chunk,
+            )
+
+            while spotter.is_ready(sherpa_stream):
+                spotter.decode_stream(
+                    sherpa_stream
+                )
+
+                result = spotter.get_result(
+                    sherpa_stream
+                )
+
+                if result:
+                    if detected is not None:
+                        detected()
+                    if capture is not None:
+                        capture(record_from_stream(
+                            audio_stream, block_size, sample_rate,
+                            stop_requested=stop_requested, prebuffer=recent,
+                        ))
+                    return True

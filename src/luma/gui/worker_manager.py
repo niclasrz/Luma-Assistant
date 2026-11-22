@@ -1,0 +1,256 @@
+"""Coordinate the microphone workers and orderly shutdown.
+
+Alle Methoden dieser QObject-Klasse werden im GUI-Thread aufgerufen. Die
+Worker senden ausschliesslich Qt-Signale; sie greifen nie direkt auf Widgets zu.
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QObject, Signal, Slot
+
+from luma.gui.voice_worker import VoiceWorker
+from luma.gui.wake_word_worker import WakeWordWorker
+
+
+class WorkerManager(QObject):
+    """Own the active voice and wake-word worker references."""
+
+    files_ready = Signal(object)
+    file_opened = Signal(object, object)
+    selection_ready = Signal(object, str)
+    listening_started = Signal()
+    processing_started = Signal()
+    transcript_ready = Signal(str)
+    result_ready = Signal(str)
+    voice_error = Signal(str)
+    wake_word_error = Signal(str)
+    shutdown_finished = Signal()
+
+    def __init__(
+        self,
+        microphone_name: str | None = None,
+        wake_word_enabled: bool = False,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.voice_worker: VoiceWorker | None = None
+        self.wake_word_worker: WakeWordWorker | None = None
+        self.microphone_name = microphone_name
+        self.wake_word_enabled = wake_word_enabled
+        self._shutting_down = False
+        self._shutdown_emitted = False
+        self._pending_voice_start = False
+        self._wake_failed = False
+        self._wake_stopping = False
+        self.selection_context = None
+        self._wake_audio = None
+
+    def activate(self) -> None:
+        """Called once after the main window is displayed."""
+        if self.wake_word_enabled:
+            self._start_wake_worker()
+
+    def start_voice(self) -> None:
+        """Request a recording; wait for wake-word listening to stop if needed."""
+        if self._shutting_down or self.voice_worker is not None:
+            return
+        if self._pending_voice_start:
+            return
+        self._pending_voice_start = True
+        if self.wake_word_worker is not None:
+            self._request_stop_wake()
+            return
+        self._launch_pending_voice()
+
+    def set_selection_context(self, context):
+        previous = self.selection_context
+        self.selection_context = context
+        if previous is not None and previous is not context:
+            self._pending_voice_start = False
+            if self.voice_worker is not None and self.voice_worker.selection_context is previous:
+                self.voice_worker.requestInterruption()
+        if context is not None:
+            self._request_stop_wake()
+        elif not self._pending_voice_start:
+            self._start_wake_worker()
+
+    def set_wake_word_enabled(self, enabled: bool) -> None:
+        if self._shutting_down:
+            return
+        self.wake_word_enabled = enabled
+        if not enabled:
+            self._request_stop_wake()
+            return
+        self._wake_failed = False  # bewusste Reaktivierung erlaubt Retry
+        if self.voice_worker is None and not self._pending_voice_start:
+            self._start_wake_worker()
+
+    def set_microphone(self, name: str | None) -> None:
+        """Apply the new device selection when the next worker starts."""
+        if self._shutting_down or name == self.microphone_name:
+            return
+        self.microphone_name = name
+        self._wake_failed = False  # A new device permits another wake-word attempt.
+        if self.wake_word_worker is not None:
+            self._request_stop_wake()
+            # The finished signal restarts listening with the new device.
+        elif self.voice_worker is None and self.wake_word_enabled:
+            self._start_wake_worker()
+
+    def request_shutdown(self) -> None:
+        """Request cancellation without blocking the GUI event loop."""
+        if self._shutting_down:
+            return
+        self._shutting_down = True
+        self._pending_voice_start = False
+        self._request_stop_wake()
+        if self.voice_worker is not None:
+            self.voice_worker.requestInterruption()
+        self._finish_shutdown_if_possible()
+
+    def _request_stop_wake(self) -> None:
+        if self._wake_audio is not None:
+            self._wake_audio = None
+            self._pending_voice_start = False
+        worker = self.wake_word_worker
+        if worker is not None:
+            self._wake_stopping = True
+            worker.requestInterruption()
+
+    def _launch_pending_voice(self) -> None:
+        if self._shutting_down or not self._pending_voice_start:
+            return
+        if self.voice_worker is not None or self.wake_word_worker is not None:
+            return
+
+        self._pending_voice_start = False
+        wake_capture = self._wake_audio is not None
+        worker = VoiceWorker(microphone_name=self.microphone_name,
+                             selection_context=self.selection_context, audio=self._wake_audio)
+        self._wake_audio = None
+        worker.file_opened.connect(self._on_file_opened)
+        worker.selection_ready.connect(self._on_selection_ready)
+        worker.files_ready.connect(self._on_files_ready)
+        worker.processing_started.connect(self._on_processing_started)
+        worker.transcript_ready.connect(self._on_transcript_ready)
+        worker.result_ready.connect(self._on_result_ready)
+        worker.error_occurred.connect(self._on_voice_error)
+        worker.finished.connect(self._on_voice_finished)
+        worker.finished.connect(worker.deleteLater)
+        self.voice_worker = worker  # Store the worker reference before it can finish.
+        if not wake_capture:
+            self.listening_started.emit()
+        worker.start()
+
+    def _start_wake_worker(self) -> None:
+        if self._shutting_down or not self.wake_word_enabled or self._wake_failed or self.selection_context is not None:
+            return
+        if self.voice_worker is not None or self._pending_voice_start:
+            return
+        if self.wake_word_worker is not None:
+            return  # A finished worker still counts until its signal is handled.
+
+        worker = WakeWordWorker(microphone_name=self.microphone_name)
+        worker.wake_word_detected.connect(self._on_wake_detected)
+        worker.audio_ready.connect(self._on_wake_audio)
+        worker.command_timed_out.connect(self._on_wake_command_timeout)
+        worker.error_occurred.connect(self._on_wake_error)
+        worker.finished.connect(self._on_wake_finished)
+        worker.finished.connect(worker.deleteLater)
+        self.wake_word_worker = worker
+        self._wake_stopping = False
+        worker.start()
+
+    @Slot(object, object)
+    def _on_file_opened(self, search, path):
+        if not self._shutting_down and self.sender() is self.voice_worker:
+            self.file_opened.emit(search, path)
+
+    @Slot(object, str)
+    def _on_selection_ready(self, context, transcript):
+        if not self._shutting_down and context is self.selection_context and self.sender() is self.voice_worker:
+            self.selection_ready.emit(context, transcript)
+
+    @Slot(object)
+    def _on_files_ready(self, paths):
+        if not self._shutting_down and self.sender() is self.voice_worker:
+            self.files_ready.emit(paths)
+
+    @Slot()
+    def _on_processing_started(self) -> None:
+        if not self._shutting_down and self.sender() is self.voice_worker:
+            self.processing_started.emit()
+
+    @Slot(str)
+    def _on_transcript_ready(self, transcript: str) -> None:
+        if not self._shutting_down and self.sender() is self.voice_worker:
+            self.transcript_ready.emit(transcript)
+
+    @Slot(str)
+    def _on_result_ready(self, result: str) -> None:
+        if not self._shutting_down and self.sender() is self.voice_worker:
+            self.result_ready.emit(result)
+
+    @Slot(str)
+    def _on_voice_error(self, error: str) -> None:
+        if not self._shutting_down and self.sender() is self.voice_worker:
+            self.voice_error.emit(error)
+
+    @Slot()
+    def _on_voice_finished(self) -> None:
+        if self.sender() is not self.voice_worker:
+            return
+        self.voice_worker = None
+        if self._shutting_down:
+            self._finish_shutdown_if_possible()
+        elif self._pending_voice_start:
+            self._launch_pending_voice()
+        elif self.wake_word_enabled:
+            self._start_wake_worker()
+
+    @Slot()
+    def _on_wake_detected(self) -> None:
+        if self._shutting_down or not self.wake_word_enabled or self._wake_stopping:
+            return
+        if self.sender() is not self.wake_word_worker:
+            return
+        self.listening_started.emit()
+
+    @Slot(object)
+    def _on_wake_audio(self, audio):
+        if (self.sender() is self.wake_word_worker and not self._shutting_down
+                and not self._wake_stopping and self.wake_word_enabled and self.selection_context is None):
+            self._wake_audio = audio
+            self._pending_voice_start = True
+
+    @Slot()
+    def _on_wake_command_timeout(self):
+        if self.sender() is self.wake_word_worker and not self._shutting_down and not self._wake_stopping:
+            self.result_ready.emit("No command detected after the wake word.")
+
+    @Slot(str)
+    def _on_wake_error(self, error: str) -> None:
+        if self.sender() is not self.wake_word_worker or self._shutting_down or self._wake_stopping:
+            return
+        self._wake_failed = True
+        self.wake_word_error.emit(error)
+
+    @Slot()
+    def _on_wake_finished(self) -> None:
+        if self.sender() is not self.wake_word_worker:
+            return
+        self.wake_word_worker = None
+        if self._shutting_down:
+            self._finish_shutdown_if_possible()
+        elif self._pending_voice_start:
+            self._launch_pending_voice()
+        elif self.wake_word_enabled:
+            self._start_wake_worker()
+
+    def _finish_shutdown_if_possible(self) -> None:
+        if not self._shutting_down or self._shutdown_emitted:
+            return
+        if self.voice_worker is not None or self.wake_word_worker is not None:
+            return
+        self._shutdown_emitted = True
+        self.shutdown_finished.emit()

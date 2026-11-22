@@ -1,0 +1,35 @@
+Weather command (GUI / terminal)
+              |
+              v
+          Controller
+              |
+              v
+        WeatherService
+              |
+      +-------+-------+
+      |               |
+      v               v
+LocationProvider  WeatherProvider
+      |               |
+      v               v
+macOS: CoreLocation  OpenMeteoProvider
+Windows: saved           |
+latitude/longitude      v
+      |              Open-Meteo API
+      |                  |
+      +---------+--------+
+                |
+                v
+          Weather data
+                |
+                v
+      Select requested day
+                |
+                v
+         WeatherFormatter
+                |
+                v
+          Result and log
+                |
+                v
+          GUI / terminal

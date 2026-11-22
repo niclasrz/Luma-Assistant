@@ -1,0 +1,32 @@
+Text / Whisper
+       |
+       v
+   Controller
+       |
+       v
+     Router
+       |
+       v
+Intent recognized?
+  |           |
+  YES         NO
+  |           |
+Execute    Local LLM
+action        |
+              v
+          Parse JSON
+              |
+              v
+          Validator
+              |
+              v
+        Valid command?
+              |
+              v
+          Controller
+              |
+              v
+        Execute action
+              |
+              v
+         Result and log

@@ -1,0 +1,37 @@
+macOS Core Location flow
+
+get_location()
+    |
+    v
+reset()
+    |
+    v
+setup_manager()
+    |
+    v
+ensure_authorized()
+    |-- not determined -> request permission -> pump RunLoop
+    |-- denied/restricted -> LocationError
+    '-- authorized
+    |
+    v
+request_fix()
+    |
+    v
+requestLocation()
+    |
+    v
+Delegate callback
+    |-- location -> _result
+    '-- error -> _error
+    |
+    v
+Event
+    |
+    v
+Return location
+    |
+    v
+_cleanup() always runs
+
+Windows uses a separate WindowsLocationProvider: it reads manually configured latitude and longitude instead of Core Location.

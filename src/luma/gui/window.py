@@ -1,0 +1,484 @@
+"""The Luma window: widgets, menus, and status presentation."""
+
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QCloseEvent,
+    QFont,
+    QIcon,
+    QKeySequence,
+    QMoveEvent,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialogButtonBox,
+    QLabel,
+    QMainWindow,
+    QMenuBar,
+    QMessageBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from luma.gui.context_menu import LumaContextMenu
+from luma.gui.file_selection import FileSelectionDialog
+from luma.gui.index_manager import IndexManager
+from luma.gui.model_setup import ModelSetupDialog
+from luma.gui.orb import OrbState, OrbWidget
+from luma.gui.response_view import ResponseDialog
+from luma.gui.setup import SetupDialog
+from luma.gui.voice_worker import FileOpenWorker
+from luma.gui.window_settings import RESPONSE_DURATIONS, WindowSettings
+from luma.gui.worker_manager import WorkerManager
+from luma.paths import database_path, resource_path
+from luma.search.catalog import configured
+from luma.search.matcher import FileSearch
+
+WINDOW_WIDTH = 240
+WINDOW_HEIGHT = 125
+
+
+class LumaWindow(QMainWindow):
+    """GUI shell; WorkerManager owns the microphone and worker lifecycle."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._closing = False
+        self._shutdown_complete = False
+        self._last_response: str | None = None
+        self._response_view: ResponseDialog | None = None
+        self._index_dialog: ResponseDialog | None = None
+
+        self.file_worker: FileOpenWorker | None = None
+        self._file_dialog: FileSelectionDialog | None = None
+        self._file_context: object | None = None
+        self._file_recovery: FileSearch | None = None
+        self._index_stopped = False
+        self.index_status = "Index not configured."
+        self.index_manager = IndexManager(database_path(), self)
+        self.index_manager.status.connect(self._on_index_status)
+        self.index_manager.stopped.connect(self._on_index_stopped)
+        self.window_settings = WindowSettings()
+        preferences = self.window_settings.load()
+        self.response_seconds = preferences.response_seconds
+        self.manager = WorkerManager(
+            microphone_name=preferences.microphone_name,
+            wake_word_enabled=preferences.wake_word_enabled,
+            parent=self,
+        )
+
+        self._configure_window(preferences.always_on_top)
+        self._build_ui()
+        self._configure_timer()
+        self._build_menu(preferences.always_on_top, preferences.wake_word_enabled)
+        self._connect_manager()
+        self._build_application_menu()
+        # Reconcile device selection if startup detects a disconnected microphone.
+        if self.context_menu.microphone_name != self.manager.microphone_name:
+            self._set_microphone(self.context_menu.microphone_name)
+        self.window_settings.restore_position(self)
+        QTimer.singleShot(0, self._start_services)
+
+    def _build_application_menu(self) -> None:
+        self.application_menu = QMenuBar()
+        self.application_menu.setNativeMenuBar(True)
+        menu = self.application_menu.addMenu("Luma")
+        about = menu.addAction("About Luma")
+        about.setMenuRole(QAction.MenuRole.AboutRole)
+        about.triggered.connect(
+            lambda: QMessageBox.about(self, "About Luma", "Luma Assistant 0.1.0 (development)\nLocal voice-controlled desktop assistant")
+        )
+        setup = menu.addAction("Model Setup…")
+        setup.triggered.connect(lambda: ModelSetupDialog(self).exec())
+        settings = menu.addAction("Setup and Indexed Folders…")
+        settings.triggered.connect(self._show_setup)
+        status = menu.addAction("Index Status…")
+        status.triggered.connect(self._show_index_status)
+        rebuild = menu.addAction("Rebuild File Index")
+        rebuild.triggered.connect(lambda: self.index_manager.schedule(rebuild=True))
+        cancel = menu.addAction("Cancel Indexing")
+        cancel.triggered.connect(self.index_manager.cancel)
+        duration_menu = menu.addMenu("Response Duration")
+        group = QActionGroup(duration_menu)
+        for seconds in RESPONSE_DURATIONS:
+            action = duration_menu.addAction(f"{seconds} seconds" if seconds else "Until dismissed")
+            action.setCheckable(True)
+            action.setChecked(seconds == self.response_seconds)
+            group.addAction(action)
+            action.triggered.connect(lambda checked=False, value=seconds: self._set_response_seconds(value))
+        dismiss = menu.addAction("Dismiss Response")
+        dismiss.setShortcut(QKeySequence("Esc"))
+        dismiss.triggered.connect(self._dismiss_response)
+        self.addAction(dismiss)
+        quit_action = menu.addAction("Quit Luma")
+        quit_action.setMenuRole(QAction.MenuRole.QuitRole)
+        quit_action.setShortcut(QKeySequence.StandardKey.Quit)
+        quit_action.triggered.connect(self._quit_luma)
+
+    def _start_services(self):
+        if self._closing:
+            return
+        if not configured(self.index_manager.db_path):
+            self._show_setup()
+        if not self._closing:
+            self.index_manager.start()
+            self.manager.activate()
+
+    def _show_setup(self):
+        if self._closing or self.index_manager.worker is not None:
+            QMessageBox.information(self, "File Index", "Wait for indexing to finish before changing folders.")
+            return
+        for widget in QApplication.allWidgets():
+            if isinstance(widget, (SetupDialog, ModelSetupDialog)) and widget.isVisible():
+                widget.raise_()
+                return
+        dialog = SetupDialog(self.index_manager.db_path, self)
+        if dialog.exec() == SetupDialog.DialogCode.Accepted:
+            self.index_manager.schedule(resume=True)
+
+    def _on_index_status(self, message):
+        self.index_status = message
+        self.orb.setToolTip(message)
+        if self._index_dialog is not None:
+            self._index_dialog.output.setPlainText(message)
+
+    def _show_index_status(self):
+        if self._index_dialog is not None:
+            self._index_dialog.raise_()
+            return
+        dialog = ResponseDialog(self.index_status, self)
+        dialog.setWindowTitle("File Index")
+        dialog.buttons.addButton("Cancel Indexing", QDialogButtonBox.ButtonRole.ActionRole).clicked.connect(
+            self.index_manager.cancel
+        )
+        dialog.finished.connect(self._index_status_closed)
+        self._index_dialog = dialog
+        dialog.show()
+
+    def _index_status_closed(self):
+        self._index_dialog = None
+
+    def _choose_file(self, search: FileSearch) -> None:
+        if self._closing or self.file_worker is not None:
+            return
+        if self._file_dialog is not None:
+            self._file_dialog.raise_()
+            return
+        self._dismiss_response()
+        dialog = FileSelectionDialog(search, self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self._file_dialog = dialog
+        self._file_context = object()
+        self.manager.set_selection_context(self._file_context)
+        dialog.listen_requested.connect(self.manager.start_voice)
+        dialog.finished.connect(lambda result: self._file_choice_finished(dialog, result))
+        self._return_to_idle()
+        dialog.show()
+
+    def _file_choice_finished(self, dialog: FileSelectionDialog, result: int) -> None:
+        self._file_dialog = None
+        self._file_context = None
+        if not self._closing:
+            self.manager.set_selection_context(None)
+        if self._closing or result != FileSelectionDialog.DialogCode.Accepted or dialog.selected is None:
+            self._return_to_idle()
+            return
+        self._file_recovery = None
+        worker = FileOpenWorker(dialog.selected.path, self, db_path=self.index_manager.db_path)
+        self.file_worker = worker
+        search = dialog.search
+        worker.opened.connect(lambda path: self._remember_file_search(search, path))
+        worker.result_ready.connect(self._on_result_ready)
+        worker.finished.connect(self._file_open_finished)
+        worker.start()
+
+    def _remember_file_search(self, search: FileSearch, opened: Path) -> None:
+        remaining = tuple(match for match in search.matches if match.path != opened)
+        self._file_recovery = FileSearch(remaining) if remaining else None
+
+    def _recover_file(self) -> None:
+        if self._file_recovery is not None:
+            self._choose_file(self._file_recovery)
+
+    def _on_file_selection_voice(self, context, transcript: str) -> None:
+        if self._file_dialog is not None and context is self._file_context:
+            self._file_dialog.listen.setEnabled(True)
+            self._file_dialog.handle_voice(transcript)
+            self._return_to_idle()
+
+    def _file_open_finished(self) -> None:
+        worker = self.file_worker
+        if worker is None:
+            return
+        self.file_worker = None
+        worker.deleteLater()
+        if self._closing:
+            self.close()
+
+    def _on_index_stopped(self):
+        self._index_stopped = True
+        if self._shutdown_complete:
+            QTimer.singleShot(0, self.close)
+
+    def _configure_window(self, always_on_top: bool) -> None:
+        self.setWindowTitle("Luma Assistant")
+        self.setFixedSize(WINDOW_WIDTH, WINDOW_HEIGHT)
+        self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
+        self.setWindowFlag(Qt.WindowType.NoDropShadowWindowHint)
+        if always_on_top:
+            self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setStyleSheet("background: transparent;")
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def _build_ui(self) -> None:
+        central = QWidget()
+        central.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setCentralWidget(central)
+        layout = QVBoxLayout(central)
+        layout.setContentsMargins(0, 4, 0, 4)
+        layout.setSpacing(0)
+
+        self.orb = OrbWidget()
+        self.orb.clicked.connect(self.manager.start_voice)
+        layout.addWidget(self.orb, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        self.status_label = QLabel()
+        self.status_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        font = QFont("Helvetica Neue")
+        font.setPointSizeF(12.0)
+        font.setWeight(QFont.Weight.Normal)
+        self.status_label.setFont(font)
+        self.status_label.setStyleSheet(
+            "QLabel { color: rgba(248, 250, 255, 245); background: transparent; }"
+        )
+        self.status_label.hide()
+        layout.addWidget(self.status_label, alignment=Qt.AlignmentFlag.AlignCenter)
+
+    def _configure_timer(self) -> None:
+        self.responding_timer = QTimer(self)
+        self.responding_timer.setSingleShot(True)
+        self.responding_timer.timeout.connect(self._dismiss_response)
+
+    def _build_menu(self, always_on_top: bool, wake_word_enabled: bool) -> None:
+        self.context_menu = LumaContextMenu(
+            self,
+            always_on_top=always_on_top,
+            wake_word_enabled=wake_word_enabled,
+            microphone_name=self.manager.microphone_name,
+        )
+        self.context_menu.always_on_top_changed.connect(self._set_always_on_top)
+        self.context_menu.wake_word_changed.connect(self._set_wake_word)
+        self.context_menu.microphone_changed.connect(self._set_microphone)
+        self.context_menu.quit_requested.connect(self._quit_luma)
+        self.context_menu.show_result_requested.connect(self._show_last_result)
+        if sys.platform == "win32":
+            self.context_menu.menu.addSeparator()
+            self.context_menu.menu.addAction("Model Setup…").triggered.connect(
+                lambda: ModelSetupDialog(self).exec()
+            )
+            self.context_menu.menu.addAction("Setup and Indexed Folders…").triggered.connect(
+                self._show_setup
+            )
+            self.context_menu.menu.addAction("Index Status…").triggered.connect(
+                self._show_index_status
+            )
+        self.orb.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.orb.customContextMenuRequested.connect(self._show_context_menu)
+
+    def _connect_manager(self) -> None:
+        self.manager.files_ready.connect(self._choose_file)
+        self.manager.file_opened.connect(self._remember_file_search)
+        self.manager.selection_ready.connect(self._on_file_selection_voice)
+        self.manager.listening_started.connect(self._on_listening_started)
+        self.manager.processing_started.connect(self._on_processing_started)
+        self.manager.transcript_ready.connect(self._on_transcript_ready)
+        self.manager.result_ready.connect(self._on_result_ready)
+        self.manager.voice_error.connect(self._on_voice_error)
+        self.manager.wake_word_error.connect(self._on_wake_word_error)
+        self.manager.shutdown_finished.connect(self._on_shutdown_finished)
+
+    def show_status(self, text: str) -> None:
+        self.status_label.setToolTip(text)
+        first_line = text.partition("\n")[0]
+        self.status_label.setText(
+            self.status_label.fontMetrics().elidedText(
+                first_line, Qt.TextElideMode.ElideRight, WINDOW_WIDTH - 16
+            )
+        )
+        self.status_label.show()
+
+    def hide_status(self) -> None:
+        self.status_label.clear()
+        self.status_label.setToolTip("")
+        self.status_label.hide()
+
+    def _show_context_menu(self, position: QPoint) -> None:
+        self.context_menu.show_at(self.orb, position)
+
+    def _set_wake_word(self, enabled: bool) -> None:
+        self.window_settings.save_wake_word(enabled)
+        self.manager.set_wake_word_enabled(enabled)
+
+    def _set_microphone(self, name: object) -> None:
+        microphone = name if isinstance(name, str) and name else None
+        self.window_settings.save_microphone(microphone)
+        self.manager.set_microphone(microphone)
+
+    def _set_always_on_top(self, enabled: bool) -> None:
+        position = self.pos()
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, enabled)
+        self.show()
+        self.move(position)
+        if enabled:
+            self.raise_()
+        self.window_settings.save_always_on_top(enabled)
+
+    def _on_listening_started(self) -> None:
+        self._file_recovery = None
+        if self._file_dialog is not None:
+            self._file_dialog.listen.setEnabled(False)
+            self._file_dialog.status.setText("Listening for your selection…")
+        self._dismiss_response()
+        self.orb.set_state(OrbState.LISTENING)
+        self.hide_status()
+
+    def _on_processing_started(self) -> None:
+        self.orb.set_state(OrbState.PROCESSING)
+        self.show_status("Transcribing...")
+
+    def _on_transcript_ready(self, _transcript: str) -> None:
+        self.show_status("Processing command...")
+
+    def _on_result_ready(self, result: str) -> None:
+        self._last_response = result
+        self.context_menu.set_result_available(True)
+        self.orb.set_state(OrbState.RESPONDING)
+        self.show_status(result)
+        self._close_response_view()
+        if self._file_recovery is not None or "\n" in result or self.status_label.text() != result:
+            self._show_last_result(automatic=True)
+        self._restart_response_timer()
+
+    def _on_voice_error(self, error: str) -> None:
+        if self._file_dialog is not None:
+            self._file_dialog.listen.setEnabled(True)
+            self._file_dialog.status.setText(error)
+            self._return_to_idle()
+            return
+        self.orb.set_state(OrbState.RESPONDING)
+        self.show_status("Voice processing failed")
+        self.status_label.setToolTip(error)
+        QMessageBox.warning(self, "Voice processing failed", error)
+        self._restart_response_timer()
+
+    def _on_wake_word_error(self, error: str) -> None:
+        self.orb.set_state(OrbState.RESPONDING)
+        self.show_status("Wake Word unavailable")
+        self.status_label.setToolTip(error)
+        QMessageBox.warning(self, "Wake Word unavailable", error)
+        self._restart_response_timer()
+
+    def _show_last_result(self, automatic=False) -> None:
+        if self._last_response is None:
+            return
+        if self._response_view is not None:
+            self._response_view.raise_()
+            return
+        dialog = ResponseDialog(self._last_response, self)
+        if self._file_recovery is not None:
+            action = dialog.buttons.addButton("Not the right file?", QDialogButtonBox.ButtonRole.ActionRole)
+            action.clicked.connect(self._recover_file)
+        if automatic:
+            dialog.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        dialog.finished.connect(lambda: self._response_view_closed(dialog, automatic))
+        self._response_view = dialog
+        dialog.show()
+
+    def _response_view_closed(self, dialog, automatic):
+        if self._response_view is dialog:
+            self._response_view = None
+            if automatic:
+                self._dismiss_response()
+
+    def _close_response_view(self):
+        dialog, self._response_view = self._response_view, None
+        if dialog is not None:
+            dialog.close()
+
+    def _restart_response_timer(self):
+        self.responding_timer.stop()
+        if self.response_seconds:
+            self.responding_timer.start(self.response_seconds * 1000)
+
+    def _set_response_seconds(self, seconds):
+        self.window_settings.save_response_seconds(seconds)
+        self.response_seconds = seconds
+        if self.orb.state is OrbState.RESPONDING:
+            self._restart_response_timer()
+
+    def _dismiss_response(self):
+        self.responding_timer.stop()
+        self._close_response_view()
+        if self.orb.state is OrbState.RESPONDING:
+            self._return_to_idle()
+
+    def _return_to_idle(self) -> None:
+        self.orb.set_state(OrbState.IDLE)
+        self.hide_status()
+
+    def _quit_luma(self) -> None:
+        for widget in QApplication.allWidgets():
+            if isinstance(widget, ModelSetupDialog) and widget.worker is not None:
+                QMessageBox.information(self, "Model installation", "Wait for the model download to finish before quitting.")
+                return
+        if self._closing:
+            return
+        self._closing = True
+        for widget in QApplication.allWidgets():
+            if isinstance(widget, (SetupDialog, ModelSetupDialog, FileSelectionDialog)):
+                widget.reject()
+        self._dismiss_response()
+        if self._index_dialog is not None:
+            self._index_dialog.close()
+        self.index_manager.shutdown()
+        self.manager.request_shutdown()
+
+    def _on_shutdown_finished(self) -> None:
+        self._shutdown_complete = True
+        if self._index_stopped:
+            QTimer.singleShot(0, self.close)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if self._shutdown_complete and self._index_stopped and self.file_worker is None:
+            event.accept()
+            return
+        event.ignore()
+        QTimer.singleShot(0, self._quit_luma)
+
+    def moveEvent(self, event: QMoveEvent) -> None:
+        self.window_settings.save_position(self.pos())
+        super().moveEvent(event)
+
+
+def main() -> None:
+    app = QApplication(sys.argv)
+    app.setApplicationName("Luma Assistant")
+    app.setApplicationVersion("1.0.0")
+    icon_path = resource_path("assets", "luma_icon.png")
+    app.setWindowIcon(QIcon(str(icon_path)))
+    window = LumaWindow()
+    window.show()
+    window.raise_()
+    window.activateWindow()
+    window.setFocus()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
