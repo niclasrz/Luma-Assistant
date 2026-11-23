@@ -1,8 +1,15 @@
 from pathlib import Path
 
 import pytest
+from PySide6.QtWidgets import QApplication
 
 from luma import paths
+
+
+@pytest.fixture(scope="session")
+def app() -> QApplication:
+    instance = QApplication.instance()
+    return instance if isinstance(instance, QApplication) else QApplication([])
 
 
 @pytest.fixture(autouse=True)

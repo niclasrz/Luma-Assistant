@@ -6,10 +6,20 @@ import logging
 import sqlite3
 import time
 
-from PySide6.QtCore import QSettings, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import (
+    QIODevice,
+    QSaveFile,
+    QSettings,
+    Qt,
+    QThread,
+    QTimer,
+    QUrl,
+    Signal,
+)
 from PySide6.QtGui import QDesktopServices, QPalette, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QCheckBox,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -27,6 +37,7 @@ from luma.ai.backend import LocalRuntimeUnavailableError
 from luma.ai.chat import local_chat_reply
 from luma.ai.context import ContextLimitError
 from luma.gui.model_setup import ModelSetupDialog
+from luma.gui.speech_player import SpeechPlayer
 from luma.knowledge import Citation, trusted_source_url
 from luma.memory.conversations import MAX_MESSAGE_LENGTH, ConversationStore, Message
 from luma.paths import APPLICATION_NAME
@@ -98,6 +109,8 @@ class ChatPanel(QWidget):
         self._stream_started = False
         self._model_notice = ""
         self.settings = QSettings(APPLICATION_NAME, APPLICATION_NAME)
+        self.speech = SpeechPlayer(self)
+        self._last_reply = ""
 
         layout = QVBoxLayout(self)
         heading = QLabel("Local Assistant")
@@ -123,12 +136,27 @@ class ChatPanel(QWidget):
         left = QWidget()
         left_layout = QVBoxLayout(left)
         left_layout.addWidget(QLabel("Conversations"))
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search conversations")
+        self.search.setAccessibleName("Search conversations")
+        self.search.setClearButtonEnabled(True)
+        self.search.setMaxLength(120)
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(150)
+        self._search_timer.timeout.connect(self._refresh)
+        self.search.textChanged.connect(lambda _text: self._search_timer.start())
+        left_layout.addWidget(self.search)
         self.conversations = QListWidget()
+        self.conversations.setAccessibleName("Saved conversations")
         self.conversations.currentItemChanged.connect(self._select_conversation)
         left_layout.addWidget(self.conversations)
         self.new_button = QPushButton("New conversation")
         self.new_button.clicked.connect(self._new)
         left_layout.addWidget(self.new_button)
+        self.export_button = QPushButton("Export conversation…")
+        self.export_button.clicked.connect(self._export)
+        left_layout.addWidget(self.export_button)
         self.delete_button = QPushButton("Delete conversation")
         self.delete_button.clicked.connect(self._delete)
         left_layout.addWidget(self.delete_button)
@@ -143,7 +171,14 @@ class ChatPanel(QWidget):
         self.transcript.setPlaceholderText("Ask a general question using a local model.")
         right_layout.addWidget(self.transcript)
         self.status = QLabel()
+        self.status.setWordWrap(True)
         right_layout.addWidget(self.status)
+        self.read_button = QPushButton("Read reply aloud")
+        self.read_button.setEnabled(False)
+        self.read_button.clicked.connect(self._toggle_speech)
+        self.speech.active_changed.connect(self._update_read_button)
+        self.speech.unavailable.connect(self.status.setText)
+        right_layout.addWidget(self.read_button, alignment=Qt.AlignmentFlag.AlignRight)
         input_row = QHBoxLayout()
         self.question = QLineEdit()
         self.question.setPlaceholderText("Ask Luma…")
@@ -171,15 +206,17 @@ class ChatPanel(QWidget):
         ModelSetupDialog(self).exec()
 
     def _refresh(self) -> None:
+        entries = self.store.list_conversations(self.search.text())
         self.conversations.blockSignals(True)
         self.conversations.clear()
-        for conv in self.store.list_conversations():
+        for conv in entries:
             item = QListWidgetItem(conv.title)
             item.setData(Qt.ItemDataRole.UserRole, conv.id)
             self.conversations.addItem(item)
             if conv.id == self.active_id:
                 self.conversations.setCurrentItem(item)
         self.conversations.blockSignals(False)
+        self.export_button.setEnabled(self.active_id is not None and not self.busy)
 
     def _select_conversation(self, current: QListWidgetItem | None, previous: QListWidgetItem | None) -> None:
         if current is None or self.busy:
@@ -189,17 +226,34 @@ class ChatPanel(QWidget):
             return
         self.active_id = identifier
         self._show_messages()
+        self.export_button.setEnabled(True)
 
     def _show_messages(self) -> None:
         self.transcript.clear()
+        self._last_reply = ""
         if self.active_id is None:
+            self._update_read_button()
             return
         for message in self.store.messages(self.active_id, limit=100):
             name = "You" if message.role == "user" else "Luma"
+            if message.role == "assistant":
+                self._last_reply = message.content
             self._append_text(f"{name}: {message.content}")
             if message.citation is not None:
                 self._append_text(f"Source · {message.citation.title}", citation=message.citation)
             self._append_text("")
+        self._update_read_button()
+
+    def _toggle_speech(self) -> None:
+        if self.speech.active:
+            self.speech.stop()
+        elif self._last_reply and not self.busy:
+            self.speech.play(self._last_reply, str(self.settings.value("speech/language", "")))
+
+    def _update_read_button(self, _active: bool = False) -> None:
+        active = self.speech.active
+        self.read_button.setText("Stop speaking" if active else "Read reply aloud")
+        self.read_button.setEnabled(active or bool(self._last_reply and not self.busy))
 
     def _append_text(self, text: str, *, new_line: bool = True, citation: Citation | None = None) -> None:
         cursor = self.transcript.textCursor()
@@ -225,8 +279,35 @@ class ChatPanel(QWidget):
             return
         self.active_id = None
         self.conversations.setCurrentRow(-1)
-        self.transcript.clear()
+        self.speech.stop()
+        self._show_messages()
+        self.export_button.setEnabled(False)
         self.question.setFocus()
+
+    def _export(self) -> None:
+        if self.busy or self.active_id is None:
+            return
+        path, _filter = QFileDialog.getSaveFileName(
+            self, "Export conversation", "Luma conversation.txt", "Text files (*.txt)",
+        )
+        if not path:
+            return
+        destination = QSaveFile(path)
+
+        def write(text: str) -> None:
+            data = text.encode("utf-8")
+            if destination.write(data) != len(data):
+                raise OSError("Transcript write failed.")
+
+        try:
+            if not destination.open(QIODevice.OpenModeFlag.WriteOnly):
+                raise OSError("Transcript could not be opened.")
+            self.store.write_transcript(self.active_id, write)
+            if not destination.commit():
+                raise OSError("Transcript could not be committed.")
+        except (OSError, sqlite3.Error, ValueError):
+            destination.cancelWriting()
+            self._error("Could not export this conversation. Check the destination and try again.")
 
     def _delete(self) -> None:
         if self.busy or self.active_id is None:
@@ -240,7 +321,8 @@ class ChatPanel(QWidget):
             return
         self.store.delete(self.active_id)
         self.active_id = None
-        self.transcript.clear()
+        self.speech.stop()
+        self._show_messages()
         self._refresh()
 
     def _send(self) -> None:
@@ -266,8 +348,10 @@ class ChatPanel(QWidget):
         self._show_messages()
         self.question.clear()
         self._refresh()
+        self.speech.stop()
         worker = LocalChatWorker(text, history, self, online=self.online_lookup.isChecked())
         self.worker = worker
+        self._update_read_button()
         self._stream_started = False
         self._model_notice = ""
         self.status.setText("Preparing response…")
@@ -275,7 +359,9 @@ class ChatPanel(QWidget):
         self.cancel_button.setEnabled(True)
         self.question.setEnabled(False)
         self.new_button.setEnabled(False)
+        self.export_button.setEnabled(False)
         self.delete_button.setEnabled(False)
+        self.search.setEnabled(False)
         self.conversations.setEnabled(False)
         worker.text_ready.connect(self._stream_text)
         worker.model_notice.connect(self._show_model_notice)
@@ -344,6 +430,8 @@ class ChatPanel(QWidget):
         self.question.setEnabled(True)
         self.new_button.setEnabled(True)
         self.delete_button.setEnabled(True)
+        self.search.setEnabled(True)
         self.conversations.setEnabled(True)
         self._refresh()
+        self._update_read_button()
         self.job_finished.emit()

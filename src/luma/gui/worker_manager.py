@@ -45,6 +45,7 @@ class WorkerManager(QObject):
         self._pending_voice_start = False
         self._wake_failed = False
         self._wake_stopping = False
+        self._speech_output_active = False
         self._microphone_permission_pending = False
         self.selection_context = None
         self._wake_audio = None
@@ -64,6 +65,8 @@ class WorkerManager(QObject):
         if self._pending_voice_start:
             return
         self._pending_voice_start = True
+        if self._speech_output_active:
+            return
         if self.wake_word_worker is not None:
             self._request_stop_wake()
             return
@@ -90,6 +93,15 @@ class WorkerManager(QObject):
             return
         self._wake_failed = False  # bewusste Reaktivierung erlaubt Retry
         if self.voice_worker is None and not self._pending_voice_start:
+            self._start_wake_worker()
+
+    def set_speech_output_active(self, active: bool) -> None:
+        self._speech_output_active = active
+        if active:
+            self._request_stop_wake()
+        elif self._pending_voice_start:
+            self._launch_pending_voice()
+        else:
             self._start_wake_worker()
 
     def set_microphone(self, name: str | None) -> None:
@@ -125,7 +137,7 @@ class WorkerManager(QObject):
             worker.requestInterruption()
 
     def _launch_pending_voice(self) -> None:
-        if self._shutting_down or not self._pending_voice_start:
+        if self._shutting_down or not self._pending_voice_start or self._speech_output_active:
             return
         if self.voice_worker is not None or self.wake_word_worker is not None:
             return
@@ -153,7 +165,8 @@ class WorkerManager(QObject):
         worker.start()
 
     def _start_wake_worker(self) -> None:
-        if self._shutting_down or not self.wake_word_enabled or self._wake_failed or self.selection_context is not None:
+        if (self._shutting_down or not self.wake_word_enabled or self._wake_failed
+                or self.selection_context is not None or self._speech_output_active):
             return
         if self.voice_worker is not None or self._pending_voice_start:
             return

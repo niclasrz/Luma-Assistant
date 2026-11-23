@@ -16,13 +16,6 @@ from luma.gui.window import LumaWindow
 from luma.search import catalog
 
 
-@pytest.fixture(scope="module")
-def app() -> QApplication:
-    instance = QApplication.instance()
-    assert instance is None or isinstance(instance, QApplication)
-    return instance if instance is not None else QApplication([])
-
-
 def test_setup_requires_save_and_remembers_empty_choice(app, tmp_path):
     db = tmp_path / "db"
     dialog = SetupDialog(db)
@@ -90,6 +83,27 @@ def test_missing_qwen_shard_and_tokenizer(tmp_path):
     assert models.model_complete(tmp_path, models.QWEN)
     (tmp_path / "model.safetensors.index.json").write_text(json.dumps({'weight_map': {'a': 'missing.safetensors'}}))
     assert not models.model_complete(tmp_path, models.QWEN)
+
+
+def test_wake_word_waits_while_read_aloud_uses_the_speakers(app, monkeypatch):
+    from luma.gui.worker_manager import WorkerManager
+
+    manager = WorkerManager(wake_word_enabled=True)
+    capture_permission_checks = []
+
+    def deny():
+        capture_permission_checks.append(True)
+        return False
+
+    monkeypatch.setattr(manager, "_can_record", deny)
+    manager.set_speech_output_active(True)
+    manager.activate()
+    assert not capture_permission_checks
+    manager.start_voice()
+    assert not capture_permission_checks and manager._pending_voice_start
+    manager.set_speech_output_active(False)
+    assert capture_permission_checks == [True]
+    manager.request_shutdown()
 
 
 def test_index_worker_stops_and_coalesces(app, tmp_path, monkeypatch):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -93,13 +94,47 @@ class ConversationStore:
                 )
         return conversation
 
-    def list_conversations(self) -> list[Conversation]:
+    def list_conversations(self, query: str = "") -> list[Conversation]:
+        term = query.strip().casefold()
+        condition = ""
+        parameters = ()
+        if term:
+            condition = """
+                WHERE instr(casefold(c.title), ?) > 0 OR EXISTS (
+                    SELECT 1 FROM messages m
+                    WHERE m.conversation_id=c.id AND instr(casefold(m.content), ?) > 0
+                )
+            """
+            parameters = (term, term)
         with closing(self._connect()) as conn:
+            if term:
+                conn.create_function("casefold", 1, str.casefold, deterministic=True)
             rows = conn.execute(
-                "SELECT id,title,created_at,updated_at FROM conversations "
-                "ORDER BY updated_at DESC, rowid DESC"
+                "SELECT id,title,created_at,updated_at FROM conversations c "
+                + condition + "ORDER BY updated_at DESC, rowid DESC",
+                parameters,
             ).fetchall()
         return [Conversation(*row) for row in rows]
+
+    def write_transcript(self, conversation_id: str, write: Callable[[str], None]) -> None:
+        """Export the full conversation from one consistent read transaction."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN")
+            row = conn.execute("SELECT title FROM conversations WHERE id=?", (conversation_id,)).fetchone()
+            if row is None:
+                raise ValueError("Conversation no longer exists.")
+            write(row[0] + "\n\n")
+            messages = conn.execute(
+                "SELECT m.role,m.content,c.title,c.url FROM messages m "
+                "LEFT JOIN message_citations c ON m.id=c.message_id WHERE m.conversation_id=? ORDER BY m.id",
+                (conversation_id,),
+            )
+            for role, content, title, url in messages:
+                author = "You" if role == "user" else "Luma"
+                write(f"{author}: {content}\n")
+                if url is not None and trusted_source_url(url):
+                    write(f"Source: {title}\n{url}\n")
+                write("\n")
 
     def append(
         self, conversation_id: str, role: str, content: str, *, citation: Citation | None = None,

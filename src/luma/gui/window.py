@@ -144,6 +144,7 @@ class LumaWindow(QMainWindow):
                 QMessageBox.warning(self, "Command Center unavailable", "Luma could not open its local conversation storage.")
                 return
             self._command_center.job_finished.connect(self._on_center_job_finished)
+            self._command_center.chat.speech.active_changed.connect(self._on_speech_output_active)
         self._command_center.show()
         self._command_center.raise_()
         self._command_center.activateWindow()
@@ -209,7 +210,7 @@ class LumaWindow(QMainWindow):
         self._file_dialog = dialog
         self._file_context = object()
         self.manager.set_selection_context(self._file_context)
-        dialog.listen_requested.connect(self.manager.start_voice)
+        dialog.listen_requested.connect(self._start_voice)
         dialog.finished.connect(lambda result: self._file_choice_finished(dialog, result))
         self._return_to_idle()
         dialog.show()
@@ -279,7 +280,7 @@ class LumaWindow(QMainWindow):
         layout.setSpacing(0)
 
         self.orb = OrbWidget()
-        self.orb.clicked.connect(self.manager.start_voice)
+        self.orb.clicked.connect(self._start_voice)
         layout.addWidget(self.orb, alignment=Qt.AlignmentFlag.AlignCenter)
 
         self.status_label = QLabel()
@@ -294,6 +295,15 @@ class LumaWindow(QMainWindow):
         )
         self.status_label.hide()
         layout.addWidget(self.status_label, alignment=Qt.AlignmentFlag.AlignCenter)
+
+    def _start_voice(self) -> None:
+        self.manager.start_voice()
+        if self._command_center is not None:
+            self._command_center.chat.speech.stop()
+
+    def _on_speech_output_active(self, active: bool) -> None:
+        if not self._closing:
+            self.manager.set_speech_output_active(active)
 
     def _configure_timer(self) -> None:
         self.responding_timer = QTimer(self)

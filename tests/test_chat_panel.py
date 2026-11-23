@@ -1,16 +1,9 @@
 """Conversation UI lifecycle with disposable storage."""
 
 import pytest
-from PySide6.QtWidgets import QApplication
 
 from luma.gui.chat_panel import ChatPanel, LocalChatWorker
 from luma.memory.conversations import MAX_MESSAGE_LENGTH, ConversationStore
-
-
-@pytest.fixture
-def app():
-    instance = QApplication.instance()
-    return instance if instance is not None else QApplication([])
 
 
 def test_chat_panel_starts_without_loading_model(app, tmp_path):
@@ -122,3 +115,41 @@ def test_only_saved_citations_are_rendered_as_links(app, tmp_path):
     assert '<a href="https://untrusted.example">hello</a>' in panel.transcript.toPlainText()
     assert '<a href="https://untrusted.example">' not in panel.transcript.toHtml()
     assert f'href="{ECB_SOURCE}"' in panel.transcript.toHtml()
+
+
+def test_search_export_and_read_aloud_from_saved_chat(app, tmp_path, monkeypatch):
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QFileDialog
+
+    store = ConversationStore(tmp_path / "conversations.sqlite3")
+    primary = store.create("First")
+    store.append(primary.id, "assistant", "Die Antwort aus Zürich.")
+    store.create("Other", first_message="Separate discussion")
+
+    destination = tmp_path / "export.txt"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_args: (str(destination), "Text files"))
+    panel = ChatPanel(store=store)
+    try:
+        panel.search.setText("ZÜRICH")
+        QTest.qWait(250)
+        assert panel.conversations.count() == 1
+        panel.conversations.setCurrentRow(0)
+        assert panel.active_id == primary.id
+        panel.export_button.click()
+        assert destination.read_text(encoding="utf-8") == "First\n\nLuma: Die Antwort aus Zürich.\n\n"
+
+        requested = []
+
+        def play(text, _language):
+            requested.append(text)
+            panel.speech._set_active(True)
+
+        monkeypatch.setattr(panel.speech, "play", play)
+        monkeypatch.setattr(panel.speech, "stop", lambda: panel.speech._set_active(False))
+        panel.read_button.click()
+        assert requested == ["Die Antwort aus Zürich."]
+        assert panel.read_button.text() == "Stop speaking"
+        panel.read_button.click()
+        assert not panel.speech.active
+    finally:
+        panel.close()

@@ -1,15 +1,14 @@
-"""Separate full-size desktop command center.
-
-Provides local chat and image conversion without changing the existing orb.
-Online retrieval and calendar integration remain separate milestones.
-"""
+"""Separate desktop workspace for assistant chat and local tools."""
 
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QSettings, Qt, Signal
-from PySide6.QtGui import QCloseEvent, QPalette
+from PySide6.QtGui import QCloseEvent, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
     QComboBox,
+    QFormLayout,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -29,6 +28,7 @@ class CommandCenter(QMainWindow):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle("Luma Assistant — Command Center")
+        self.settings = QSettings(APPLICATION_NAME, APPLICATION_NAME)
         self.setMinimumSize(620, 480)
         available = self.screen().availableGeometry()
         self.resize(min(980, available.width()), min(700, available.height()))
@@ -48,10 +48,6 @@ class CommandCenter(QMainWindow):
         title.setObjectName("appTitle")
         header.addWidget(title)
         header.addStretch()
-        header.addWidget(QLabel("Appearance"))
-        self.theme = QComboBox()
-        self.theme.addItems(["System", "Light", "Dark"])
-        header.addWidget(self.theme)
         outer.addLayout(header)
 
         self.tabs = QTabWidget(self)
@@ -59,22 +55,69 @@ class CommandCenter(QMainWindow):
         self.tabs.addTab(self.chat, "Assistant")
         self.converter = ImageConverterPanel(self)
         self.tabs.addTab(self.converter, "Converter")
+        self.tabs.addTab(self._appearance_settings(), "Settings")
         self.chat.job_finished.connect(self.job_finished)
         self.converter.job_finished.connect(self.job_finished)
         outer.addWidget(self.tabs)
 
-        self.settings = QSettings(APPLICATION_NAME, APPLICATION_NAME)
-        chosen = str(self.settings.value("command_center_theme", "System"))
-        self.theme.setCurrentText(chosen if chosen in ("System", "Light", "Dark") else "System")
-        self.theme.currentTextChanged.connect(self._set_theme)
+        self._install_shortcuts()
         self._theme_ready = False
         self._apply_theme()
+
+    def _appearance_settings(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        form = QFormLayout()
+        self.theme = QComboBox()
+        self.theme.addItems(["System", "Light", "Dark"])
+        self.theme.setAccessibleName("Color theme")
+        chosen = str(self.settings.value("command_center_theme", "System"))
+        self.theme.setCurrentText(chosen if chosen in ("System", "Light", "Dark") else "System")
+        self.theme.currentTextChanged.connect(lambda value: self._save_appearance("command_center_theme", value))
+        form.addRow("Color theme", self.theme)
+        self.opaque = QCheckBox("Use opaque panels")
+        self.contrast = QCheckBox("High contrast")
+        for key, box in (("command_center_opaque", self.opaque), ("command_center_contrast", self.contrast)):
+            box.setChecked(self.settings.value(key, False, type=bool) is True)
+            box.toggled.connect(lambda checked, setting=key: self._save_appearance(setting, checked))
+            form.addRow(box)
+        speech_language = QComboBox()
+        speech_language.setAccessibleName("Read-aloud language")
+        for name, locale in (("System", ""), ("English", "en_US"), ("Deutsch", "de_DE")):
+            speech_language.addItem(name, locale)
+        speech_language.setCurrentIndex(max(0, speech_language.findData(self.settings.value("speech/language", ""))))
+        speech_language.currentIndexChanged.connect(
+            lambda _index: self.settings.setValue("speech/language", speech_language.currentData())
+        )
+        form.addRow("Read-aloud language", speech_language)
+        layout.addLayout(form)
+        layout.addStretch()
+        return page
+
+    def _install_shortcuts(self) -> None:
+        QShortcut(QKeySequence(QKeySequence.StandardKey.Find), self).activated.connect(
+            lambda: self._focus_assistant(self.chat.search)
+        )
+        QShortcut(QKeySequence("Ctrl+L"), self).activated.connect(
+            lambda: self._focus_assistant(self.chat.question)
+        )
+        QShortcut(QKeySequence(QKeySequence.StandardKey.New), self).activated.connect(self._new_conversation)
+        QShortcut(QKeySequence("Ctrl+."), self).activated.connect(self.cancel_jobs)
+
+    def _focus_assistant(self, field: QWidget) -> None:
+        self.tabs.setCurrentWidget(self.chat)
+        field.setFocus(Qt.FocusReason.ShortcutFocusReason)
+
+    def _new_conversation(self) -> None:
+        self.tabs.setCurrentWidget(self.chat)
+        self.chat.new_button.click()
 
     @property
     def busy(self) -> bool:
         return self.converter.busy or self.chat.busy
 
     def cancel_jobs(self) -> None:
+        self.chat.speech.stop()
         self.chat.cancel()
         self.converter.cancel()
 
@@ -84,13 +127,13 @@ class CommandCenter(QMainWindow):
         self.raise_()
         self.activateWindow()
 
-    def _set_theme(self, theme: str) -> None:
-        self.settings.setValue("command_center_theme", theme)
+    def _save_appearance(self, key: str, value: str | bool) -> None:
+        self.settings.setValue(key, value)
         self._apply_theme()
 
     def changeEvent(self, event: QEvent) -> None:
         super().changeEvent(event)
-        if (event.type() == QEvent.Type.PaletteChange
+        if (event.type() == QEvent.Type.ApplicationPaletteChange
                 and getattr(self, "_theme_ready", False)
                 and self.theme.currentText() == "System"):
             self._apply_theme()
@@ -99,13 +142,21 @@ class CommandCenter(QMainWindow):
         self._theme_ready = False
         mode = self.theme.currentText()
         dark = mode == "Dark" or (
-            mode == "System" and self.palette().color(QPalette.ColorRole.Window).lightness() < 128
+            mode == "System" and QApplication.palette().color(QPalette.ColorRole.Window).lightness() < 128
         )
         background = "#151821" if dark else "#f0f3f9"
-        panel = "rgba(255,255,255,18)" if dark else "rgba(255,255,255,210)"
+        solid = "#222630" if dark else "#ffffff"
+        panel = solid if self.opaque.isChecked() else (
+            "rgba(255,255,255,18)" if dark else "rgba(255,255,255,210)"
+        )
         text = "#f5f6fc" if dark else "#171a24"
         edge = "rgba(255,255,255,42)" if dark else "rgba(44,55,75,35)"
         field = "#2a2e39" if dark else "#ffffff"
+        focus = "#a6d0ff" if dark else "#175ca8"
+        if self.contrast.isChecked():
+            background = panel = field = "#000000" if dark else "#ffffff"
+            text = edge = "#ffffff" if dark else "#000000"
+            focus = "#ffd45d" if dark else "#1546a2"
         self.setStyleSheet(f"""
             QMainWindow, QWidget {{ background-color: {background}; color: {text}; }}
             QFrame#glassPanel, QTabWidget::pane {{
@@ -119,23 +170,29 @@ class CommandCenter(QMainWindow):
             }}
             QLineEdit, QListWidget, QPlainTextEdit, QTextBrowser, QDoubleSpinBox, QComboBox {{
                 background-color: {field}; border: 1px solid {edge};
-                border-radius: 9px; padding: 7px;
+                border-radius: 9px; padding: 7px; selection-background-color: #255aa0;
+                selection-color: #ffffff;
             }}
             QPushButton {{
                 background-color: {field}; border: 1px solid {edge};
                 border-radius: 10px; padding: 9px 14px;
             }}
-            QPushButton:hover {{ border-color: #6899d8; }}
+            QPushButton:hover {{ border-color: {focus}; }}
+            QPushButton:focus, QLineEdit:focus, QListWidget:focus, QTextBrowser:focus,
+            QDoubleSpinBox:focus, QComboBox:focus, QCheckBox:focus {{
+                border: 2px solid {focus};
+            }}
             QPushButton:disabled {{ color: #888b92; }}
             QTabBar::tab {{
                 background: {panel}; padding: 9px 16px;
                 border-radius: 9px; margin-right: 4px;
             }}
-            QTabBar::tab:selected {{ border: 1px solid #6899d8; }}
+            QTabBar::tab:selected, QTabBar::tab:focus {{ border: 1px solid {focus}; }}
         """)
         self._theme_ready = True
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        self.chat.speech.stop()
         # Keep background workers alive when users hide the command center.
         if self.busy:
             self.hide()

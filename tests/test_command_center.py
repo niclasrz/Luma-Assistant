@@ -2,25 +2,35 @@
 
 from threading import Event
 
-import pytest
 from PIL import Image
 from PySide6.QtCore import QSettings
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
 
 from luma.gui.command_center import CommandCenter
 
 
-@pytest.fixture
-def app():
-    instance = QApplication.instance()
-    return instance if instance is not None else QApplication([])
+def test_appearance_controls_persist_in_the_command_center(app, tmp_path, monkeypatch):
+    from luma.gui import command_center
+
+    settings = QSettings(str(tmp_path / "preferences.ini"), QSettings.Format.IniFormat)
+    monkeypatch.setattr(command_center, "QSettings", lambda *_args: settings)
+    center = CommandCenter()
+    try:
+        center.theme.setCurrentText("Dark")
+        center.opaque.setChecked(True)
+        center.contrast.setChecked(True)
+        assert "#ffd45d" in center.styleSheet()
+        assert settings.value("command_center_theme") == "Dark"
+        assert settings.value("command_center_opaque", type=bool) is True
+        assert settings.value("command_center_contrast", type=bool) is True
+    finally:
+        center.close()
 
 
 def test_command_center_contains_integrated_converter(app):
     center = CommandCenter()
     try:
-        assert center.tabs.count() == 2
+        assert [center.tabs.tabText(index) for index in range(center.tabs.count())] == ["Assistant", "Converter", "Settings"]
         center.show_converter()
         assert center.tabs.currentWidget() is center.converter
         assert not center.busy

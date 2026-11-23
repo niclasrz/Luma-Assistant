@@ -10,7 +10,9 @@ Model Setup offers Light (Qwen 0.5B), Balanced (1.5B), and Quality (3B). The fir
 
 The same profiles use Apple Silicon MLX weights on macOS and GGUF weights with the optional Windows local AI runtime. Model Setup shows the download size, license links and model cache location. Choose a context limit there to trade recent history for memory use.
 
-The conversation panel supports creating, selecting, and deleting conversations. Export, configurable retention, and long-term memory remain on the roadmap.
+Search matches conversation titles and message text locally. Select a conversation to export its full transcript and source links to a text file or to delete it with confirmation. Configurable retention and long-term memory remain on the roadmap.
+
+Use **Read reply aloud** to play the last saved answer through an installed system voice. Choose English, German or the system language in **Settings**. Wake-word detection pauses during playback. [Qt platform speech engines](https://doc.qt.io/qt-6/qttexttospeech-engines.html)
 
 ## Online lookup
 
