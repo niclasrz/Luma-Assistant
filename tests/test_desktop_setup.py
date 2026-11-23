@@ -399,6 +399,7 @@ def test_wake_handoff_waits_for_stream_owner_and_shutdown(app, monkeypatch):
     class Voice(QObject):
         files_ready = Signal(object)
         file_opened = Signal(object, object)
+        tool_requested = Signal(str)
         selection_ready = Signal(object, str)
         processing_started = Signal()
         transcript_ready = Signal(str)

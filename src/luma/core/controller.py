@@ -116,15 +116,24 @@ def _weather(request: ActionRequest) -> ActionResult:
     return ActionResult(format_weather(day, period), True)
 
 
+def _open_converter(on_tool_opened: Callable[[str], None] | None) -> ActionResult:
+    if on_tool_opened is None:
+        return ActionResult("Open Luma Assistant on your desktop to use the converter.", False, "ui_unavailable")
+    on_tool_opened("converter")
+    return ActionResult("Opened Luma Converter.", True)
+
+
 def _dispatch(
     request: ActionRequest,
     on_file_opened: Callable[[FileSearch, Path], None] | None,
+    on_tool_opened: Callable[[str], None] | None,
 ) -> ActionResult:
     # A per-call registry keeps GUI callbacks isolated between requests.
     registry = ActionRegistry()
     registry.register(Intent.OPEN_FILE, lambda item: _open_indexed_file(item, on_file_opened))
     registry.register(Intent.CALCULATE, _calculate)
     registry.register(Intent.WEATHER, _weather)
+    registry.register(Intent.OPEN_CONVERTER, lambda item: _open_converter(on_tool_opened))
     return registry.dispatch(request)
 
 
@@ -132,6 +141,7 @@ def process_command(
     input_text: str | None,
     source: str = "text",
     on_file_opened: Callable[[FileSearch, Path], None] | None = None,
+    on_tool_opened: Callable[[str], None] | None = None,
 ) -> str:
     """Preserve the CLI and orb response text, disambiguation, and logging."""
     if input_text is None or not input_text.strip():
@@ -170,6 +180,7 @@ def process_command(
     result = _dispatch(
         ActionRequest(command=command, input_text=input_text, source=source),
         on_file_opened,
+        on_tool_opened,
     )
 
     if result.log:

@@ -30,6 +30,7 @@ networkx==3.6.1
 numba==0.67.0
 numpy==2.5.3
 packaging==26.3
+Pillow==12.3.0
 pluggy==1.6.0
 protobuf==7.36.2
 pycparser==3.0

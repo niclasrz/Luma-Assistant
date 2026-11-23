@@ -29,6 +29,7 @@ def _german_hint(text: str) -> bool:
 class VoiceWorker(QThread):
     files_ready = Signal(object)
     file_opened = Signal(object, object)
+    tool_requested = Signal(str)
     selection_ready = Signal(object, str)
     processing_started = Signal()
     transcript_ready = Signal(str)
@@ -90,7 +91,8 @@ class VoiceWorker(QThread):
             if self.isInterruptionRequested():
                 return
             self.transcript_ready.emit(transcript)
-            response = process_command(transcript, source="voice", on_file_opened=self.file_opened.emit)
+            response = process_command(transcript, source="voice", on_file_opened=self.file_opened.emit,
+                                       on_tool_opened=self.tool_requested.emit)
             if self.isInterruptionRequested():
                 return
             self.result_ready.emit(response)

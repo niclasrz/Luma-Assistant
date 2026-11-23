@@ -1,6 +1,9 @@
 """The Luma window: widgets, menus, and status presentation."""
 
+from __future__ import annotations
+
 import sys
+from typing import TYPE_CHECKING
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, Qt, QTimer
@@ -38,6 +41,9 @@ from luma.paths import APPLICATION_NAME, database_path, resource_path
 from luma.search.catalog import configured
 from luma.search.matcher import FileSearch
 
+if TYPE_CHECKING:
+    from luma.gui.command_center import CommandCenter
+
 WINDOW_WIDTH = 240
 WINDOW_HEIGHT = 125
 
@@ -52,6 +58,7 @@ class LumaWindow(QMainWindow):
         self._last_response: str | None = None
         self._response_view: ResponseDialog | None = None
         self._index_dialog: ResponseDialog | None = None
+        self._command_center: CommandCenter | None = None
 
         self.file_worker: FileOpenWorker | None = None
         self._file_dialog: FileSelectionDialog | None = None
@@ -92,6 +99,8 @@ class LumaWindow(QMainWindow):
         about.triggered.connect(
             lambda: QMessageBox.about(self, "About Luma", "Luma Assistant 0.1.0 (development)\nLocal voice-controlled desktop assistant")
         )
+        command_center = menu.addAction("Open Command Center…")
+        command_center.triggered.connect(self._show_command_center)
         setup = menu.addAction("Model Setup…")
         setup.triggered.connect(lambda: ModelSetupDialog(self).exec())
         settings = menu.addAction("Setup and Indexed Folders…")
@@ -118,6 +127,23 @@ class LumaWindow(QMainWindow):
         quit_action.setMenuRole(QAction.MenuRole.QuitRole)
         quit_action.setShortcut(QKeySequence.StandardKey.Quit)
         quit_action.triggered.connect(self._quit_luma)
+
+    def _show_command_center(self) -> None:
+        if self._closing:
+            return
+        if self._command_center is None:
+            # Keep Pillow and converter widgets unloaded until explicitly opened.
+            from luma.gui.command_center import CommandCenter
+            self._command_center = CommandCenter(self)
+        self._command_center.show()
+        self._command_center.raise_()
+        self._command_center.activateWindow()
+
+    def _on_tool_requested(self, tool: str) -> None:
+        if tool == "converter" and not self._closing:
+            self._show_command_center()
+            if self._command_center is not None:
+                self._command_center.show_converter()
 
     def _start_services(self):
         if self._closing:
@@ -277,6 +303,8 @@ class LumaWindow(QMainWindow):
         self.context_menu.microphone_changed.connect(self._set_microphone)
         self.context_menu.quit_requested.connect(self._quit_luma)
         self.context_menu.show_result_requested.connect(self._show_last_result)
+        self.context_menu.menu.addSeparator()
+        self.context_menu.menu.addAction("Open Command Center…").triggered.connect(self._show_command_center)
         if sys.platform == "win32":
             self.context_menu.menu.addSeparator()
             self.context_menu.menu.addAction("Model Setup…").triggered.connect(
@@ -293,6 +321,7 @@ class LumaWindow(QMainWindow):
 
     def _connect_manager(self) -> None:
         self.manager.files_ready.connect(self._choose_file)
+        self.manager.tool_requested.connect(self._on_tool_requested)
         self.manager.file_opened.connect(self._remember_file_search)
         self.manager.selection_ready.connect(self._on_file_selection_voice)
         self.manager.listening_started.connect(self._on_listening_started)
@@ -433,6 +462,9 @@ class LumaWindow(QMainWindow):
         self.hide_status()
 
     def _quit_luma(self) -> None:
+        if self._command_center is not None and self._command_center.busy:
+            QMessageBox.information(self, "Conversion running", "Finish or cancel the current conversion before quitting Luma Assistant.")
+            return
         for widget in QApplication.allWidgets():
             if isinstance(widget, ModelSetupDialog) and widget.worker is not None:
                 QMessageBox.information(self, "Model installation", "Wait for the model download to finish before quitting.")

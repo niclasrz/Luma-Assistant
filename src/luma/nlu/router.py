@@ -34,6 +34,13 @@ def route_command(text: str) -> Command:
 
     # Normalize only for case-insensitive prefix matching.
     lowered = cleaned.lower()
+    tool_request = lowered.strip(" .!?")
+    for invocation in ("hey luma, ", "hey luma ", "luma, ", "luma "):
+        if tool_request.startswith(invocation):
+            tool_request = tool_request[len(invocation):].strip(" .!?")
+            break
+    if tool_request in {"open converter", "open the converter", "öffne converter", "öffne konverter", "konverter öffnen"}:
+        return Command(intent=Intent.OPEN_CONVERTER, target=None)
 
     # Recognize both English and German file-opening commands.
     for prefix in OPEN_PREFIXES:

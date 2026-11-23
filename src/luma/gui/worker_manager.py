@@ -18,6 +18,7 @@ class WorkerManager(QObject):
 
     files_ready = Signal(object)
     file_opened = Signal(object, object)
+    tool_requested = Signal(str)
     selection_ready = Signal(object, str)
     listening_started = Signal()
     processing_started = Signal()
@@ -137,6 +138,7 @@ class WorkerManager(QObject):
                              selection_context=self.selection_context, audio=self._wake_audio)
         self._wake_audio = None
         worker.file_opened.connect(self._on_file_opened)
+        worker.tool_requested.connect(self._on_tool_requested)
         worker.selection_ready.connect(self._on_selection_ready)
         worker.files_ready.connect(self._on_files_ready)
         worker.processing_started.connect(self._on_processing_started)
@@ -205,6 +207,11 @@ class WorkerManager(QObject):
         elif self.wake_word_enabled and self.selection_context is None:
             self._wake_failed = True
             self.wake_word_error.emit(message)
+
+    @Slot(str)
+    def _on_tool_requested(self, tool: str) -> None:
+        if not self._shutting_down and self.sender() is self.voice_worker:
+            self.tool_requested.emit(tool)
 
     @Slot(object, object)
     def _on_file_opened(self, search, path):

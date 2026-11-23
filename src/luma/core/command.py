@@ -5,6 +5,7 @@ from enum import Enum
 
 class Intent(Enum):
     OPEN_FILE = "open_file"
+    OPEN_CONVERTER = "open_converter"
     CALCULATE = "calculate"
     WEATHER = "weather"
     UNKNOWN = "unknown"
