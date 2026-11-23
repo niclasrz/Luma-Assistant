@@ -1,11 +1,13 @@
 import json
 import os
 from pathlib import Path
+from time import monotonic
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QTimer
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from luma import models
@@ -14,6 +16,13 @@ from luma.gui.response_view import ResponseDialog
 from luma.gui.setup import SetupDialog
 from luma.gui.window import LumaWindow
 from luma.search import catalog
+
+
+def _wait_for(check, timeout=10):
+    deadline = monotonic() + timeout
+    while not check() and monotonic() < deadline:
+        QTest.qWait(20)
+    return check()
 
 
 def test_setup_requires_save_and_remembers_empty_choice(app, tmp_path):
@@ -132,7 +141,7 @@ def test_index_worker_stops_and_coalesces(app, tmp_path, monkeypatch):
 
 
 def test_window_first_launch_restart_and_shutdown(app, tmp_path, monkeypatch):
-    from PySide6.QtCore import QEventLoop, QSettings
+    from PySide6.QtCore import QSettings
 
     from luma.gui import window as module
     from luma.gui.context_menu import LumaContextMenu
@@ -153,20 +162,16 @@ def test_window_first_launch_restart_and_shutdown(app, tmp_path, monkeypatch):
     for _ in range(2):
         window = module.LumaWindow()
         window.show()
-        loop = QEventLoop()
-        QTimer.singleShot(100, window._quit_luma)
-        QTimer.singleShot(300, loop.quit)
-        loop.exec()
+        assert _wait_for(window.index_manager.timer.isActive)
+        window._quit_luma()
+        assert _wait_for(lambda current=window: not current.isVisible())
         assert window._shutdown_complete and window._index_stopped
-        assert not window.isVisible()
         assert window.index_manager.worker is None
         window.deleteLater()
     assert calls == [True]
 
 
 def test_notifications_update_approved_temporary_folder(app: QApplication, tmp_path, monkeypatch):
-    from PySide6.QtCore import QEventLoop
-
     from luma.gui.index_manager import IndexManager
     from luma.search.matcher import find_file
     monkeypatch.setattr(catalog, 'SYSTEM', ())
@@ -175,30 +180,43 @@ def test_notifications_update_approved_temporary_folder(app: QApplication, tmp_p
     db = tmp_path / 'db'
     catalog.save_folders(db, [root])
     manager = IndexManager(db)
-    loop = QEventLoop()
-    ticks = []
-    def check():
-        ticks.append(True)
-        if len(ticks) == 1:
-            (root / 'notified.txt').touch()
-        elif manager.worker is None and find_file('notified.txt', db):
-            manager.shutdown()
-            loop.quit()
-    timer = QTimer()
-    timer.setInterval(100)
-    timer.timeout.connect(check)
     manager.start()
-    timer.start()
-    QTimer.singleShot(5000, loop.quit)
-    loop.exec()
-    timer.stop()
-    if not manager.closing:
+    try:
+        assert _wait_for(lambda: bool(manager.watcher.directories()) and not manager.pending and manager.worker is None)
+        path = root / 'notified.txt'
+        path.touch()
+        assert _wait_for(lambda: manager.worker is None and find_file(path.name, db) == path)
+    finally:
         manager.shutdown()
-    if manager.worker:
-        manager.worker.wait(5000)
-        app.processEvents()
-    assert find_file('notified.txt', db) == root / 'notified.txt'
-    assert manager.worker is None
+        assert _wait_for(lambda: manager.worker is None)
+
+
+def test_index_reconciles_files_created_before_the_watch_is_installed(app, tmp_path, monkeypatch):
+    from luma.gui import index_manager
+    from luma.search.matcher import find_file
+
+    monkeypatch.setattr(catalog, "SYSTEM", ())
+    root = tmp_path / "files"
+    root.mkdir()
+    db = tmp_path / "db"
+    catalog.save_folders(db, [root])
+    path = root / "between-scan-and-watch.txt"
+    original_synchronize = index_manager.synchronize
+
+    def create_after_scan(*args):
+        errors = original_synchronize(*args)
+        if not path.exists():
+            path.touch()
+        return errors
+
+    monkeypatch.setattr(index_manager, "synchronize", create_after_scan)
+    manager = index_manager.IndexManager(db)
+    manager.start()
+    try:
+        assert _wait_for(lambda: manager.worker is None and find_file(path.name, db) == path)
+    finally:
+        manager.shutdown()
+        assert _wait_for(lambda: manager.worker is None)
 
 
 def test_entire_mac_requires_confirmation_and_remembers_exclusions(app, tmp_path, monkeypatch):
