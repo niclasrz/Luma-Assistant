@@ -463,7 +463,7 @@ class LumaWindow(QMainWindow):
 
     def _quit_luma(self) -> None:
         if self._command_center is not None and self._command_center.busy:
-            QMessageBox.information(self, "Conversion running", "Finish or cancel the current conversion before quitting Luma Assistant.")
+            QMessageBox.information(self, "Background task running", "Finish the current chat or conversion task before quitting Luma Assistant.")
             return
         for widget in QApplication.allWidgets():
             if isinstance(widget, ModelSetupDialog) and widget.worker is not None:

@@ -1,7 +1,7 @@
 """Separate full-size desktop command center.
 
-The converter is functional here. Conversation and calendar panels will be
-implemented in later milestones, rather than simulating unsupported actions.
+Provides local chat and image conversion without changing the existing orb.
+Online retrieval and calendar integration remain separate milestones.
 """
 
 from __future__ import annotations
@@ -10,7 +10,6 @@ from PySide6.QtCore import QEvent, Qt, QSettings
 from PySide6.QtGui import QCloseEvent, QPalette
 from PySide6.QtWidgets import (
     QComboBox,
-    QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -19,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from luma.gui.chat_panel import ChatPanel
 from luma.gui.converter import ImageConverterPanel
 from luma.paths import APPLICATION_NAME
 
@@ -48,22 +48,8 @@ class CommandCenter(QMainWindow):
         outer.addLayout(header)
 
         self.tabs = QTabWidget(self)
-        intro = QFrame()
-        intro.setObjectName("glassPanel")
-        overview = QVBoxLayout(intro)
-        heading = QLabel("Your local desktop assistant")
-        heading.setObjectName("sectionHeading")
-        overview.addWidget(heading)
-        explanation = QLabel(
-            "Use the animated orb for voice commands, calculations, file search, "
-            "and weather. Choose Converter to process images entirely on this machine. "
-            "Conversational AI and calendar integrations are coming in later milestones."
-        )
-        explanation.setWordWrap(True)
-        explanation.setAlignment(Qt.AlignmentFlag.AlignTop)
-        overview.addWidget(explanation)
-        overview.addStretch()
-        self.tabs.addTab(intro, "Overview")
+        self.chat = ChatPanel(self)
+        self.tabs.addTab(self.chat, "Assistant")
         self.converter = ImageConverterPanel(self)
         self.tabs.addTab(self.converter, "Converter")
         outer.addWidget(self.tabs)
@@ -77,7 +63,7 @@ class CommandCenter(QMainWindow):
 
     @property
     def busy(self) -> bool:
-        return self.converter.busy
+        return self.converter.busy or self.chat.busy
 
     def show_converter(self) -> None:
         self.tabs.setCurrentWidget(self.converter)
@@ -137,8 +123,8 @@ class CommandCenter(QMainWindow):
         self._theme_ready = True
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        # Keep the conversion worker alive when users hide the command center.
-        if self.converter.busy:
+        # Keep background workers alive when users hide the command center.
+        if self.busy:
             self.hide()
             event.ignore()
             return
