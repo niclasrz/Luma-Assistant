@@ -55,18 +55,23 @@ jobs:
             --exclude-module mlx_lm `
             --exclude-module mlx_whisper `
             scripts/release/entry.py
-      - name: Smoke test packaged GUI startup
+      - name: Smoke test packaged command center
         shell: pwsh
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
           $exe = (Resolve-Path "dist/LumaAssistant/LumaAssistant.exe").Path
-          $process = Start-Process -FilePath $exe -PassThru
+          $report = Join-Path $PWD.Path "desktop-smoke.json"
+          $process = Start-Process -FilePath $exe -WorkingDirectory $PWD.Path -ArgumentList @("--desktop-smoke", "desktop-smoke.json") -PassThru
           try {
-            Start-Sleep -Seconds 8
-            $process.Refresh()
-            if ($process.HasExited) {
-              throw "Luma.exe exited during startup (exit code $($process.ExitCode))."
+            if (-not $process.WaitForExit(35000)) {
+              throw "Packaged desktop smoke test timed out."
+            }
+            if (Test-Path $report) {
+              Get-Content $report
+            }
+            if ($process.ExitCode -ne 0 -or -not (Test-Path $report)) {
+              throw "Packaged desktop smoke test failed (exit code $($process.ExitCode))."
             }
           } finally {
             $process.Refresh()
