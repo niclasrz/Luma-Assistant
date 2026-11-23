@@ -7,9 +7,10 @@ directory. Format-specific codecs must be installed locally.
 from __future__ import annotations
 
 import math
-import shutil
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -24,6 +25,9 @@ EXTENSIONS = {
     "AVIF": ".avif",
 }
 LOSSY_FORMATS = frozenset({"JPEG", "WEBP", "AVIF"})
+PROFILE_FORMATS = frozenset({"PNG", "JPEG", "WEBP", "AVIF", "TIFF"})
+EXIF_FORMATS = frozenset({"PNG", "JPEG", "WEBP", "AVIF"})
+ALPHA_FORMATS = frozenset({"PNG", "WEBP", "AVIF", "TIFF"})
 MAX_INPUT_BYTES = 250_000_000
 MAX_IMAGE_PIXELS = 40_000_000
 
@@ -45,6 +49,7 @@ class ConversionResult:
     output_format: str
     width: int
     height: int
+    notices: tuple[str, ...] = ()
 
 
 def available_output_formats() -> tuple[str, ...]:
@@ -53,40 +58,61 @@ def available_output_formats() -> tuple[str, ...]:
     return tuple(name for name in EXTENSIONS if name in Image.SAVE)
 
 
-def _encode(frame: Image.Image, path: Path, output_format: str, quality: int | None) -> None:
+def _prepare(frame: Image.Image, output_format: str) -> tuple[Image.Image, list[str]]:
     prepared = frame
-    options: dict[str, int | bool] = {}
-    if output_format == "JPEG":
-        # JPEG has no alpha: composite with white instead of silently losing data.
-        if prepared.mode in {"RGBA", "LA"} or "transparency" in prepared.info:
-            rgba = prepared.convert("RGBA")
-            white = Image.new("RGB", rgba.size, "white")
-            white.paste(rgba, mask=rgba.getchannel("A"))
-            prepared = white
-        else:
-            prepared = prepared.convert("RGB")
-    elif output_format == "GIF":
-        prepared = prepared.convert("P", palette=Image.Palette.ADAPTIVE)
+    notices = []
+    transparency = "A" in frame.getbands() or "transparency" in frame.info
+    if transparency and output_format in {"JPEG", "BMP", "GIF"}:
+        rgba = frame.convert("RGBA")
+        prepared = Image.new("RGB", rgba.size, "white")
+        prepared.paste(rgba, mask=rgba.getchannel("A"))
+        notices.append("Transparent areas were composited on white.")
+    elif output_format in LOSSY_FORMATS:
+        prepared = frame.convert("RGBA" if transparency else "RGB")
     elif prepared.mode == "P" and output_format != "PNG":
         prepared = prepared.convert("RGBA")
+    if output_format == "GIF":
+        prepared = prepared.convert("P", palette=Image.Palette.ADAPTIVE)
+    if transparency and output_format in ALPHA_FORMATS and "A" not in prepared.getbands():
+        prepared = prepared.convert("RGBA")
+    return prepared, notices
+
+
+def _encode(
+    frame: Image.Image, path: Path, output_format: str, quality: int | None, metadata: dict[str, bytes],
+) -> None:
+    options: dict[str, int | bytes] = dict(metadata)
     if quality is not None:
         options["quality"] = quality
     if output_format == "PNG":
         options["compress_level"] = 6
-    prepared.save(path, format=output_format, **options)
+    frame.save(path, format=output_format, **options)
 
 
-def _publish_unique(temp: Path, directory: Path, stem: str, ext: str) -> Path:
+def _check_cancel(stop_requested: Callable[[], bool] | None) -> None:
+    if stop_requested is not None and stop_requested():
+        raise InterruptedError("Image conversion cancelled.")
+
+
+def _publish_unique(
+    temp: Path, directory: Path, stem: str, ext: str, stop_requested: Callable[[], bool] | None,
+) -> Path:
     # O_EXCL ('xb') prevents clobbering an original or another conversion.
     for number in range(1, 10_001):
         suffix = "" if number == 1 else f"-{number}"
         output = directory / f"{stem}-converted{suffix}{ext}"
         try:
-            with output.open("xb") as destination, temp.open("rb") as source:
-                shutil.copyfileobj(source, destination, length=1024 * 1024)
+            destination = output.open("xb")
         except FileExistsError:
             continue
-        except Exception:
+        try:
+            with destination, temp.open("rb") as source:
+                while chunk := source.read(1024 * 1024):
+                    _check_cancel(stop_requested)
+                    destination.write(chunk)
+                if destination.tell() != temp.stat().st_size:
+                    raise OSError("Could not write the complete converted image.")
+        except BaseException:
             output.unlink(missing_ok=True)
             raise
         return output
@@ -101,6 +127,9 @@ def convert_image(
     max_mb: float | None = None,
     allow_resize: bool = False,
     quality: int = 85,
+    max_edge: int | None = None,
+    preserve_exif: bool = False,
+    stop_requested: Callable[[], bool] | None = None,
 ) -> ConversionResult:
     """Convert an image on-device; output is separate from the source.
 
@@ -110,10 +139,13 @@ def convert_image(
     source = Path(source)
     output_directory = Path(output_directory)
     output_format = output_format.upper()
+    _check_cancel(stop_requested)
     if output_format not in EXTENSIONS or output_format not in available_output_formats():
         raise ConversionError(f"Encoder unavailable for: {output_format}")
     if not (1 <= quality <= 100):
         raise ValueError("Quality must be between 1 and 100.")
+    if max_edge is not None and max_edge < 1:
+        raise ValueError("The longest edge must be at least one pixel.")
     if max_mb is not None and (not math.isfinite(max_mb) or max_mb <= 0):
         raise ValueError("Target size must be a positive, finite MB value.")
     if source.is_symlink() or not source.is_file():
@@ -121,7 +153,7 @@ def convert_image(
     size = source.stat().st_size
     if size > MAX_INPUT_BYTES:
         raise ConversionError("Input exceeds the 250 MB per-file safety limit.")
-    max_bytes = int(max_mb * 1_000_000) if max_mb is not None else None
+    max_bytes = int(Decimal(str(max_mb)) * 1_000_000) if max_mb is not None else None
     if max_bytes is not None and max_bytes < 1:
         raise ValueError("Target size must be at least one byte.")
     output_directory.mkdir(parents=True, exist_ok=True)
@@ -136,8 +168,31 @@ def convert_image(
                 raise ConversionError("Animated files need an animation-aware converter.")
             frame = ImageOps.exif_transpose(original)
             frame.load()
-    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as error:
-        raise ConversionError(f"Unable to decode input image: {error}") from error
+            icc = frame.info.get("icc_profile")
+            exif = frame.getexif() if preserve_exif else None
+    except (UnidentifiedImageError, OSError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
+        if isinstance(error, ConversionError):
+            raise
+        raise ConversionError("This image could not be decoded. Check that the file is intact.") from error
+
+    _check_cancel(stop_requested)
+    input_mode = frame.mode
+    frame, notices = _prepare(frame, output_format)
+    metadata = {}
+    if isinstance(icc, bytes) and icc:
+        same_color_space = frame.mode == input_mode or {frame.mode, input_mode} <= {"P", "RGB", "RGBA"}
+        if output_format in PROFILE_FORMATS and same_color_space:
+            metadata["icc_profile"] = icc
+        else:
+            notices.append("The source color profile could not be carried over to this output.")
+    if preserve_exif and exif:
+        if output_format in EXIF_FORMATS:
+            metadata["exif"] = exif.tobytes()
+        else:
+            notices.append("EXIF metadata could not be carried over to this output.")
+    frame.info.clear()
+    if max_edge is not None and max(frame.size) > max_edge:
+        frame.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
 
     attempts = (1.0,) if not allow_resize else tuple(0.85 ** index for index in range(12))
     candidates = (
@@ -155,17 +210,20 @@ def convert_image(
                 else frame.resize((width, height), Image.Resampling.LANCZOS)
             )
             for candidate in candidates:
+                _check_cancel(stop_requested)
                 try:
                     _encode(
                         resized, temporary, output_format,
                         candidate if output_format in LOSSY_FORMATS else None,
+                        metadata,
                     )
                 except (OSError, ValueError, KeyError) as error:
-                    raise ConversionError(f"Encoding failed: {error}") from error
+                    raise ConversionError("The selected format could not encode this image.") from error
+                _check_cancel(stop_requested)
                 output_bytes = temporary.stat().st_size
                 if max_bytes is None or output_bytes <= max_bytes:
                     published = _publish_unique(
-                        temporary, output_directory, source.stem, EXTENSIONS[output_format],
+                        temporary, output_directory, source.stem, EXTENSIONS[output_format], stop_requested,
                     )
                     return ConversionResult(
                         source=source,
@@ -175,6 +233,7 @@ def convert_image(
                         output_format=output_format,
                         width=width,
                         height=height,
+                        notices=tuple(notices),
                     )
     raise TargetSizeError(
         "Cannot meet the requested MB limit with the selected resizing and quality settings."

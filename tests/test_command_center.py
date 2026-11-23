@@ -106,7 +106,7 @@ def test_quit_cancels_chat_and_remaining_images_then_closes(app, tmp_path, monke
 
     assert not window.isVisible() and not center.isVisible()
     assert not center.busy
-    assert sorted(path.name for path in exports.iterdir()) == ["one-converted.png"]
+    assert not list(exports.glob("*-converted.png"))
     identifier = center.chat.active_id
     assert identifier is not None
     assert [message.role for message in center.chat.store.messages(identifier)] == ["user"]

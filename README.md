@@ -12,7 +12,7 @@ The application should remain useful without an internet connection. Local AI an
 
 ## Current foundation
 
-The project builds on an existing Python application with a Qt-based orb, command routing, a local file index, voice transcription, wake-word support, a calculator, weather requests, and logging. Capabilities will be expanded incrementally, with regressions covered by tests.
+The project builds on an existing Python application with a Qt-based orb, command routing, a local file index, voice transcription, wake-word support, a calculator, weather requests, and logging. The command center adds local conversations, opt-in sourced lookup and local file conversion. [Conversations and model setup](docs/CONVERSATIONS.md) · [Converter](docs/CONVERTER.md)
 
 For the development sequence, see [Roadmap](docs/ROADMAP.md). The original project remains separate; see [Source baseline](docs/SOURCE_BASELINE.md).
 
@@ -28,6 +28,10 @@ python -m pytest -q
 ```
 
 On Windows, activate the environment with `.venv\Scripts\activate` instead.
+
+### Windows local AI setup
+
+Local AI on Windows requires the optional CPU inference runtime. From the activated development environment, install it with `python -m pip install -e ".[dev,windows-ai]"`. If pip builds the runtime from source, use the Windows build tools specified by the upstream package. Then install a GGUF profile from **Model Setup**. The unsigned Windows CI preview covers core desktop features and leaves the optional local inference runtime out of the bundle. [Runtime installation requirements](https://github.com/abetlen/llama-cpp-python#installation)
 
 ## Development
 

@@ -17,12 +17,16 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
 from luma.converter.images import (
+    LOSSY_FORMATS,
+    ConversionError,
     available_output_formats,
     convert_image,
 )
@@ -57,6 +61,7 @@ class FileDropLabel(QLabel):
 
 class ImageConversionWorker(QThread):
     progress = Signal(str)
+    file_finished = Signal(int)
 
     def __init__(
         self,
@@ -66,6 +71,10 @@ class ImageConversionWorker(QThread):
         max_mb: float | None,
         allow_resize: bool,
         parent: QWidget | None = None,
+        *,
+        quality: int = 85,
+        max_edge: int | None = None,
+        preserve_exif: bool = False,
     ) -> None:
         super().__init__(parent)
         self.sources = sources
@@ -73,9 +82,12 @@ class ImageConversionWorker(QThread):
         self.output_format = output_format
         self.max_mb = max_mb
         self.allow_resize = allow_resize
+        self.quality = quality
+        self.max_edge = max_edge
+        self.preserve_exif = preserve_exif
 
     def run(self) -> None:
-        for source in self.sources:
+        for count, source in enumerate(self.sources, start=1):
             if self.isInterruptionRequested():
                 self.progress.emit("Conversion cancelled.")
                 return
@@ -86,15 +98,28 @@ class ImageConversionWorker(QThread):
                     self.output_format,
                     max_mb=self.max_mb,
                     allow_resize=self.allow_resize,
+                    quality=self.quality,
+                    max_edge=self.max_edge,
+                    preserve_exif=self.preserve_exif,
+                    stop_requested=self.isInterruptionRequested,
                 )
                 self.progress.emit(
                     f"{source.name} → {result.output.name} "
                     f"({result.source_bytes / 1_000_000:.2f} → "
-                    f"{result.output_bytes / 1_000_000:.2f} MB)"
+                    f"{result.output_bytes / 1_000_000:.2f} MB, {result.width} × {result.height} px)"
                 )
-            except Exception as error:
+                for notice in result.notices:
+                    self.progress.emit(f"{source.name}: {notice}")
+            except InterruptedError:
+                self.progress.emit("Conversion cancelled.")
+                return
+            except (ConversionError, OSError) as error:
+                message = str(error) if isinstance(error, ConversionError) else "Check the file and export folder."
+                self.progress.emit(f"{source.name}: {message}")
+            except Exception:
                 logging.getLogger(__name__).exception("Image conversion failed")
-                self.progress.emit(f"{source.name}: {type(error).__name__}: {error}")
+                self.progress.emit(f"{source.name}: Conversion failed. Try another output format.")
+            self.file_finished.emit(count)
 
 
 class ImageConverterPanel(QWidget):
@@ -136,23 +161,46 @@ class ImageConverterPanel(QWidget):
         format_row = QHBoxLayout()
         format_row.addWidget(QLabel("Output format"))
         self.format = QComboBox()
+        self.format.setAccessibleName("Image output format")
         self.format.addItems(available_output_formats())
         if self.format.findText("WEBP") >= 0:
             self.format.setCurrentText("WEBP")
         format_row.addWidget(self.format)
+        format_row.addWidget(QLabel("Quality"))
+        self.quality = QSpinBox()
+        self.quality.setAccessibleName("Lossy image quality")
+        self.quality.setRange(1, 100)
+        self.quality.setValue(85)
+        self.quality.setEnabled(self.format.currentText() in LOSSY_FORMATS)
+        self.format.currentTextChanged.connect(lambda name: self.quality.setEnabled(name in LOSSY_FORMATS))
+        format_row.addWidget(self.quality)
         layout.addLayout(format_row)
 
         size_row = QHBoxLayout()
         size_row.addWidget(QLabel("Max size (MB)"))
         self.max_mb = QDoubleSpinBox()
         self.max_mb.setRange(0, 1000)
-        self.max_mb.setDecimals(3)
+        self.max_mb.setDecimals(6)
         self.max_mb.setSingleStep(0.25)
+        self.max_mb.setAccessibleName("Maximum export size in decimal megabytes")
         self.max_mb.setToolTip("0 means no size limit. MB is decimal (1 MB = 1,000,000 bytes).")
         size_row.addWidget(self.max_mb)
         self.resize_allowed = QCheckBox("Allow resizing to meet the cap")
         size_row.addWidget(self.resize_allowed)
         layout.addLayout(size_row)
+
+        details = QHBoxLayout()
+        details.addWidget(QLabel("Longest edge"))
+        self.max_edge = QSpinBox()
+        self.max_edge.setAccessibleName("Maximum length of longest image edge")
+        self.max_edge.setRange(0, 16_384)
+        self.max_edge.setSpecialValueText("Original")
+        self.max_edge.setSuffix(" px")
+        details.addWidget(self.max_edge)
+        self.keep_exif = QCheckBox("Keep EXIF metadata")
+        self.keep_exif.setToolTip("Camera metadata can include capture location.")
+        details.addWidget(self.keep_exif)
+        layout.addLayout(details)
 
         folder_row = QHBoxLayout()
         folder_row.addWidget(QLabel("Export folder"))
@@ -172,6 +220,10 @@ class ImageConverterPanel(QWidget):
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self.cancel)
         controls.addWidget(self.cancel_button)
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setAccessibleName("Image conversion progress")
+        self.progress_bar.setVisible(False)
+        controls.addWidget(self.progress_bar)
         layout.addLayout(controls)
 
         self.log = QPlainTextEdit()
@@ -227,11 +279,17 @@ class ImageConverterPanel(QWidget):
         worker = ImageConversionWorker(
             sources, directory, output_format, ceiling,
             self.resize_allowed.isChecked(), self,
+            quality=self.quality.value(), max_edge=self.max_edge.value() or None,
+            preserve_exif=self.keep_exif.isChecked(),
         )
         self.worker = worker
         self.convert_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
+        self.progress_bar.setRange(0, len(sources))
+        self.progress_bar.setValue(0)
+        self.progress_bar.setVisible(True)
         worker.progress.connect(self.log.appendPlainText)
+        worker.file_finished.connect(self.progress_bar.setValue)
         worker.finished.connect(self._worker_finished)
         worker.finished.connect(worker.deleteLater)
         worker.start()
@@ -240,7 +298,7 @@ class ImageConverterPanel(QWidget):
         if self.worker is not None and self.cancel_button.isEnabled():
             self.worker.requestInterruption()
             self.cancel_button.setEnabled(False)
-            self.log.appendPlainText("Stopping after the current image…")
+            self.log.appendPlainText("Stopping after the current encoding step…")
 
     def _worker_finished(self) -> None:
         self.worker = None

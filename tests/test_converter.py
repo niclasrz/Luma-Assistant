@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageCms
 
 from luma.converter.images import (
     ConversionError,
@@ -27,6 +27,7 @@ def test_converts_locally_and_keeps_original(png: Path, tmp_path: Path):
     assert result.output != png
     assert result.output_format == "JPEG"
     assert result.output.suffix == ".jpg"
+    assert result.notices == ("Transparent areas were composited on white.",)
     assert png.read_bytes() == before
     with Image.open(result.output) as image:
         assert image.size == (128, 96)
@@ -80,3 +81,52 @@ def test_symlinks_rejected(png: Path, tmp_path: Path):
 def test_unsupported_encoder_reports_error(png: Path, tmp_path: Path):
     with pytest.raises(ConversionError, match="Encoder unavailable"):
         convert_image(png, tmp_path, "SVG")
+
+
+def test_explicit_dimensions_preserve_aspect_ratio_and_alpha(png: Path, tmp_path: Path):
+    result = convert_image(png, tmp_path, "PNG", max_edge=64)
+    assert (result.width, result.height) == (64, 48)
+    with Image.open(result.output) as image:
+        assert image.mode == "RGBA"
+        pixel = image.getpixel((0, 0))
+        assert isinstance(pixel, tuple) and pixel[3] == 128
+
+
+def test_exif_is_opt_in_and_compatible_icc_profile_survives(tmp_path: Path):
+    source = tmp_path / "camera.jpg"
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    exif = Image.Exif()
+    exif[270] = "Private camera description"
+    exif[274] = 6
+    Image.new("RGB", (32, 20), "purple").save(source, exif=exif, icc_profile=profile)
+
+    default = convert_image(source, tmp_path, "PNG")
+    explicit = convert_image(source, tmp_path, "PNG", preserve_exif=True)
+    for path, has_description in ((default.output, False), (explicit.output, True)):
+        with Image.open(path) as image:
+            assert image.size == (20, 32)
+            assert image.info["icc_profile"] == profile
+            assert image.getexif().get(274) is None
+            assert (image.getexif().get(270) == "Private camera description") == has_description
+
+
+def test_cancelled_encoding_leaves_no_output_and_preserves_existing_files(png, tmp_path, monkeypatch):
+    from luma.converter import images
+
+    prior = tmp_path / "source-converted.png"
+    prior.write_bytes(b"previous")
+    original = png.read_bytes()
+    cancelled = False
+    encode = images._encode
+
+    def cancel_after_encoding(*args):
+        nonlocal cancelled
+        encode(*args)
+        cancelled = True
+
+    monkeypatch.setattr(images, "_encode", cancel_after_encoding)
+    with pytest.raises(InterruptedError):
+        convert_image(png, tmp_path, "PNG", stop_requested=lambda: cancelled)
+    assert sorted(path.name for path in tmp_path.iterdir()) == [prior.name, png.name]
+    assert prior.read_bytes() == b"previous"
+    assert png.read_bytes() == original
