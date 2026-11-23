@@ -75,3 +75,37 @@ def test_pending_worker_signals_keep_reply_with_its_question(app, tmp_path, monk
     assert [message.role for message in store.messages(conversation_id)] == expected
     if cancel:
         assert "Response cancelled" in panel.transcript.toPlainText()
+
+
+def test_cancel_removes_streamed_text_and_preserves_question(app, tmp_path, monkeypatch):
+    from threading import Event
+
+    sent = Event()
+    release = Event()
+
+    def stream(worker):
+        worker.text_ready.emit("Partial answer")
+        sent.set()
+        release.wait(5)
+        worker.answer_ready.emit("Completed")
+
+    monkeypatch.setattr(LocalChatWorker, "run", stream)
+    store = ConversationStore(tmp_path / "conversations.sqlite3")
+    panel = ChatPanel(store=store)
+    panel.question.setText("A question")
+    panel.send_button.click()
+    worker = panel.worker
+    identifier = panel.active_id
+    assert worker is not None and identifier is not None
+    try:
+        assert sent.wait(5)
+        app.processEvents()
+        assert "Partial answer" in panel.transcript.toPlainText()
+        panel.cancel()
+    finally:
+        release.set()
+        assert worker.wait(5000)
+        app.processEvents()
+    assert "Response cancelled" in panel.transcript.toPlainText()
+    assert "Partial answer" not in panel.transcript.toPlainText()
+    assert [message.content for message in store.messages(identifier)] == ["A question"]

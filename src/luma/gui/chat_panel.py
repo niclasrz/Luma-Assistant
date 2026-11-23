@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import time
 
 from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -20,12 +22,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from luma.ai.backend import LocalRuntimeUnavailableError
 from luma.ai.chat import local_chat_reply
+from luma.ai.context import ContextLimitError
+from luma.gui.model_setup import ModelSetupDialog
 from luma.memory.conversations import MAX_MESSAGE_LENGTH, ConversationStore, Message
 
 
 class LocalChatWorker(QThread):
     answer_ready = Signal(str)
+    text_ready = Signal(str)
+    model_notice = Signal(str)
     failed = Signal(str)
 
     def __init__(self, question: str, history: tuple[Message, ...], parent: QWidget) -> None:
@@ -34,16 +41,37 @@ class LocalChatWorker(QThread):
         self.history = history
 
     def run(self) -> None:
+        pending: list[str] = []
+        next_update = 0.0
+
+        def queue_text(text: str) -> None:
+            nonlocal next_update
+            pending.append(text)
+            now = time.monotonic()
+            if now >= next_update:
+                self.text_ready.emit("".join(pending))
+                pending.clear()
+                next_update = now + 0.05
+
         try:
-            answer = local_chat_reply(self.question, self.history)
+            answer = local_chat_reply(
+                self.question, self.history, on_text=queue_text,
+                on_model_notice=self.model_notice.emit,
+                stop_requested=self.isInterruptionRequested,
+            )
             if not self.isInterruptionRequested():
                 self.answer_ready.emit(answer)
-        except Exception as error:
+        except InterruptedError:
+            return
+        except (ContextLimitError, LocalRuntimeUnavailableError) as error:
+            self.failed.emit(str(error))
+        except FileNotFoundError:
+            self.failed.emit("Install a local chat model in Model Setup, then try again.")
+        except Exception:
             logging.getLogger(__name__).exception("Local chat failed")
             if not self.isInterruptionRequested():
                 self.failed.emit(
-                    f"Local model unavailable or failed: {type(error).__name__}: {error}. "
-                    "Open Model Setup in the orb menu to install a compatible local model."
+                    "The local model could not answer. Check the installation in Model Setup and try again."
                 )
 
 
@@ -58,17 +86,16 @@ class ChatPanel(QWidget):
         self.active_id: str | None = None
         self.worker: LocalChatWorker | None = None
         self._cancel_requested = False
+        self._stream_started = False
+        self._model_notice = ""
 
         layout = QVBoxLayout(self)
         heading = QLabel("Local Assistant")
         heading.setObjectName("sectionHeading")
         layout.addWidget(heading)
-        description = QLabel(
-            "Conversations are saved on this computer. The local model is optional; "
-            "current facts require a future source-backed web integration."
-        )
-        description.setWordWrap(True)
-        layout.addWidget(description)
+        model_button = QPushButton("Model Setup…")
+        model_button.clicked.connect(self._show_model_setup)
+        layout.addWidget(model_button, alignment=Qt.AlignmentFlag.AlignRight)
 
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
         left = QWidget()
@@ -91,6 +118,8 @@ class ChatPanel(QWidget):
         self.transcript.setReadOnly(True)
         self.transcript.setPlaceholderText("Ask a general question using a local model.")
         right_layout.addWidget(self.transcript)
+        self.status = QLabel()
+        right_layout.addWidget(self.status)
         input_row = QHBoxLayout()
         self.question = QLineEdit()
         self.question.setPlaceholderText("Ask Luma…")
@@ -113,6 +142,9 @@ class ChatPanel(QWidget):
     @property
     def busy(self) -> bool:
         return self.worker is not None
+
+    def _show_model_setup(self) -> None:
+        ModelSetupDialog(self).exec()
 
     def _refresh(self) -> None:
         self.conversations.blockSignals(True)
@@ -179,7 +211,7 @@ class ChatPanel(QWidget):
             if self.active_id is None:
                 self.active_id = self.store.create(text[:80], first_message=text).id
             else:
-                history = tuple(self.store.messages(self.active_id, limit=8))
+                history = tuple(self.store.messages(self.active_id, limit=32))
                 self.store.append(self.active_id, "user", text)
         except (OSError, sqlite3.Error):
             logging.getLogger(__name__).exception("Could not save the question")
@@ -190,17 +222,40 @@ class ChatPanel(QWidget):
         self._refresh()
         worker = LocalChatWorker(text, history, self)
         self.worker = worker
+        self._stream_started = False
+        self._model_notice = ""
+        self.status.setText("Preparing response…")
         self.send_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.question.setEnabled(False)
         self.new_button.setEnabled(False)
         self.delete_button.setEnabled(False)
         self.conversations.setEnabled(False)
+        worker.text_ready.connect(self._stream_text)
+        worker.model_notice.connect(self._show_model_notice)
         worker.answer_ready.connect(self._answer)
         worker.failed.connect(self._error)
         worker.finished.connect(self._finished)
         worker.finished.connect(worker.deleteLater)
         worker.start()
+
+    def _show_model_notice(self, notice: str) -> None:
+        if not self._cancel_requested:
+            self._model_notice = notice
+            self.status.setText(notice)
+
+    def _stream_text(self, text: str) -> None:
+        if self._cancel_requested:
+            return
+        if not self._stream_started:
+            self._stream_started = True
+            self.status.setText(self._model_notice or "Responding…")
+            self.transcript.appendPlainText("Luma: " + text)
+            return
+        cursor = self.transcript.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        cursor.insertText(text)
+        self.transcript.setTextCursor(cursor)
 
     def _answer(self, answer: str) -> None:
         if self._cancel_requested or self.active_id is None:
@@ -209,6 +264,8 @@ class ChatPanel(QWidget):
             self.store.append(self.active_id, "assistant", answer)
         except (OSError, sqlite3.Error, ValueError):
             logging.getLogger(__name__).exception("Could not save the answer")
+            self._show_messages()
+            self._stream_started = False
             self.transcript.appendPlainText(f"Luma: {answer}\n")
             self._error("The answer could not be saved to the conversation.")
             return
@@ -216,6 +273,8 @@ class ChatPanel(QWidget):
 
     def _error(self, message: str) -> None:
         if not self._cancel_requested:
+            if self._stream_started:
+                self._show_messages()
             self.transcript.appendPlainText(f"Error: {message}\n")
 
     def cancel(self) -> None:
@@ -223,13 +282,16 @@ class ChatPanel(QWidget):
             self._cancel_requested = True
             self.worker.requestInterruption()
             self.cancel_button.setEnabled(False)
-            self.transcript.appendPlainText("Stopping after the current model operation…")
+            self.status.setText("Stopping after the current model operation…")
 
     def _finished(self) -> None:
         self.worker = None
         if self._cancel_requested:
+            self._show_messages()
             self.transcript.appendPlainText("Response cancelled.")
         self._cancel_requested = False
+        self._stream_started = False
+        self.status.setText(self._model_notice)
         self.send_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
         self.question.setEnabled(True)

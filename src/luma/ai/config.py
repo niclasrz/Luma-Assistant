@@ -8,6 +8,7 @@ class AIConfig:
 
     backend: str
     model_name: str
+    context_tokens: int = 4096
 
 
 DEFAULT_AI_CONFIG = AIConfig(

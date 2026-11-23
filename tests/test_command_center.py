@@ -59,7 +59,7 @@ def test_quit_cancels_chat_and_remaining_images_then_closes(app, tmp_path, monke
     release = Event()
     chat_started, conversion_started = Event(), Event()
     actual_convert = converter.convert_image
-    def slow_reply(*_args):
+    def slow_reply(*_args, **_kwargs):
         chat_started.set()
         assert release.wait(5)
         return "A late response"
