@@ -47,9 +47,23 @@ python -m pyright
 
 The Windows GitHub Actions workflow packages a development preview and performs an offscreen GUI startup smoke test. A successful CI run does not prove audio devices, permissions, or model downloads work on a particular computer.
 
+## Build a local macOS package
+
+On Apple Silicon, install the release lockfile into the development environment, then build and verify an ad-hoc signed app:
+
+```bash
+python -m pip install -r scripts/release/requirements-arm64.lock
+scripts/release/build.sh --local
+python scripts/release/release.py verify --local
+dist/LumaAssistant.app/Contents/MacOS/LumaAssistant --release-smoke build/release/smoke.json
+python scripts/release/release.py dmg --local
+```
+
+The app declares macOS 26.2 as its minimum. Launch `dist/LumaAssistant.app` from Finder to test the packaged app's microphone permission. Source launches can inherit a different macOS permission identity. Developer ID signing and notarization are required for public distribution.
+
 ## Storage
 
-Development builds use a distinct `Luma-Assistant` directory under the operating system's generic application-data directory. They use separate Qt settings and do not automatically import V1 data. The desktop application identity is different from that of the original Luma installation.
+Development builds store their database, models, and command logs in the `Luma-Assistant` directory under the operating system's generic application-data directory. On macOS that is `~/Library/Application Support/Luma-Assistant`. Qt preferences have a separate application identity. Install any needed models through Model Setup for this application.
 
 This does not guarantee that a developer cannot manually configure the same directories; keep the default settings when checking isolation.
 

@@ -34,7 +34,7 @@ from luma.gui.setup import SetupDialog
 from luma.gui.voice_worker import FileOpenWorker
 from luma.gui.window_settings import RESPONSE_DURATIONS, WindowSettings
 from luma.gui.worker_manager import WorkerManager
-from luma.paths import database_path, resource_path
+from luma.paths import APPLICATION_NAME, database_path, resource_path
 from luma.search.catalog import configured
 from luma.search.matcher import FileSearch
 
@@ -468,8 +468,8 @@ class LumaWindow(QMainWindow):
 
 def main() -> None:
     app = QApplication(sys.argv)
-    app.setApplicationName("Luma Assistant")
-    app.setApplicationVersion("1.0.0")
+    app.setApplicationName(APPLICATION_NAME)
+    app.setApplicationVersion("0.1.0")
     icon_path = resource_path("assets", "luma_icon.png")
     app.setWindowIcon(QIcon(str(icon_path)))
     window = LumaWindow()

@@ -4,8 +4,9 @@ from pathlib import Path
 
 from huggingface_hub import hf_hub_download, snapshot_download
 
-from luma.models import WAKE_NAME, install_model as install_wake, wake_directory
-from luma.paths import data_directory
+from luma.models import WAKE_NAME
+from luma.models import install_model as install_wake
+from luma.paths import model_cache_directory
 
 WHISPER = "Systran/faster-whisper-small"
 QWEN = "Qwen/Qwen2.5-3B-Instruct-GGUF"
@@ -14,7 +15,7 @@ _WHISPER_FILES = ("config.json", "model.bin", "tokenizer.json")
 
 
 def installed_model(name: str) -> Path:
-    cache = data_directory() / "models" / "huggingface"
+    cache = model_cache_directory()
     try:
         if name == WHISPER:
             folder = Path(snapshot_download(
@@ -32,10 +33,7 @@ def installed_model(name: str) -> Path:
             ))
             if file.is_file() and file.stat().st_size > 100_000_000:
                 return file
-        else:
-            raise ValueError(f"Unsupported model: {name}")
-    except Exception:
-        # Hugging Face uses several distinct exceptions for an absent offline cache.
+    except (OSError, ValueError):
         pass
     raise FileNotFoundError(f"{name} is missing. Use Luma > Model Setup to install it.")
 
@@ -51,7 +49,7 @@ def install_model(name: str, progress) -> None:
     else:
         progress("Model already installed.")
         return
-    cache = data_directory() / "models" / "huggingface"
+    cache = model_cache_directory()
     progress(f"Downloading {name}. The initial download requires internet access.")
     if name == WHISPER:
         snapshot_download(

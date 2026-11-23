@@ -62,7 +62,6 @@ def test_frozen_resources_are_package_relative(monkeypatch):
         sys, "frozen", True, raising=False
     )
 
-    assert paths.legacy_project() is None
     assert paths.resource_path(
         "assets", "luma_icon.png"
     ).is_file()
@@ -99,7 +98,7 @@ def test_release_verifier_rejects_dependency_above_bundle_minimum(tmp_path, monk
         release.verify(distribution=False)
 
 
-def test_v2_database_is_not_migrated_from_old_project(user_data, tmp_path):
+def test_v2_database_is_not_migrated_from_old_project(user_data, tmp_path, monkeypatch):
     legacy = tmp_path / "original-project"
     (legacy / "data").mkdir(parents=True)
     source = legacy / "data" / "luma.db"
@@ -108,8 +107,8 @@ def test_v2_database_is_not_migrated_from_old_project(user_data, tmp_path):
         db.execute("CREATE TABLE files (name TEXT)")
         db.execute("INSERT INTO files VALUES ('original')")
 
+    monkeypatch.chdir(legacy)
     destination = paths.database_path()
-    assert paths.legacy_project() is None
     assert destination == user_data / "luma.db"
     assert not destination.exists()
 
@@ -173,7 +172,7 @@ def test_malformed_model_shard_manifest_is_unavailable(tmp_path):
     assert not models.model_complete(tmp_path, models.WHISPER)
 
 
-def test_legacy_model_cache_reused(
+def test_shared_model_cache_is_ignored(
     user_data, monkeypatch, tmp_path
 ):
     (tmp_path / "config.json").write_text("{}")
@@ -190,7 +189,8 @@ def test_legacy_model_cache_reused(
         models, "snapshot_download", cache
     )
 
-    assert models.installed_model(models.WHISPER) == tmp_path
+    with pytest.raises(FileNotFoundError, match="Model Setup"):
+        models.installed_model(models.WHISPER)
 
 
 def test_frozen_missing_wake_fails_before_native_initialization(

@@ -8,10 +8,10 @@ Die Delegate-Klasse selbst bleibt echt — sie ist reine Weiterleitung
 an den Provider und muss deshalb nicht gefakt werden.
 """
 
+import sys
 from collections.abc import Callable
 
 import pytest
-import sys
 
 if sys.platform == "win32":
     pytest.skip("Core Location tests are macOS-only", allow_module_level=True)

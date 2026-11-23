@@ -1,8 +1,11 @@
 """Application resources and storage isolated from earlier Luma installations."""
 
+import os
 from pathlib import Path
 
 from PySide6.QtCore import QStandardPaths
+
+APPLICATION_NAME = "Luma Assistant"
 
 
 def resource_path(*parts: str) -> Path:
@@ -16,10 +19,12 @@ def data_directory() -> Path:
     return directory
 
 
-def legacy_project() -> None:
-    """Do not discover or migrate data from the original Luma project."""
-    return None
-
-
 def database_path() -> Path:
     return data_directory() / "luma.db"
+
+
+def model_cache_directory() -> Path:
+    models = data_directory() / "models"
+    # Hugging Face's Xet downloader uses its own cache even with cache_dir set.
+    os.environ.setdefault("HF_XET_CACHE", str(models / "xet"))
+    return models / "huggingface"

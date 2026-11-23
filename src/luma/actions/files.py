@@ -1,7 +1,7 @@
 import os
 import stat
-import sys
 import subprocess
+import sys
 from pathlib import Path
 
 

@@ -13,10 +13,12 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from luma.models import WAKE_NAME, wake_directory
+
 if sys.platform == "win32":
-    from luma.windows_models import QWEN, WAKE_NAME, WHISPER, install_model, installed_model, wake_directory
+    from luma.windows_models import QWEN, WHISPER, install_model, installed_model
 else:
-    from luma.models import QWEN, WAKE_NAME, WHISPER, install_model, installed_model, wake_directory
+    from luma.models import QWEN, WHISPER, install_model, installed_model
 
 _INSTALL_LOCK = threading.Lock()
 

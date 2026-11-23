@@ -36,6 +36,35 @@ def test_setup_requires_save_and_remembers_empty_choice(app, tmp_path):
     assert SetupDialog(db).list.count() == 0
 
 
+def test_windows_setup_uses_assistant_weather_settings(app, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from PySide6.QtCore import QSettings
+
+    from luma.gui import setup
+    from luma.location.windows import WindowsLocationProvider
+
+    preferences = QSettings(str(tmp_path / "preferences.ini"), QSettings.Format.IniFormat)
+    calls = []
+
+    def settings(organization, application):
+        calls.append((organization, application))
+        return preferences
+
+    monkeypatch.setattr(setup, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(setup, "QSettings", settings)
+    dialog = SetupDialog(tmp_path / "db")
+    assert dialog.latitude is not None and dialog.longitude is not None
+    dialog.mode.setCurrentIndex(dialog.mode.findData("custom"))
+    dialog.latitude.setText("47.57")
+    dialog.longitude.setText("8.52")
+    dialog.accept()
+
+    assert calls == [("Luma Assistant", "Luma Assistant")]
+    location = WindowsLocationProvider(preferences).get_location()
+    assert (location.latitude, location.longitude) == (47.57, 8.52)
+
+
 def test_failed_download_and_retry_release_lock(app, monkeypatch):
     from luma.gui import model_setup
     errors = []

@@ -8,6 +8,8 @@ from typing import cast
 from PySide6.QtCore import QPoint, QRect, QSettings
 from PySide6.QtWidgets import QApplication, QWidget
 
+from luma.paths import APPLICATION_NAME
+
 RESPONSE_DURATIONS = (4, 8, 15, 30, 0)
 
 
@@ -21,7 +23,7 @@ class WindowPreferences:
 
 class WindowSettings:
     def __init__(self, settings: QSettings | None = None) -> None:
-        self.settings = settings if settings is not None else QSettings("Luma Assistant", "Luma Assistant")
+        self.settings = settings if settings is not None else QSettings(APPLICATION_NAME, APPLICATION_NAME)
 
     def load(self) -> WindowPreferences:
         saved_name = cast(str, self.settings.value("microphone_name", "", type=str))

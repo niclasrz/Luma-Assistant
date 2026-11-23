@@ -31,6 +31,9 @@ a = Analysis(
         "numba.np.ufunc.omppool",  # The runtime hook disables Whisper's optional Numba JIT.
     ],
 )
+# dyld can load libmlx.dylib from the bundle root or from mlx/lib.
+# Expose the shader beside both locations without storing a second copy.
+a.datas.append(("mlx.metallib", "mlx/lib/mlx.metallib", "SYMLINK"))
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, [], exclude_binaries=True, name="LumaAssistant", console=False,

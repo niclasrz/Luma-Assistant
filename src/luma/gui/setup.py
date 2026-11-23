@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from luma.gui.model_setup import ModelSetupDialog
+from luma.paths import APPLICATION_NAME
 from luma.search.catalog import configured, custom_folders, index_options, save_folders
 
 
@@ -60,7 +61,7 @@ class SetupDialog(QDialog):
         self.latitude = None
         self.longitude = None
         if sys.platform == "win32":
-            self.location_settings = QSettings("Luma", "Luma")
+            self.location_settings = QSettings(APPLICATION_NAME, APPLICATION_NAME)
             layout.addWidget(QLabel("Weather location (latitude, longitude; optional):"))
             row = QHBoxLayout()
             self.latitude = QLineEdit(str(self.location_settings.value("weather_latitude", "")))

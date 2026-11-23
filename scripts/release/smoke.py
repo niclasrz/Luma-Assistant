@@ -12,18 +12,19 @@ def smoke(output: str) -> None:
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
 
+    from luma.audio.microphone import get_input_devices
     from luma.core.controller import process_command
     from luma.gui.window import LumaWindow
     from luma.location.macos import CLLocationManager
     from luma.models import QWEN, WHISPER, installed_model, wake_directory
-    from luma.paths import data_directory, resource_path
+    from luma.paths import APPLICATION_NAME, data_directory, resource_path
     from luma.services.logger import log_path
     from luma.weather.open_meteo import OpenMeteoProvider
     from luma.weather.provider import WeatherError
 
     results = {}
     app = QApplication([])
-    app.setApplicationName("Luma Assistant")
+    app.setApplicationName(APPLICATION_NAME)
     results["resources"] = not QIcon(str(resource_path("assets", "luma_icon.png"))).isNull()
     results["keywords"] = resource_path("audio", "keywords.txt").is_file()
     results["calculator"] = process_command("calculate 8 + 4") == "Result: 12"
@@ -32,7 +33,7 @@ def smoke(output: str) -> None:
     results["metal"] = mx.metal.is_available()
     results["mlx_evaluation"] = (mx.array([1, 2]) + 1).tolist() == [2, 3]
     results["portaudio"] = sounddevice.get_portaudio_version()[0]
-    results["microphones"] = len(sounddevice.query_devices())
+    results["microphones"] = len(get_input_devices())
     results["core_location"] = str(CLLocationManager.authorizationStatus())
     results["sherpa"] = sherpa_onnx.__version__
     for model in (WHISPER, QWEN):

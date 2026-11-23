@@ -12,7 +12,7 @@ class GGUFBackend:
     def generate(self, prompt: str) -> str:
         if self.model is None:
             try:
-                from llama_cpp import Llama
+                from llama_cpp import Llama  # pyright: ignore[reportMissingImports]
             except ImportError as error:
                 raise RuntimeError(
                     "Windows AI is optional: install .[windows-ai] before enabling Qwen."
@@ -34,5 +34,5 @@ class GGUFBackend:
         message = choices[0].get("message") or {}
         content = message.get("content")
         if not isinstance(content, str):
-            raise RuntimeError("Local AI returned invalid text.")
+            raise TypeError("Local AI returned invalid text.")
         return content.strip()
