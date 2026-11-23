@@ -40,12 +40,12 @@ def test_windows_setup_uses_assistant_weather_settings(app, tmp_path, monkeypatc
     preferences = QSettings(str(tmp_path / "preferences.ini"), QSettings.Format.IniFormat)
     calls = []
 
-    def settings(organization, application):
-        calls.append((organization, application))
+    def settings():
+        calls.append("assistant settings")
         return preferences
 
     monkeypatch.setattr(setup, "sys", SimpleNamespace(platform="win32"))
-    monkeypatch.setattr(setup, "QSettings", settings)
+    monkeypatch.setattr(setup, "application_settings", settings)
     dialog = SetupDialog(tmp_path / "db")
     assert dialog.latitude is not None and dialog.longitude is not None
     dialog.mode.setCurrentIndex(dialog.mode.findData("custom"))
@@ -53,7 +53,7 @@ def test_windows_setup_uses_assistant_weather_settings(app, tmp_path, monkeypatc
     dialog.longitude.setText("8.52")
     dialog.accept()
 
-    assert calls == [("Luma Assistant", "Luma Assistant")]
+    assert calls == ["assistant settings"]
     location = WindowsLocationProvider(preferences).get_location()
     assert (location.latitude, location.longitude) == (47.57, 8.52)
 

@@ -25,6 +25,7 @@ def desktop_smoke(output: str) -> None:
         paths.QStandardPaths.writableLocation = lambda _location: str(root)
         QSettings.setDefaultFormat(QSettings.Format.IniFormat)
         QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(root))
+        QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.SystemScope, str(root / "system"))
         save_folders(paths.database_path(), [], mode="custom")
 
         window = desktop.LumaWindow()
@@ -78,6 +79,8 @@ def desktop_smoke(output: str) -> None:
             with Image.open(exported_page) as image:
                 pdf_ok = image.width > 0 and image.height > 0 and image.format == "PNG"
         results = {
+            "offline_preferences_isolated": not initial_online_lookup
+            and Path(center.chat.settings.fileName()).is_relative_to(root),
             "conversation_roundtrip": [message.role for message in messages] == ["user", "assistant"]
             and "cannot verify" in messages[-1].content,
             "conversion": image_ok and source.read_bytes() == original,

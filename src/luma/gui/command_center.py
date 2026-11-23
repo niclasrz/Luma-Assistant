@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QSettings, Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QCloseEvent, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 from luma.gui.chat_panel import ChatPanel
 from luma.gui.converter import ImageConverterPanel
 from luma.gui.pdf_converter import PdfConverterPanel
-from luma.paths import APPLICATION_NAME
+from luma.paths import application_settings
 
 
 class CommandCenter(QMainWindow):
@@ -29,7 +29,7 @@ class CommandCenter(QMainWindow):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle("Luma Assistant — Command Center")
-        self.settings = QSettings(APPLICATION_NAME, APPLICATION_NAME)
+        self.settings = application_settings()
         self.setMinimumSize(620, 480)
         available = self.screen().availableGeometry()
         self.resize(min(980, available.width()), min(700, available.height()))

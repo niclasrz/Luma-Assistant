@@ -6,8 +6,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
 
-from PySide6.QtCore import QSettings
-
 from luma.ai.config import AIConfig
 from luma.ai.model_catalog import (
     BALANCED,
@@ -17,15 +15,11 @@ from luma.ai.model_catalog import (
     QUALITY_MIN_RAM,
     ModelProfile,
 )
-from luma.paths import APPLICATION_NAME
+from luma.paths import application_settings
 
 PROFILE_KEY = "local_model/profile"
 CONTEXT_KEY = "local_model/context_tokens"
 CONTEXT_OPTIONS = (1024, 2048, 3072, 4096)
-
-
-def model_settings() -> QSettings:
-    return QSettings(APPLICATION_NAME, APPLICATION_NAME)
 
 
 @cache
@@ -102,7 +96,7 @@ def selected_model() -> ModelSelection:
             return False
         return True
 
-    settings = model_settings()
+    settings = application_settings()
     name = settings.value(PROFILE_KEY)
     requested = next((profile for profile in PROFILES if profile.name == name), BALANCED)
     stored_context = str(settings.value(CONTEXT_KEY, requested.default_context))

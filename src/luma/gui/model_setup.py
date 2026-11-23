@@ -20,11 +20,10 @@ from luma.ai.profile_settings import (
     CONTEXT_KEY,
     CONTEXT_OPTIONS,
     PROFILE_KEY,
-    model_settings,
     system_memory_bytes,
 )
 from luma.models import WAKE_NAME, wake_directory
-from luma.paths import model_cache_directory
+from luma.paths import application_settings, model_cache_directory
 
 if sys.platform == "win32":
     from luma.windows_models import WHISPER, install_model, installed_model
@@ -72,7 +71,7 @@ class ModelSetupDialog(QDialog):
 
         self.worker: ModelInstaller | None = None
         self.buttons: list[tuple[str, QPushButton]] = []
-        self.settings = model_settings()
+        self.settings = application_settings()
 
         layout = QVBoxLayout(self)
 

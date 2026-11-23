@@ -9,7 +9,6 @@ import time
 from PySide6.QtCore import (
     QIODevice,
     QSaveFile,
-    QSettings,
     Qt,
     QThread,
     QTimer,
@@ -40,7 +39,7 @@ from luma.gui.model_setup import ModelSetupDialog
 from luma.gui.speech_player import SpeechPlayer
 from luma.knowledge import Citation, trusted_source_url
 from luma.memory.conversations import MAX_MESSAGE_LENGTH, ConversationStore, Message
-from luma.paths import APPLICATION_NAME
+from luma.paths import application_settings
 
 
 class LocalChatWorker(QThread):
@@ -108,7 +107,7 @@ class ChatPanel(QWidget):
         self._cancel_requested = False
         self._stream_started = False
         self._model_notice = ""
-        self.settings = QSettings(APPLICATION_NAME, APPLICATION_NAME)
+        self.settings = application_settings()
         self.speech = SpeechPlayer(self)
         self._last_reply = ""
 

@@ -27,6 +27,12 @@ Luma Assistant is being developed as a free, local-first desktop assistant for m
 9. **M9 — Automations and optional cloud AI.** Add revocable workflow scopes, persistent scheduling, integration management, and optional OpenAI and Anthropic providers with user-supplied credentials stored in the OS credential store.
 10. **M10 — Public release readiness.** Complete privacy, security, licensing, signing, and installation checks. Verify DNS, TLS, hosting, and OAuth prerequisites for the website and integrations. Publish the website and versioned downloads after release approval.
 
+## Development checkpoint
+
+- **M3 and M4** have a desktop command center with keyboard navigation, appearance controls, local streaming chat, selectable model profiles, history search and export, and opt-in citations for selected public data sources. Broad live retrieval, model removal and storage controls, and 8 GB acceptance remain open.
+- **M5** has on-demand English and German playback of saved chat replies using installed desktop voices. Hands-free follow-ups and physical microphone acceptance on both platforms remain open.
+- **M6 and M7** have static image export with optional size and resolution controls and a PDF page-to-PNG workflow. Image previews, wider codec coverage, additional PDF operations and office, audio and video conversion remain open.
+
 ## Milestone 1 acceptance criteria
 
 - Verify independent application identity, settings, databases, models, caches, and logs without migrating V1 data.

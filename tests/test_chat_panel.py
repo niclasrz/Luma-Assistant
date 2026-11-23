@@ -1,5 +1,7 @@
 """Conversation UI lifecycle with disposable storage."""
 
+from pathlib import Path
+
 import pytest
 
 from luma.gui.chat_panel import ChatPanel, LocalChatWorker
@@ -12,6 +14,8 @@ def test_chat_panel_starts_without_loading_model(app, tmp_path):
     try:
         assert not panel.busy
         assert panel.conversations.count() == 0
+        assert Path(panel.settings.fileName()).is_relative_to(tmp_path)
+        assert not panel.online_lookup.isChecked()
         panel.question.setText("Capital of Germany?")
         # Do not send here: this test only verifies initialization and input.
         assert panel.question.text() == "Capital of Germany?"

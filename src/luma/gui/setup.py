@@ -4,7 +4,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QStandardPaths
+from PySide6.QtCore import QStandardPaths
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from luma.gui.model_setup import ModelSetupDialog
-from luma.paths import APPLICATION_NAME
+from luma.paths import application_settings
 from luma.search.catalog import configured, custom_folders, index_options, save_folders
 
 
@@ -61,7 +61,7 @@ class SetupDialog(QDialog):
         self.latitude = None
         self.longitude = None
         if sys.platform == "win32":
-            self.location_settings = QSettings(APPLICATION_NAME, APPLICATION_NAME)
+            self.location_settings = application_settings()
             layout.addWidget(QLabel("Weather location (latitude, longitude; optional):"))
             row = QHBoxLayout()
             self.latitude = QLineEdit(str(self.location_settings.value("weather_latitude", "")))

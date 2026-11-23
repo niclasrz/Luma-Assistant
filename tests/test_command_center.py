@@ -1,6 +1,7 @@
 """Full-size command center and local converter UI smoke checks."""
 
 from threading import Event
+from time import monotonic
 
 from PIL import Image
 from PySide6.QtCore import QSettings
@@ -13,7 +14,7 @@ def test_appearance_controls_persist_in_the_command_center(app, tmp_path, monkey
     from luma.gui import command_center
 
     settings = QSettings(str(tmp_path / "preferences.ini"), QSettings.Format.IniFormat)
-    monkeypatch.setattr(command_center, "QSettings", lambda *_args: settings)
+    monkeypatch.setattr(command_center, "application_settings", lambda: settings)
     center = CommandCenter()
     try:
         center.theme.setCurrentText("Dark")
@@ -104,7 +105,9 @@ def test_quit_cancels_chat_and_remaining_images_then_closes(app, tmp_path, monke
     finally:
         release.set()
         assert chat_job.wait(5000) and conversion_job.wait(5000)
-        QTest.qWait(100)
+        deadline = monotonic() + 5
+        while (window.isVisible() or center.isVisible()) and monotonic() < deadline:
+            QTest.qWait(20)
 
     assert not window.isVisible() and not center.isVisible()
     assert not center.busy
