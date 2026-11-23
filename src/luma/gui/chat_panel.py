@@ -6,18 +6,19 @@ import logging
 import sqlite3
 import time
 
-from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QTextCursor
+from PySide6.QtCore import QSettings, Qt, QThread, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QPalette, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
+    QCheckBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QSplitter,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
@@ -26,7 +27,9 @@ from luma.ai.backend import LocalRuntimeUnavailableError
 from luma.ai.chat import local_chat_reply
 from luma.ai.context import ContextLimitError
 from luma.gui.model_setup import ModelSetupDialog
+from luma.knowledge import Citation, trusted_source_url
 from luma.memory.conversations import MAX_MESSAGE_LENGTH, ConversationStore, Message
+from luma.paths import APPLICATION_NAME
 
 
 class LocalChatWorker(QThread):
@@ -35,10 +38,15 @@ class LocalChatWorker(QThread):
     model_notice = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, question: str, history: tuple[Message, ...], parent: QWidget) -> None:
+    def __init__(self, question: str, history: tuple[Message, ...], parent: QWidget, *, online: bool = False) -> None:
         super().__init__(parent)
         self.question = question
         self.history = history
+        self.online = online
+        self.citation: Citation | None = None
+
+    def _set_citation(self, citation: Citation) -> None:
+        self.citation = citation
 
     def run(self) -> None:
         pending: list[str] = []
@@ -57,6 +65,7 @@ class LocalChatWorker(QThread):
             answer = local_chat_reply(
                 self.question, self.history, on_text=queue_text,
                 on_model_notice=self.model_notice.emit,
+                on_citation=self._set_citation, online=self.online,
                 stop_requested=self.isInterruptionRequested,
             )
             if not self.isInterruptionRequested():
@@ -88,14 +97,27 @@ class ChatPanel(QWidget):
         self._cancel_requested = False
         self._stream_started = False
         self._model_notice = ""
+        self.settings = QSettings(APPLICATION_NAME, APPLICATION_NAME)
 
         layout = QVBoxLayout(self)
         heading = QLabel("Local Assistant")
         heading.setObjectName("sectionHeading")
         layout.addWidget(heading)
+        options = QHBoxLayout()
+        self.online_lookup = QCheckBox("Online lookup")
+        self.online_lookup.setToolTip(
+            "Fetch public data for supported questions from the World Bank, ECB and Python.org. "
+            "Your messages and conversation history stay on this computer."
+        )
+        self.online_lookup.setAccessibleDescription(self.online_lookup.toolTip())
+        self.online_lookup.setChecked(self.settings.value("online_knowledge_enabled", False, type=bool) is True)
+        self.online_lookup.toggled.connect(lambda enabled: self.settings.setValue("online_knowledge_enabled", enabled))
+        options.addWidget(self.online_lookup)
+        options.addStretch()
         model_button = QPushButton("Model Setup…")
         model_button.clicked.connect(self._show_model_setup)
-        layout.addWidget(model_button, alignment=Qt.AlignmentFlag.AlignRight)
+        options.addWidget(model_button)
+        layout.addLayout(options)
 
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
         left = QWidget()
@@ -114,8 +136,10 @@ class ChatPanel(QWidget):
 
         right = QWidget()
         right_layout = QVBoxLayout(right)
-        self.transcript = QPlainTextEdit()
-        self.transcript.setReadOnly(True)
+        self.transcript = QTextBrowser()
+        self.transcript.setOpenLinks(False)
+        self.transcript.anchorClicked.connect(self._open_citation)
+        self.transcript.setAccessibleName("Conversation transcript")
         self.transcript.setPlaceholderText("Ask a general question using a local model.")
         right_layout.addWidget(self.transcript)
         self.status = QLabel()
@@ -172,7 +196,29 @@ class ChatPanel(QWidget):
             return
         for message in self.store.messages(self.active_id, limit=100):
             name = "You" if message.role == "user" else "Luma"
-            self.transcript.appendPlainText(f"{name}: {message.content}\n")
+            self._append_text(f"{name}: {message.content}")
+            if message.citation is not None:
+                self._append_text(f"Source · {message.citation.title}", citation=message.citation)
+            self._append_text("")
+
+    def _append_text(self, text: str, *, new_line: bool = True, citation: Citation | None = None) -> None:
+        cursor = self.transcript.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        if new_line and not cursor.atStart():
+            cursor.insertBlock()
+        style = QTextCharFormat()
+        if citation is not None and trusted_source_url(citation.url):
+            style.setAnchor(True)
+            style.setAnchorHref(citation.url)
+            style.setForeground(self.transcript.palette().color(QPalette.ColorRole.Link))
+            style.setFontUnderline(True)
+        cursor.insertText(text, style)
+        self.transcript.setTextCursor(cursor)
+
+    @staticmethod
+    def _open_citation(url: QUrl) -> None:
+        if trusted_source_url(url.toString()):
+            QDesktopServices.openUrl(url)
 
     def _new(self) -> None:
         if self.busy:
@@ -220,7 +266,7 @@ class ChatPanel(QWidget):
         self._show_messages()
         self.question.clear()
         self._refresh()
-        worker = LocalChatWorker(text, history, self)
+        worker = LocalChatWorker(text, history, self, online=self.online_lookup.isChecked())
         self.worker = worker
         self._stream_started = False
         self._model_notice = ""
@@ -250,23 +296,24 @@ class ChatPanel(QWidget):
         if not self._stream_started:
             self._stream_started = True
             self.status.setText(self._model_notice or "Responding…")
-            self.transcript.appendPlainText("Luma: " + text)
+            self._append_text("Luma: " + text)
             return
-        cursor = self.transcript.textCursor()
-        cursor.movePosition(QTextCursor.MoveOperation.End)
-        cursor.insertText(text)
-        self.transcript.setTextCursor(cursor)
+        self._append_text(text, new_line=False)
 
     def _answer(self, answer: str) -> None:
         if self._cancel_requested or self.active_id is None:
             return
+        self.cancel_button.setEnabled(False)
+        citation = self.worker.citation if self.worker is not None else None
         try:
-            self.store.append(self.active_id, "assistant", answer)
+            self.store.append(self.active_id, "assistant", answer, citation=citation)
         except (OSError, sqlite3.Error, ValueError):
             logging.getLogger(__name__).exception("Could not save the answer")
             self._show_messages()
             self._stream_started = False
-            self.transcript.appendPlainText(f"Luma: {answer}\n")
+            self._append_text(f"Luma: {answer}")
+            if citation is not None:
+                self._append_text(f"Source · {citation.title}", citation=citation)
             self._error("The answer could not be saved to the conversation.")
             return
         self._show_messages()
@@ -275,10 +322,10 @@ class ChatPanel(QWidget):
         if not self._cancel_requested:
             if self._stream_started:
                 self._show_messages()
-            self.transcript.appendPlainText(f"Error: {message}\n")
+            self._append_text(f"Error: {message}")
 
     def cancel(self) -> None:
-        if self.worker is not None and not self._cancel_requested:
+        if self.worker is not None and self.cancel_button.isEnabled() and not self._cancel_requested:
             self._cancel_requested = True
             self.worker.requestInterruption()
             self.cancel_button.setEnabled(False)
@@ -288,7 +335,7 @@ class ChatPanel(QWidget):
         self.worker = None
         if self._cancel_requested:
             self._show_messages()
-            self.transcript.appendPlainText("Response cancelled.")
+            self._append_text("Response cancelled.")
         self._cancel_requested = False
         self._stream_started = False
         self.status.setText(self._model_notice)

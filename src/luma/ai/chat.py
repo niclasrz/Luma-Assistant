@@ -1,4 +1,4 @@
-"""Conservative local-only chat adapter, distinct from command execution."""
+"""Conversation handling independent of desktop action execution."""
 
 from __future__ import annotations
 
@@ -12,20 +12,21 @@ from luma.ai.config import AIConfig
 from luma.ai.local_session import local_models
 from luma.ai.profile_settings import selected_model
 from luma.core.command import Intent
+from luma.knowledge import Citation, current_answer, trusted_source_url
 from luma.memory.conversations import MAX_MESSAGE_LENGTH, Message
 from luma.nlu.router import route_command
 
-_TIME_SENSITIVE = re.compile(
-    r"\b(?:latest|today'?s|right now|current population|population in 20\d\d|"
-    r"live score|breaking news|stock price|exchange rate)\b",
-    re.IGNORECASE,
-)
 _SYSTEM_PROMPT = (
     "You are Luma, an offline desktop assistant. Answer concisely in English or German, matching the user's "
     "language. Say when you are unsure. Do not invent sources or current facts. You cannot access the web, "
     "accounts, or desktop actions in this chat mode. Never claim to have done so."
 )
 _ARITHMETIC = re.compile(r"(?:what is |was ist )?([\d.+*/()\- ]{1,200})[?=]?", re.IGNORECASE)
+_SOURCE_REQUEST = re.compile(
+    r"(?:what sources support (?:this|that|your) answer|what is (?:the|your) source|"
+    r"(?:show|cite) (?:the|your) sources|welche quellen (?:stützen|belegen) (?:diese|deine) antwort|"
+    r"was ist die quelle|quelle|sources)", re.IGNORECASE,
+)
 
 
 def _conversation_turns(question: str, history: Sequence[Message]) -> list[ChatMessage]:
@@ -66,22 +67,31 @@ def local_chat_reply(
     config: AIConfig | None = None,
     on_text: Callable[[str], None] | None = None,
     on_model_notice: Callable[[str], None] | None = None,
+    on_citation: Callable[[Citation], None] | None = None,
+    online: bool = False,
     stop_requested: Callable[[], bool] | None = None,
 ) -> str:
-    """Answer without pretending to access live sources or execute desktop actions."""
+    """Answer with a deterministic tool, an approved source, or the local model."""
     question = question.strip()
     if not question or len(question) > MAX_MESSAGE_LENGTH:
         raise ValueError(f"Provide a question of at most {MAX_MESSAGE_LENGTH:,} characters.")
     if stop_requested is not None and stop_requested():
         raise InterruptedError("Local response cancelled.")
-    if _TIME_SENSITIVE.search(question):
-        return (
-            "I cannot verify current or live information using the offline model. "
-            "Source-backed web retrieval is not yet available in Luma."
-        )
-
     if (calculation := _calculation(question)) is not None:
         return calculation
+    if _SOURCE_REQUEST.fullmatch(question.rstrip(" .?!")):
+        previous = next((message for message in reversed(history) if message.role == "assistant"), None)
+        citation = previous.citation if previous is not None else None
+        if citation is not None and trusted_source_url(citation.url):
+            if on_citation is not None:
+                on_citation(citation)
+            return f"Source for the previous answer: {citation.title}."
+        return "The previous answer has no verified source attached."
+    sourced = current_answer(question, enabled=online, stop_requested=stop_requested)
+    if sourced is not None:
+        if sourced.citation is not None and on_citation is not None:
+            on_citation(sourced.citation)
+        return sourced.text
     messages = _conversation_turns(question, history)
     chunks: list[str] = []
     if backend is None:

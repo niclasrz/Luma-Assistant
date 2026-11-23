@@ -117,7 +117,7 @@ class CommandCenter(QMainWindow):
                 border: 2px dashed {edge}; border-radius: 16px;
                 background: {panel}; padding: 18px;
             }}
-            QLineEdit, QListWidget, QPlainTextEdit, QDoubleSpinBox, QComboBox {{
+            QLineEdit, QListWidget, QPlainTextEdit, QTextBrowser, QDoubleSpinBox, QComboBox {{
                 background-color: {field}; border: 1px solid {edge};
                 border-radius: 9px; padding: 7px;
             }}

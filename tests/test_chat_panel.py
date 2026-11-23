@@ -109,3 +109,16 @@ def test_cancel_removes_streamed_text_and_preserves_question(app, tmp_path, monk
     assert "Response cancelled" in panel.transcript.toPlainText()
     assert "Partial answer" not in panel.transcript.toPlainText()
     assert [message.content for message in store.messages(identifier)] == ["A question"]
+
+
+def test_only_saved_citations_are_rendered_as_links(app, tmp_path):
+    from luma.knowledge import ECB_SOURCE, Citation
+
+    store = ConversationStore(tmp_path / "conversations.sqlite3")
+    conversation = store.create(first_message='<a href="https://untrusted.example">hello</a>')
+    store.append(conversation.id, "assistant", "Reference rate", citation=Citation("ECB", ECB_SOURCE))
+    panel = ChatPanel(store=store)
+    panel.conversations.setCurrentRow(0)
+    assert '<a href="https://untrusted.example">hello</a>' in panel.transcript.toPlainText()
+    assert '<a href="https://untrusted.example">' not in panel.transcript.toHtml()
+    assert f'href="{ECB_SOURCE}"' in panel.transcript.toHtml()

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from luma.knowledge import Citation, trusted_source_url
 from luma.paths import data_directory
 
 MAX_MESSAGE_LENGTH = 20_000
@@ -34,6 +35,7 @@ class Message:
     role: str
     content: str
     created_at: str
+    citation: Citation | None = None
 
 
 class ConversationStore:
@@ -67,6 +69,11 @@ class ConversationStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_messages_conversation
                     ON messages(conversation_id, id);
+                CREATE TABLE IF NOT EXISTS message_citations (
+                    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+                    title TEXT NOT NULL,
+                    url TEXT NOT NULL
+                );
             """)
 
     def create(self, title: str = "New conversation", *, first_message: str | None = None) -> Conversation:
@@ -94,10 +101,14 @@ class ConversationStore:
             ).fetchall()
         return [Conversation(*row) for row in rows]
 
-    def append(self, conversation_id: str, role: str, content: str) -> Message:
+    def append(
+        self, conversation_id: str, role: str, content: str, *, citation: Citation | None = None,
+    ) -> Message:
         if role not in {"user", "assistant"}:
             raise ValueError("Unsupported conversation role.")
         _validate_content(content)
+        if citation is not None and (role != "assistant" or not trusted_source_url(citation.url)):
+            raise ValueError("Unsupported conversation citation.")
         now = datetime.now(UTC).isoformat()
         with closing(self._connect()) as conn, conn:
             cursor = conn.execute(
@@ -109,22 +120,33 @@ class ConversationStore:
                 (now, conversation_id),
             )
             message_id = cursor.lastrowid
-        if message_id is None:
-            raise RuntimeError("Could not save message.")
-        return Message(message_id, conversation_id, role, content, now)
+            if message_id is None:
+                raise RuntimeError("Could not save message.")
+            if citation is not None:
+                conn.execute(
+                    "INSERT INTO message_citations(message_id, title, url) VALUES (?,?,?)",
+                    (message_id, citation.title, citation.url),
+                )
+        return Message(message_id, conversation_id, role, content, now, citation)
 
     def messages(self, conversation_id: str, limit: int = 40) -> list[Message]:
         if not 1 <= limit <= 500:
             raise ValueError("History limit must be between 1 and 500.")
         with closing(self._connect()) as conn:
             rows = conn.execute(
-                "SELECT id,conversation_id,role,content,created_at FROM "
+                "SELECT m.id,m.conversation_id,m.role,m.content,m.created_at,c.title,c.url FROM "
                 "(SELECT id,conversation_id,role,content,created_at FROM messages "
-                "WHERE conversation_id=? ORDER BY id DESC LIMIT ?) "
-                "ORDER BY id ASC",
+                "WHERE conversation_id=? ORDER BY id DESC LIMIT ?) m "
+                "LEFT JOIN message_citations c ON m.id=c.message_id ORDER BY m.id ASC",
                 (conversation_id, limit),
             ).fetchall()
-        return [Message(*row) for row in rows]
+        return [
+            Message(
+                identifier, conversation_id, role, content, created_at,
+                Citation(title, url) if url is not None and trusted_source_url(url) else None,
+            )
+            for identifier, conversation_id, role, content, created_at, title, url in rows
+        ]
 
     def delete(self, conversation_id: str) -> bool:
         with closing(self._connect()) as conn, conn:
