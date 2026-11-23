@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from luma.gui.chat_panel import ChatPanel
 from luma.gui.converter import ImageConverterPanel
+from luma.gui.pdf_converter import PdfConverterPanel
 from luma.paths import APPLICATION_NAME
 
 
@@ -55,9 +56,12 @@ class CommandCenter(QMainWindow):
         self.tabs.addTab(self.chat, "Assistant")
         self.converter = ImageConverterPanel(self)
         self.tabs.addTab(self.converter, "Converter")
+        self.pdf_converter = PdfConverterPanel(self)
+        self.tabs.addTab(self.pdf_converter, "PDF")
         self.tabs.addTab(self._appearance_settings(), "Settings")
         self.chat.job_finished.connect(self.job_finished)
         self.converter.job_finished.connect(self.job_finished)
+        self.pdf_converter.job_finished.connect(self.job_finished)
         outer.addWidget(self.tabs)
 
         self._install_shortcuts()
@@ -114,12 +118,13 @@ class CommandCenter(QMainWindow):
 
     @property
     def busy(self) -> bool:
-        return self.converter.busy or self.chat.busy
+        return self.converter.busy or self.chat.busy or self.pdf_converter.busy
 
     def cancel_jobs(self) -> None:
         self.chat.speech.stop()
         self.chat.cancel()
         self.converter.cancel()
+        self.pdf_converter.cancel()
 
     def show_converter(self) -> None:
         self.tabs.setCurrentWidget(self.converter)
@@ -168,7 +173,7 @@ class CommandCenter(QMainWindow):
                 border: 2px dashed {edge}; border-radius: 16px;
                 background: {panel}; padding: 18px;
             }}
-            QLineEdit, QListWidget, QPlainTextEdit, QTextBrowser, QDoubleSpinBox, QComboBox {{
+            QLineEdit, QListWidget, QPlainTextEdit, QTextBrowser, QDoubleSpinBox, QSpinBox, QComboBox {{
                 background-color: {field}; border: 1px solid {edge};
                 border-radius: 9px; padding: 7px; selection-background-color: #255aa0;
                 selection-color: #ffffff;
@@ -179,7 +184,7 @@ class CommandCenter(QMainWindow):
             }}
             QPushButton:hover {{ border-color: {focus}; }}
             QPushButton:focus, QLineEdit:focus, QListWidget:focus, QTextBrowser:focus,
-            QDoubleSpinBox:focus, QComboBox:focus, QCheckBox:focus {{
+            QDoubleSpinBox:focus, QSpinBox:focus, QComboBox:focus, QCheckBox:focus {{
                 border: 2px solid {focus};
             }}
             QPushButton:disabled {{ color: #888b92; }}

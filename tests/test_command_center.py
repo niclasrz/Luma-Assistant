@@ -30,7 +30,9 @@ def test_appearance_controls_persist_in_the_command_center(app, tmp_path, monkey
 def test_command_center_contains_integrated_converter(app):
     center = CommandCenter()
     try:
-        assert [center.tabs.tabText(index) for index in range(center.tabs.count())] == ["Assistant", "Converter", "Settings"]
+        assert [center.tabs.tabText(index) for index in range(center.tabs.count())] == [
+            "Assistant", "Converter", "PDF", "Settings",
+        ]
         center.show_converter()
         assert center.tabs.currentWidget() is center.converter
         assert not center.busy

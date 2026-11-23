@@ -8,3 +8,7 @@ Drop images on **Converter** or use **Add images**, choose an output format and 
 - **Keep EXIF metadata** includes camera tags where the output format supports them. The tags can include location. Compatible ICC color profiles are carried over separately. The results report when Luma composites transparency on white or cannot carry over a color profile or requested EXIF.
 
 Conversion produces one static output for each static input. Multi-frame images are rejected so their animation or additional pages remain intact. Cancellation takes effect between encoding steps. Outputs already completed remain available.
+
+## PDF pages
+
+The **PDF** tab exports pages in order to numbered PNG files in a new folder. Choose 72–240 DPI. For large pages or documents, reduce DPI to stay within the pixel budget. The exporter supports unlocked PDFs up to 100 pages and 100 MB. If rendering fails or you cancel, Luma discards the unfinished export. PNGs contain rasterized pages and the source PDF retains any searchable text.

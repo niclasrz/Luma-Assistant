@@ -1,6 +1,7 @@
 """Exercise the packaged orb and command center with disposable local data."""
 
 import json
+import sys
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,6 +10,8 @@ from tempfile import TemporaryDirectory
 def desktop_smoke(output: str) -> None:
     from PIL import Image
     from PySide6.QtCore import QSettings, QTimer
+    from PySide6.QtGui import QPainter, QPdfWriter
+    from PySide6.QtTextToSpeech import QTextToSpeech
     from PySide6.QtWidgets import QApplication
 
     from luma import paths
@@ -33,6 +36,8 @@ def desktop_smoke(output: str) -> None:
 
         # A live-data question exercises the offline chat path and SQLite
         # without installing a model or making a network request.
+        initial_online_lookup = center.chat.online_lookup.isChecked()
+        center.chat.online_lookup.setChecked(False)
         center.chat.question.setText("What is the current population?")
         center.chat.send_button.click()
         center.show_converter()
@@ -43,6 +48,17 @@ def desktop_smoke(output: str) -> None:
         center.converter.format.setCurrentText("PNG")
         center.converter.folder.setText(str(root / "exports"))
         center.converter.convert_button.click()
+
+        pdf = root / "sample.pdf"
+        writer = QPdfWriter(str(pdf))
+        painter = QPainter(writer)
+        painter.drawText(100, 100, "Luma smoke test")
+        painter.end()
+        del painter, writer
+        center.pdf_converter.source.setText(str(pdf))
+        center.pdf_converter.folder.setText(str(root / "exports"))
+        center.pdf_converter.dpi.setValue(72)
+        center.pdf_converter.export.click()
 
         deadline = time.monotonic() + 15
         while center.busy and time.monotonic() < deadline:
@@ -56,16 +72,34 @@ def desktop_smoke(output: str) -> None:
         if converted.is_file():
             with Image.open(converted) as image:
                 image_ok = image.size == (24, 16) and image.format == "PNG"
+        exported_page = root / "exports" / "sample-pages" / "page-001.png"
+        pdf_ok = False
+        if exported_page.is_file():
+            with Image.open(exported_page) as image:
+                pdf_ok = image.width > 0 and image.height > 0 and image.format == "PNG"
         results = {
             "conversation_roundtrip": [message.role for message in messages] == ["user", "assistant"]
             and "cannot verify" in messages[-1].content,
             "conversion": image_ok and source.read_bytes() == original,
+            "pdf_export": pdf_ok,
+        }
+        engines = QTextToSpeech.availableEngines()
+        native_speech = {"darwin": "darwin", "win32": "sapi"}.get(sys.platform)
+        results["speech_plugin_available"] = native_speech in engines
+        chat_detail = {
+            "initial_online_lookup": initial_online_lookup,
+            "stored_roles": [message.role for message in messages],
+            "transcript": center.chat.transcript.toPlainText(),
+            "completed": not center.chat.busy,
         }
         QTimer.singleShot(0, window._quit_luma)
         QTimer.singleShot(10000, lambda: app.exit(2))
         code = app.exec()
         results["shutdown"] = code == 0 and window._shutdown_complete and not center.busy
 
-        Path(output).write_text(json.dumps(results, indent=2), encoding="utf-8")
+        diagnostics = {**results, "speech_engines": engines}
+        if not results["conversation_roundtrip"]:
+            diagnostics["chat_detail"] = chat_detail
+        Path(output).write_text(json.dumps(diagnostics, indent=2), encoding="utf-8")
         if not all(results.values()):
             raise SystemExit(1)
