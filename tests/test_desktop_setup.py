@@ -445,6 +445,57 @@ def test_wake_handoff_waits_for_stream_owner_and_shutdown(app, monkeypatch):
     assert manager.voice_worker is None and manager.wake_word_worker is None
 
 
+@pytest.mark.parametrize("wake_enabled", [False, True])
+@pytest.mark.parametrize("outcome", ["allow", "deny", "quit"])
+def test_microphone_permission_precedes_capture(app, monkeypatch, wake_enabled, outcome):
+    from luma.gui import worker_manager
+
+    pending = []
+    started = []
+    errors = []
+    stopped = []
+    decision = None
+
+    def permission(completed):
+        if decision is None:
+            pending.append(completed)
+        return decision
+
+    def start(worker):
+        started.append(worker)
+
+    monkeypatch.setattr(worker_manager, "microphone_permission", permission)
+    monkeypatch.setattr(worker_manager.VoiceWorker, "start", start)
+    monkeypatch.setattr(worker_manager.WakeWordWorker, "start", start)
+    manager = worker_manager.WorkerManager(wake_word_enabled=wake_enabled)
+    manager.voice_error.connect(errors.append)
+    manager.wake_word_error.connect(errors.append)
+    manager.shutdown_finished.connect(lambda: stopped.append(True))
+    activate = manager.activate if wake_enabled else manager.start_voice
+    activate()
+    activate()
+
+    complete, = pending
+    assert not started and not errors
+    if outcome == "quit":
+        manager.request_shutdown()
+        assert stopped == [True]
+
+    decision = outcome != "deny"
+    complete(decision)
+    app.processEvents()
+
+    if outcome == "allow":
+        worker = manager.wake_word_worker if wake_enabled else manager.voice_worker
+        assert worker is not None and started == [worker]
+        assert not errors
+    elif outcome == "deny":
+        assert not started and len(errors) == 1
+        assert "System Settings" in errors[0]
+    else:
+        assert not started and not errors
+
+
 def test_logo_loads_as_qt_asset_and_icns_is_used_by_bundle(app):
     from PySide6.QtGui import QIcon, QImage
 

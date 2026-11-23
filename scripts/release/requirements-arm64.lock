@@ -37,8 +37,12 @@ Pygments==2.21.0
 pyinstaller==6.16.0
 pyinstaller-hooks-contrib==2026.9
 pyobjc-core==12.2.2
+pyobjc-framework-AVFoundation==12.2.2
 pyobjc-framework-Cocoa==12.2.2
+pyobjc-framework-CoreAudio==12.2.2
 pyobjc-framework-CoreLocation==12.2.2
+pyobjc-framework-CoreMedia==12.2.2
+pyobjc-framework-Quartz==12.2.2
 pypinyin==0.55.0
 PySide6==6.11.2
 PySide6_Addons==6.11.2

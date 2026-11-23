@@ -10,7 +10,7 @@ datas = [
     (str(root / "src/luma/audio/keywords.txt"), "luma/audio"),
 ]
 binaries = []
-hiddenimports = ["CoreLocation", "Foundation", "AppKit", "objc", "mlx._reprlib_fix", "mlx.__array_api_info"]
+hiddenimports = ["AVFoundation", "CoreLocation", "Foundation", "AppKit", "objc", "mlx._reprlib_fix", "mlx.__array_api_info"]
 for package in ("mlx", "mlx_whisper", "mlx_lm", "sherpa_onnx"):
     datas += collect_data_files(package)
     binaries += collect_dynamic_libs(package)

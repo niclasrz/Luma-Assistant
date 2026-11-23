@@ -19,6 +19,7 @@ dependencies = [
     "huggingface-hub>=0.30",
     "tqdm>=4.66",
     "pyobjc-core>=12.2.2; sys_platform == 'darwin'",
+    "pyobjc-framework-AVFoundation>=12.2.2; sys_platform == 'darwin'",
     "pyobjc-framework-Cocoa>=12.2.2; sys_platform == 'darwin'",
     "pyobjc-framework-CoreLocation>=12.2.2; sys_platform == 'darwin'",
 ]

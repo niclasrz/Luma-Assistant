@@ -6,8 +6,9 @@ Worker senden ausschliesslich Qt-Signale; sie greifen nie direkt auf Widgets zu.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtCore import QObject, Qt, Signal, Slot
 
+from luma.audio.permissions import microphone_permission
 from luma.gui.voice_worker import VoiceWorker
 from luma.gui.wake_word_worker import WakeWordWorker
 
@@ -25,6 +26,7 @@ class WorkerManager(QObject):
     voice_error = Signal(str)
     wake_word_error = Signal(str)
     shutdown_finished = Signal()
+    _microphone_permission_resolved = Signal(bool)
 
     def __init__(
         self,
@@ -42,8 +44,12 @@ class WorkerManager(QObject):
         self._pending_voice_start = False
         self._wake_failed = False
         self._wake_stopping = False
+        self._microphone_permission_pending = False
         self.selection_context = None
         self._wake_audio = None
+        self._microphone_permission_resolved.connect(
+            self._on_microphone_permission, Qt.ConnectionType.QueuedConnection,
+        )
 
     def activate(self) -> None:
         """Called once after the main window is displayed."""
@@ -122,6 +128,8 @@ class WorkerManager(QObject):
             return
         if self.voice_worker is not None or self.wake_word_worker is not None:
             return
+        if self._wake_audio is None and not self._can_record():
+            return
 
         self._pending_voice_start = False
         wake_capture = self._wake_audio is not None
@@ -149,6 +157,8 @@ class WorkerManager(QObject):
             return
         if self.wake_word_worker is not None:
             return  # A finished worker still counts until its signal is handled.
+        if not self._can_record():
+            return
 
         worker = WakeWordWorker(microphone_name=self.microphone_name)
         worker.wake_word_detected.connect(self._on_wake_detected)
@@ -160,6 +170,41 @@ class WorkerManager(QObject):
         self.wake_word_worker = worker
         self._wake_stopping = False
         worker.start()
+
+    def _can_record(self) -> bool:
+        if self._microphone_permission_pending:
+            return False
+        allowed = microphone_permission(self._deliver_microphone_permission)
+        if allowed is None:
+            self._microphone_permission_pending = True
+        elif not allowed:
+            self._report_microphone_denied()
+        return allowed is True
+
+    def _deliver_microphone_permission(self, allowed: bool) -> None:
+        if not self._shutting_down:
+            self._microphone_permission_resolved.emit(allowed)
+
+    @Slot(bool)
+    def _on_microphone_permission(self, allowed: bool) -> None:
+        self._microphone_permission_pending = False
+        if self._shutting_down:
+            return
+        if not allowed:
+            self._report_microphone_denied()
+        elif self._pending_voice_start:
+            self._launch_pending_voice()
+        else:
+            self._start_wake_worker()
+
+    def _report_microphone_denied(self) -> None:
+        message = "Allow Luma Assistant in System Settings > Privacy & Security > Microphone to use voice."
+        if self._pending_voice_start:
+            self._pending_voice_start = False
+            self.voice_error.emit(message)
+        elif self.wake_word_enabled and self.selection_context is None:
+            self._wake_failed = True
+            self.wake_word_error.emit(message)
 
     @Slot(object, object)
     def _on_file_opened(self, search, path):

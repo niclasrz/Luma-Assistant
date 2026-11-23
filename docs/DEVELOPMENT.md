@@ -59,7 +59,7 @@ dist/LumaAssistant.app/Contents/MacOS/LumaAssistant --release-smoke build/releas
 python scripts/release/release.py dmg --local
 ```
 
-The app declares macOS 26.2 as its minimum. Launch `dist/LumaAssistant.app` from Finder to test the packaged app's microphone permission. Source launches can inherit a different macOS permission identity. Developer ID signing and notarization are required for public distribution.
+The app declares macOS 26.2 as its minimum. Launch `dist/LumaAssistant.app` from Finder and click the orb to test its microphone permission. The app requests access before opening the audio stream and can quit while the prompt is pending. Source launches can inherit a different macOS permission identity. Developer ID signing and notarization are required for public distribution.
 
 ## Storage
 
