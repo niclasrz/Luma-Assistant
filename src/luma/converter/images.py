@@ -94,7 +94,7 @@ def _check_cancel(stop_requested: Callable[[], bool] | None) -> None:
         raise InterruptedError("Image conversion cancelled.")
 
 
-def _publish_unique(
+def publish_unique(
     temp: Path, directory: Path, stem: str, ext: str, stop_requested: Callable[[], bool] | None,
 ) -> Path:
     # O_EXCL ('xb') prevents clobbering an original or another conversion.
@@ -117,6 +117,27 @@ def _publish_unique(
             raise
         return output
     raise ConversionError("Too many files with the same output name.")
+
+
+def load_static_image(source: Path) -> tuple[Image.Image, int]:
+    if source.is_symlink() or not source.is_file():
+        raise ConversionError("Select an existing regular image file (not a symbolic link).")
+    size = source.stat().st_size
+    if size > MAX_INPUT_BYTES:
+        raise ConversionError("Input exceeds the 250 MB per-file safety limit.")
+    try:
+        with Image.open(source) as original:
+            if original.width * original.height > MAX_IMAGE_PIXELS:
+                raise ConversionError("Image exceeds the 40-megapixel processing limit.")
+            if getattr(original, "n_frames", 1) > 1:
+                raise ConversionError("Animated files need an animation-aware converter.")
+            frame = ImageOps.exif_transpose(original)
+            frame.load()
+    except ConversionError:
+        raise
+    except (UnidentifiedImageError, OSError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
+        raise ConversionError("This image could not be decoded. Check that the file is intact.") from error
+    return frame, size
 
 
 def convert_image(
@@ -148,32 +169,15 @@ def convert_image(
         raise ValueError("The longest edge must be at least one pixel.")
     if max_mb is not None and (not math.isfinite(max_mb) or max_mb <= 0):
         raise ValueError("Target size must be a positive, finite MB value.")
-    if source.is_symlink() or not source.is_file():
-        raise ConversionError("Select an existing regular image file (not a symbolic link).")
-    size = source.stat().st_size
-    if size > MAX_INPUT_BYTES:
-        raise ConversionError("Input exceeds the 250 MB per-file safety limit.")
     max_bytes = int(Decimal(str(max_mb)) * 1_000_000) if max_mb is not None else None
     if max_bytes is not None and max_bytes < 1:
         raise ValueError("Target size must be at least one byte.")
+    frame, size = load_static_image(source)
+    icc = frame.info.get("icc_profile")
+    exif = frame.getexif() if preserve_exif else None
     output_directory.mkdir(parents=True, exist_ok=True)
     if not output_directory.is_dir():
         raise ConversionError("Output destination is not a directory.")
-
-    try:
-        with Image.open(source) as original:
-            if original.width * original.height > MAX_IMAGE_PIXELS:
-                raise ConversionError("Image exceeds the 40-megapixel processing limit.")
-            if getattr(original, "n_frames", 1) > 1:
-                raise ConversionError("Animated files need an animation-aware converter.")
-            frame = ImageOps.exif_transpose(original)
-            frame.load()
-            icc = frame.info.get("icc_profile")
-            exif = frame.getexif() if preserve_exif else None
-    except (UnidentifiedImageError, OSError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
-        if isinstance(error, ConversionError):
-            raise
-        raise ConversionError("This image could not be decoded. Check that the file is intact.") from error
 
     _check_cancel(stop_requested)
     input_mode = frame.mode
@@ -222,7 +226,7 @@ def convert_image(
                 _check_cancel(stop_requested)
                 output_bytes = temporary.stat().st_size
                 if max_bytes is None or output_bytes <= max_bytes:
-                    published = _publish_unique(
+                    published = publish_unique(
                         temporary, output_directory, source.stem, EXTENSIONS[output_format], stop_requested,
                     )
                     return ConversionResult(

@@ -31,7 +31,7 @@ Luma Assistant is being developed as a free, local-first desktop assistant for m
 
 - **M3 and M4** have a desktop command center with keyboard navigation, appearance controls, local streaming chat, selectable model profiles, history search and export, and opt-in citations for selected public data sources. Broad live retrieval, model removal and storage controls, and 8 GB acceptance remain open.
 - **M5** has on-demand English and German playback of saved chat replies using installed desktop voices. Hands-free follow-ups and physical microphone acceptance on both platforms remain open.
-- **M6 and M7** have static image export with optional size and resolution controls and a PDF page-to-PNG workflow. Image previews, wider codec coverage, additional PDF operations and office, audio and video conversion remain open.
+- **M6 and M7** have static image export with optional size and resolution controls, PDF page-to-PNG export, and multi-page PDFs from static images. Image previews, wider codec coverage, additional PDF operations and office, audio and video conversion remain open.
 
 ## Milestone 1 acceptance criteria
 

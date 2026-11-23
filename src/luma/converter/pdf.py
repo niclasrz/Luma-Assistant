@@ -1,14 +1,16 @@
-"""Export PDF pages to PNG using the PDF renderer shipped with Qt."""
+"""Convert between image files and PDF pages with local Qt codecs."""
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from PySide6.QtCore import QSize
+from PIL import Image
+from PySide6.QtCore import QRectF, QSize
+from PySide6.QtGui import QImage, QPageSize, QPainter, QPdfWriter
 
-from luma.converter.images import ConversionError
+from luma.converter.images import ConversionError, load_static_image, publish_unique
 
 MAX_PDF_BYTES = 100_000_000
 MAX_PDF_PAGES = 100
@@ -19,6 +21,65 @@ MAX_TOTAL_PIXELS = 200_000_000
 def _check_cancel(stop_requested: Callable[[], bool] | None) -> None:
     if stop_requested is not None and stop_requested():
         raise InterruptedError("PDF export cancelled.")
+
+
+def images_to_pdf(
+    sources: Sequence[Path],
+    output_directory: Path,
+    *,
+    max_edge: int | None = None,
+    on_page: Callable[[int, int], None] | None = None,
+    stop_requested: Callable[[], bool] | None = None,
+) -> Path:
+    """Export the selected static images to an A4 PDF in their original order."""
+    if not 1 <= len(sources) <= MAX_PDF_PAGES:
+        raise ConversionError("Choose 1 to 100 images for a PDF.")
+    if max_edge is not None and max_edge < 1:
+        raise ValueError("The longest edge must be at least one pixel.")
+    _check_cancel(stop_requested)
+    output_directory.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".luma-images-pdf-", dir=output_directory) as temporary:
+        staged = Path(temporary) / "images.pdf"
+        writer = QPdfWriter(str(staged))
+        writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+        writer.setResolution(144)
+        writer.setCreator("Luma Assistant")
+        painter = QPainter(writer)
+        if not painter.isActive():
+            raise ConversionError("Could not start writing the PDF.")
+        try:
+            width, height = writer.width(), writer.height()
+            limit = (width, height) if max_edge is None else (min(width, max_edge), min(height, max_edge))
+            for index, source in enumerate(sources):
+                _check_cancel(stop_requested)
+                try:
+                    frame, _size = load_static_image(source)
+                except ConversionError as error:
+                    raise ConversionError(f"{source.name}: {error}") from error
+                if index and not writer.newPage():
+                    raise ConversionError("Could not start a new PDF page.")
+                frame = frame.convert("RGBA")
+                frame.thumbnail(limit, Image.Resampling.LANCZOS)
+                flattened = Image.new("RGB", frame.size, "white")
+                flattened.paste(frame, mask=frame.getchannel("A"))
+                data = flattened.tobytes()
+                image = QImage(data, frame.width, frame.height, frame.width * 3, QImage.Format.Format_RGB888).copy()
+                if image.isNull():
+                    raise ConversionError(f"Could not draw {source.name} in the PDF.")
+                scale = min(width / frame.width, height / frame.height)
+                drawn_width, drawn_height = frame.width * scale, frame.height * scale
+                painter.drawImage(QRectF(
+                    (width - drawn_width) / 2, (height - drawn_height) / 2, drawn_width, drawn_height,
+                ), image)
+                if on_page is not None:
+                    on_page(index + 1, len(sources))
+        finally:
+            painter.end()
+            del painter, writer
+        _check_cancel(stop_requested)
+        if not staged.is_file() or staged.stat().st_size == 0:
+            raise ConversionError("The PDF could not be written. Check the available storage.")
+        return publish_unique(staged, output_directory, "images", ".pdf", stop_requested)
 
 
 def export_pdf_pages(

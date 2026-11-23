@@ -61,10 +61,13 @@ def desktop_smoke(output: str) -> None:
         center.pdf_converter.dpi.setValue(72)
         center.pdf_converter.export.click()
 
-        deadline = time.monotonic() + 15
-        while center.busy and time.monotonic() < deadline:
-            app.processEvents()
-            time.sleep(0.01)
+        def wait_for_jobs() -> None:
+            deadline = time.monotonic() + 15
+            while center.busy and time.monotonic() < deadline:
+                app.processEvents()
+                time.sleep(0.01)
+
+        wait_for_jobs()
 
         conversation_id = center.chat.active_id
         messages = center.chat.store.messages(conversation_id) if conversation_id is not None else []
@@ -78,6 +81,15 @@ def desktop_smoke(output: str) -> None:
         if exported_page.is_file():
             with Image.open(exported_page) as image:
                 pdf_ok = image.width > 0 and image.height > 0 and image.format == "PNG"
+
+        center.converter.format.setCurrentText("PDF")
+        center.converter.convert_button.click()
+        wait_for_jobs()
+        combined = root / "exports" / "images-converted.pdf"
+        combined_ok = False
+        if combined.is_file():
+            with combined.open("rb") as document:
+                combined_ok = document.read(5) == b"%PDF-"
         results = {
             "offline_preferences_isolated": not initial_online_lookup
             and Path(center.chat.settings.fileName()).is_relative_to(root),
@@ -85,6 +97,7 @@ def desktop_smoke(output: str) -> None:
             and "cannot verify" in messages[-1].content,
             "conversion": image_ok and source.read_bytes() == original,
             "pdf_export": pdf_ok,
+            "image_to_pdf": combined_ok,
         }
         engines = QTextToSpeech.availableEngines()
         native_speech = {"darwin": "darwin", "win32": "sapi"}.get(sys.platform)

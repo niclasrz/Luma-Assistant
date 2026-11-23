@@ -30,6 +30,7 @@ from luma.converter.images import (
     available_output_formats,
     convert_image,
 )
+from luma.converter.pdf import images_to_pdf
 
 
 class FileDropLabel(QLabel):
@@ -87,6 +88,9 @@ class ImageConversionWorker(QThread):
         self.preserve_exif = preserve_exif
 
     def run(self) -> None:
+        if self.output_format == "PDF":
+            self._run_pdf()
+            return
         for count, source in enumerate(self.sources, start=1):
             if self.isInterruptionRequested():
                 self.progress.emit("Conversion cancelled.")
@@ -120,6 +124,26 @@ class ImageConversionWorker(QThread):
                 logging.getLogger(__name__).exception("Image conversion failed")
                 self.progress.emit(f"{source.name}: Conversion failed. Try another output format.")
             self.file_finished.emit(count)
+
+    def _run_pdf(self) -> None:
+        try:
+            result = images_to_pdf(
+                self.sources, self.folder, max_edge=self.max_edge,
+                on_page=lambda page, _total: self.file_finished.emit(page),
+                stop_requested=self.isInterruptionRequested,
+            )
+            self.progress.emit(
+                f"{result.name} · {len(self.sources)} A4 pages · {result.stat().st_size / 1_000_000:.2f} MB"
+            )
+        except InterruptedError:
+            self.progress.emit("PDF creation cancelled.")
+        except ConversionError as error:
+            self.progress.emit(str(error))
+        except OSError:
+            self.progress.emit("Could not save the PDF. Check the export folder and available storage.")
+        except Exception:
+            logging.getLogger(__name__).exception("Could not create PDF from selected images")
+            self.progress.emit("Could not create the PDF. Try a smaller set of images.")
 
 
 class ImageConverterPanel(QWidget):
@@ -163,6 +187,7 @@ class ImageConverterPanel(QWidget):
         self.format = QComboBox()
         self.format.setAccessibleName("Image output format")
         self.format.addItems(available_output_formats())
+        self.format.addItem("PDF")
         if self.format.findText("WEBP") >= 0:
             self.format.setCurrentText("WEBP")
         format_row.addWidget(self.format)
@@ -171,8 +196,6 @@ class ImageConverterPanel(QWidget):
         self.quality.setAccessibleName("Lossy image quality")
         self.quality.setRange(1, 100)
         self.quality.setValue(85)
-        self.quality.setEnabled(self.format.currentText() in LOSSY_FORMATS)
-        self.format.currentTextChanged.connect(lambda name: self.quality.setEnabled(name in LOSSY_FORMATS))
         format_row.addWidget(self.quality)
         layout.addLayout(format_row)
 
@@ -231,6 +254,8 @@ class ImageConverterPanel(QWidget):
         self.log.setMaximumHeight(126)
         self.log.setPlaceholderText("Conversion results appear here.")
         layout.addWidget(self.log)
+        self.format.currentTextChanged.connect(self._update_format_controls)
+        self._update_format_controls(self.format.currentText())
 
     @property
     def busy(self) -> bool:
@@ -263,6 +288,15 @@ class ImageConverterPanel(QWidget):
         if selected:
             self.folder.setText(selected)
 
+    def _update_format_controls(self, output_format: str) -> None:
+        is_pdf = output_format == "PDF"
+        self.quality.setEnabled(output_format in LOSSY_FORMATS)
+        self.keep_exif.setEnabled(not is_pdf)
+        self.max_mb.setEnabled(not is_pdf)
+        self.resize_allowed.setEnabled(not is_pdf)
+        self.convert_button.setText("Create PDF" if is_pdf else "Convert locally")
+        self.convert_button.setToolTip("Combine the listed images into one A4 document." if is_pdf else "")
+
     def _convert(self) -> None:
         if self.busy:
             return
@@ -275,7 +309,7 @@ class ImageConverterPanel(QWidget):
             self.log.appendPlainText("No image encoders are available.")
             return
         directory = Path(self.folder.text()).expanduser()
-        ceiling = self.max_mb.value() or None
+        ceiling = (self.max_mb.value() or None) if self.max_mb.isEnabled() else None
         worker = ImageConversionWorker(
             sources, directory, output_format, ceiling,
             self.resize_allowed.isChecked(), self,

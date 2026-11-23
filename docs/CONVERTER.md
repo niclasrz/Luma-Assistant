@@ -12,3 +12,5 @@ Conversion produces one static output for each static input. Multi-frame images 
 ## PDF pages
 
 The **PDF** tab exports pages in order to numbered PNG files in a new folder. Choose 72–240 DPI. For large pages or documents, reduce DPI to stay within the pixel budget. The exporter supports unlocked PDFs up to 100 pages and 100 MB. If rendering fails or you cancel, Luma discards the unfinished export. PNGs contain rasterized pages and the source PDF retains any searchable text.
+
+To combine up to 100 static images, choose **PDF** as the output format in **Converter**. The file list determines the page order. Each image is fitted proportionally to its own white A4 page at 144 DPI. The longest-edge control can reduce the embedded image resolution further. Use the individual image formats when you need an output-size cap or preserved image metadata.
