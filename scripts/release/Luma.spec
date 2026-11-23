@@ -39,9 +39,9 @@ exe = EXE(
     pyz, a.scripts, [], exclude_binaries=True, name="LumaAssistant", console=False,
     target_arch="arm64", codesign_identity=identity, entitlements_file=str(root / "scripts/release/entitlements.plist"),
 )
-coll = COLLECT(exe, a.binaries, a.datas, name="LumaAssistant")
+# Build the app bundle directly. A separate COLLECT duplicates its contents on disk.
 app = BUNDLE(
-    coll, name="LumaAssistant.app", icon=str(root / "src/luma/assets/luma_icon.icns"),
+    exe, a.binaries, a.datas, name="LumaAssistant.app", icon=str(root / "src/luma/assets/luma_icon.icns"),
     bundle_identifier="com.niclasrz.lumaassistant",
     info_plist={
         "CFBundleName": "LumaAssistant", "CFBundleDisplayName": "Luma Assistant",
