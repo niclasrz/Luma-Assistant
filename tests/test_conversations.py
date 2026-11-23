@@ -60,6 +60,26 @@ def test_chat_does_not_invent_live_facts():
     assert "cannot verify" in local_chat_reply("What is the current population?", [], UnexpectedBackend())
 
 
+def test_live_question_does_not_initialize_the_model(monkeypatch):
+    from luma.ai import factory
+
+    def unexpected():
+        pytest.fail("A model is unnecessary for the offline notice.")
+
+    monkeypatch.setattr(factory, "create_backend", unexpected)
+    assert "cannot verify" in local_chat_reply("What is the current population?", [])
+
+
+def test_first_message_is_saved_with_the_new_conversation(tmp_path):
+    store = ConversationStore(tmp_path / "history.sqlite3")
+    with pytest.raises(ValueError):
+        store.create(first_message=" ")
+    assert not store.list_conversations()
+    conversation = store.create(first_message="Hello")
+    message, = store.messages(conversation.id)
+    assert (message.role, message.content) == ("user", "Hello")
+
+
 def test_clear_all_removes_messages(tmp_path):
     store = ConversationStore(tmp_path / "history.sqlite3")
     first = store.create()

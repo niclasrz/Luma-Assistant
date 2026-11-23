@@ -6,7 +6,9 @@ import pytest
 from PIL import Image
 
 from luma.converter.images import (
-    ConversionError, TargetSizeError, convert_image,
+    ConversionError,
+    TargetSizeError,
+    convert_image,
 )
 
 

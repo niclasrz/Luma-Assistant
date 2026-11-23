@@ -6,7 +6,7 @@ Online retrieval and calendar integration remain separate milestones.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, Qt, QSettings
+from PySide6.QtCore import QEvent, QSettings, Qt, Signal
 from PySide6.QtGui import QCloseEvent, QPalette
 from PySide6.QtWidgets import (
     QComboBox,
@@ -24,11 +24,18 @@ from luma.paths import APPLICATION_NAME
 
 
 class CommandCenter(QMainWindow):
+    job_finished = Signal()
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle("Luma Assistant — Command Center")
-        self.resize(980, 700)
         self.setMinimumSize(620, 480)
+        available = self.screen().availableGeometry()
+        self.resize(min(980, available.width()), min(700, available.height()))
+        self.move(
+            available.x() + max(0, (available.width() - self.width()) // 2),
+            available.y() + max(0, (available.height() - self.height()) // 2),
+        )
 
         shell = QWidget(self)
         self.setCentralWidget(shell)
@@ -52,6 +59,8 @@ class CommandCenter(QMainWindow):
         self.tabs.addTab(self.chat, "Assistant")
         self.converter = ImageConverterPanel(self)
         self.tabs.addTab(self.converter, "Converter")
+        self.chat.job_finished.connect(self.job_finished)
+        self.converter.job_finished.connect(self.job_finished)
         outer.addWidget(self.tabs)
 
         self.settings = QSettings(APPLICATION_NAME, APPLICATION_NAME)
@@ -64,6 +73,10 @@ class CommandCenter(QMainWindow):
     @property
     def busy(self) -> bool:
         return self.converter.busy or self.chat.busy
+
+    def cancel_jobs(self) -> None:
+        self.chat.cancel()
+        self.converter.cancel()
 
     def show_converter(self) -> None:
         self.tabs.setCurrentWidget(self.converter)

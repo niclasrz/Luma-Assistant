@@ -6,4 +6,6 @@ The assistant chat uses the existing local model backend only when a message is 
 
 Current controls: create a conversation, select history, delete a conversation, and view previous messages. Long-term memory, export, model profiles, sourced web retrieval, and provider selection are later milestones.
 
+Cancel keeps the saved question and discards the unfinished reply. Luma waits for the current local model operation to finish before starting another request or completing shutdown.
+
 Automatic history storage is separate from the original Luma database. No V1 data migration occurs.

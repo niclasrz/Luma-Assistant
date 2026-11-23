@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import logging
+import sqlite3
+
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -18,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from luma.ai.chat import local_chat_reply
-from luma.memory.conversations import ConversationStore, Message
+from luma.memory.conversations import MAX_MESSAGE_LENGTH, ConversationStore, Message
 
 
 class LocalChatWorker(QThread):
@@ -32,13 +35,11 @@ class LocalChatWorker(QThread):
 
     def run(self) -> None:
         try:
-            # Load the optional model only when chat is explicitly requested.
-            from luma.ai.factory import create_backend
-
-            answer = local_chat_reply(self.question, self.history, create_backend())
+            answer = local_chat_reply(self.question, self.history)
             if not self.isInterruptionRequested():
                 self.answer_ready.emit(answer)
         except Exception as error:
+            logging.getLogger(__name__).exception("Local chat failed")
             if not self.isInterruptionRequested():
                 self.failed.emit(
                     f"Local model unavailable or failed: {type(error).__name__}: {error}. "
@@ -49,11 +50,14 @@ class LocalChatWorker(QThread):
 class ChatPanel(QWidget):
     """A deliberately small chat surface; no hidden cloud requests."""
 
+    job_finished = Signal()
+
     def __init__(self, parent: QWidget | None = None, store: ConversationStore | None = None) -> None:
         super().__init__(parent)
         self.store = store if store is not None else ConversationStore()
         self.active_id: str | None = None
         self.worker: LocalChatWorker | None = None
+        self._cancel_requested = False
 
         layout = QVBoxLayout(self)
         heading = QLabel("Local Assistant")
@@ -96,6 +100,10 @@ class ChatPanel(QWidget):
         self.send_button = QPushButton("Send")
         self.send_button.clicked.connect(self._send)
         input_row.addWidget(self.send_button)
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.clicked.connect(self.cancel)
+        input_row.addWidget(self.cancel_button)
         right_layout.addLayout(input_row)
         splitter.addWidget(right)
         splitter.setSizes([230, 700])
@@ -104,7 +112,7 @@ class ChatPanel(QWidget):
 
     @property
     def busy(self) -> bool:
-        return self.worker is not None and self.worker.isRunning()
+        return self.worker is not None
 
     def _refresh(self) -> None:
         self.conversations.blockSignals(True)
@@ -138,7 +146,7 @@ class ChatPanel(QWidget):
         if self.busy:
             return
         self.active_id = None
-        self.conversations.clearSelection()
+        self.conversations.setCurrentRow(-1)
         self.transcript.clear()
         self.question.setFocus()
 
@@ -163,19 +171,31 @@ class ChatPanel(QWidget):
         text = self.question.text().strip()
         if not text:
             return
-        if self.active_id is None:
-            self.active_id = self.store.create(text[:80]).id
-        history = tuple(self.store.messages(self.active_id, limit=8))
-        self.store.append(self.active_id, "user", text)
+        if len(text) > MAX_MESSAGE_LENGTH:
+            self._error(f"Use at most {MAX_MESSAGE_LENGTH:,} characters per message.")
+            return
+        try:
+            history = ()
+            if self.active_id is None:
+                self.active_id = self.store.create(text[:80], first_message=text).id
+            else:
+                history = tuple(self.store.messages(self.active_id, limit=8))
+                self.store.append(self.active_id, "user", text)
+        except (OSError, sqlite3.Error):
+            logging.getLogger(__name__).exception("Could not save the question")
+            self._error("Could not save your message. Your text is still in the input field.")
+            return
         self._show_messages()
         self.question.clear()
         self._refresh()
         worker = LocalChatWorker(text, history, self)
         self.worker = worker
         self.send_button.setEnabled(False)
+        self.cancel_button.setEnabled(True)
         self.question.setEnabled(False)
         self.new_button.setEnabled(False)
         self.delete_button.setEnabled(False)
+        self.conversations.setEnabled(False)
         worker.answer_ready.connect(self._answer)
         worker.failed.connect(self._error)
         worker.finished.connect(self._finished)
@@ -183,17 +203,38 @@ class ChatPanel(QWidget):
         worker.start()
 
     def _answer(self, answer: str) -> None:
-        if self.active_id is not None:
+        if self._cancel_requested or self.active_id is None:
+            return
+        try:
             self.store.append(self.active_id, "assistant", answer)
+        except (OSError, sqlite3.Error, ValueError):
+            logging.getLogger(__name__).exception("Could not save the answer")
+            self.transcript.appendPlainText(f"Luma: {answer}\n")
+            self._error("The answer could not be saved to the conversation.")
+            return
         self._show_messages()
 
     def _error(self, message: str) -> None:
-        self.transcript.appendPlainText(f"Error: {message}\n")
+        if not self._cancel_requested:
+            self.transcript.appendPlainText(f"Error: {message}\n")
+
+    def cancel(self) -> None:
+        if self.worker is not None and not self._cancel_requested:
+            self._cancel_requested = True
+            self.worker.requestInterruption()
+            self.cancel_button.setEnabled(False)
+            self.transcript.appendPlainText("Stopping after the current model operation…")
 
     def _finished(self) -> None:
         self.worker = None
+        if self._cancel_requested:
+            self.transcript.appendPlainText("Response cancelled.")
+        self._cancel_requested = False
         self.send_button.setEnabled(True)
+        self.cancel_button.setEnabled(False)
         self.question.setEnabled(True)
         self.new_button.setEnabled(True)
         self.delete_button.setEnabled(True)
+        self.conversations.setEnabled(True)
         self._refresh()
+        self.job_finished.emit()

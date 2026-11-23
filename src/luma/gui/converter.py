@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, Signal
@@ -92,11 +93,14 @@ class ImageConversionWorker(QThread):
                     f"{result.output_bytes / 1_000_000:.2f} MB)"
                 )
             except Exception as error:
+                logging.getLogger(__name__).exception("Image conversion failed")
                 self.progress.emit(f"{source.name}: {type(error).__name__}: {error}")
 
 
 class ImageConverterPanel(QWidget):
     """Drop, configure, and export images without uploading any content."""
+
+    job_finished = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -178,7 +182,7 @@ class ImageConverterPanel(QWidget):
 
     @property
     def busy(self) -> bool:
-        return self.worker is not None and self.worker.isRunning()
+        return self.worker is not None
 
     def add_files(self, files: object) -> None:
         if not isinstance(files, (list, tuple)):
@@ -233,11 +237,14 @@ class ImageConverterPanel(QWidget):
         worker.start()
 
     def cancel(self) -> None:
-        if self.worker is not None:
+        if self.worker is not None and self.cancel_button.isEnabled():
             self.worker.requestInterruption()
+            self.cancel_button.setEnabled(False)
+            self.log.appendPlainText("Stopping after the current image…")
 
     def _worker_finished(self) -> None:
         self.worker = None
         self.convert_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
         self.log.appendPlainText("Conversion job finished.")
+        self.job_finished.emit()

@@ -6,7 +6,7 @@ import re
 from collections.abc import Sequence
 
 from luma.ai.backend import AIBackend
-from luma.memory.conversations import Message
+from luma.memory.conversations import MAX_MESSAGE_LENGTH, Message
 
 _TIME_SENSITIVE = re.compile(
     r"\b(?:latest|today'?s|right now|current population|population in 20\d\d|"
@@ -18,12 +18,12 @@ _TIME_SENSITIVE = re.compile(
 def local_chat_reply(
     question: str,
     history: Sequence[Message],
-    backend: AIBackend,
+    backend: AIBackend | None = None,
 ) -> str:
     """Answer without pretending to access live sources or execute desktop actions."""
     question = question.strip()
-    if not question or len(question) > 20_000:
-        raise ValueError("Provide a question of at most 20,000 characters.")
+    if not question or len(question) > MAX_MESSAGE_LENGTH:
+        raise ValueError(f"Provide a question of at most {MAX_MESSAGE_LENGTH:,} characters.")
     if _TIME_SENSITIVE.search(question):
         return (
             "I cannot verify current or live information using the offline model. "
@@ -44,6 +44,10 @@ def local_chat_reply(
         f"Recent conversation:\n{context}\n"
         f"USER: {question}\nASSISTANT:"
     )
+    if backend is None:
+        from luma.ai.factory import create_backend
+
+        backend = create_backend()
     response = backend.generate(prompt).strip()
     if not response:
         raise RuntimeError("The local model returned no answer.")

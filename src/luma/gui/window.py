@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import logging
+import sqlite3
 import sys
-from typing import TYPE_CHECKING
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import (
@@ -134,7 +136,14 @@ class LumaWindow(QMainWindow):
         if self._command_center is None:
             # Keep Pillow and converter widgets unloaded until explicitly opened.
             from luma.gui.command_center import CommandCenter
-            self._command_center = CommandCenter(self)
+
+            try:
+                self._command_center = CommandCenter(self)
+            except (OSError, sqlite3.Error):
+                logging.getLogger(__name__).exception("Could not open the command center")
+                QMessageBox.warning(self, "Command Center unavailable", "Luma could not open its local conversation storage.")
+                return
+            self._command_center.job_finished.connect(self._on_center_job_finished)
         self._command_center.show()
         self._command_center.raise_()
         self._command_center.activateWindow()
@@ -462,16 +471,16 @@ class LumaWindow(QMainWindow):
         self.hide_status()
 
     def _quit_luma(self) -> None:
-        if self._command_center is not None and self._command_center.busy:
-            QMessageBox.information(self, "Background task running", "Finish the current chat or conversion task before quitting Luma Assistant.")
+        if self._closing:
             return
         for widget in QApplication.allWidgets():
             if isinstance(widget, ModelSetupDialog) and widget.worker is not None:
                 QMessageBox.information(self, "Model installation", "Wait for the model download to finish before quitting.")
                 return
-        if self._closing:
-            return
         self._closing = True
+        if self._command_center is not None:
+            self._command_center.cancel_jobs()
+            self._command_center.setEnabled(False)
         for widget in QApplication.allWidgets():
             if isinstance(widget, (SetupDialog, ModelSetupDialog, FileSelectionDialog)):
                 widget.reject()
@@ -486,8 +495,15 @@ class LumaWindow(QMainWindow):
         if self._index_stopped:
             QTimer.singleShot(0, self.close)
 
+    def _on_center_job_finished(self) -> None:
+        if self._closing:
+            QTimer.singleShot(0, self.close)
+
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self._shutdown_complete and self._index_stopped and self.file_worker is None:
+        if (self._shutdown_complete and self._index_stopped and self.file_worker is None
+                and (self._command_center is None or not self._command_center.busy)):
+            if self._command_center is not None:
+                self._command_center.close()
             event.accept()
             return
         event.ignore()

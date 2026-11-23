@@ -11,6 +11,13 @@ from pathlib import Path
 
 from luma.paths import data_directory
 
+MAX_MESSAGE_LENGTH = 20_000
+
+
+def _validate_content(content: str) -> None:
+    if not content.strip() or len(content) > MAX_MESSAGE_LENGTH:
+        raise ValueError(f"Message must contain between 1 and {MAX_MESSAGE_LENGTH:,} characters.")
+
 
 @dataclass(frozen=True, slots=True)
 class Conversation:
@@ -62,7 +69,9 @@ class ConversationStore:
                     ON messages(conversation_id, id);
             """)
 
-    def create(self, title: str = "New conversation") -> Conversation:
+    def create(self, title: str = "New conversation", *, first_message: str | None = None) -> Conversation:
+        if first_message is not None:
+            _validate_content(first_message)
         now = datetime.now(UTC).isoformat()
         conversation = Conversation(uuid.uuid4().hex, title[:120] or "New conversation", now, now)
         with closing(self._connect()) as conn, conn:
@@ -70,6 +79,11 @@ class ConversationStore:
                 "INSERT INTO conversations (id,title,created_at,updated_at) VALUES (?,?,?,?)",
                 (conversation.id, conversation.title, now, now),
             )
+            if first_message is not None:
+                conn.execute(
+                    "INSERT INTO messages(conversation_id,role,content,created_at) VALUES (?,?,?,?)",
+                    (conversation.id, "user", first_message, now),
+                )
         return conversation
 
     def list_conversations(self) -> list[Conversation]:
@@ -83,8 +97,7 @@ class ConversationStore:
     def append(self, conversation_id: str, role: str, content: str) -> Message:
         if role not in {"user", "assistant"}:
             raise ValueError("Unsupported conversation role.")
-        if not content.strip() or len(content) > 20_000:
-            raise ValueError("Message must contain between 1 and 20,000 characters.")
+        _validate_content(content)
         now = datetime.now(UTC).isoformat()
         with closing(self._connect()) as conn, conn:
             cursor = conn.execute(
