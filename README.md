@@ -35,6 +35,8 @@ Luma is an independently developed and maintained project.
 
 AI-assisted development tools may be used for code review, debugging, and architectural decisions.
 
+AI-assisted tools have also contributed to implementation, tests, and documentation. The imported code and its source history are documented in [Source baseline](docs/SOURCE_BASELINE.md).
+
 ## Licence
 
 A public-source licence will be chosen after reviewing the included code, assets, and third-party dependencies. Until then, the repository remains private.

@@ -4,32 +4,35 @@ Luma Assistant is being developed as a free, local-first desktop assistant for m
 
 ## Architecture decisions
 
-- Reuse the original application rather than rewriting it from scratch.
+- Build on the imported application and refactor it incrementally.
 - Keep the existing `luma` Python package while incrementally refactoring components.
-- PySide6 interface: existing orb plus an expandable command center.
-- Deterministic commands first; local model planning for complex requests.
+- Preserve the PySide6 orb and its animation alongside a separate desktop command center.
+- Run deterministic commands directly and use local model planning for complex requests.
 - Cloud model providers and online integrations are optional and explicitly enabled.
 - All actions pass validation and scoped authorization checks.
-- Trusted automations may run within an approved, revocable scope.
-- Store conversations and preferences locally by default; do not add telemetry without explicit user consent.
+- Trusted automations may run within an approved, revocable scope. Outbound communications require confirmation before sending.
+- Store conversations and preferences locally by default. Telemetry requires explicit consent.
 - Preserve the original Luma repository and its history, collaborators, and files.
 
 ## Milestones
 
-1. **Independent baseline:** import the cross-platform source, separate application identity and runtime data, verify baseline tests, and establish packaging.
-2. **Execution engine:** action registry, typed request/result objects, unified validation, structured permissions.
-3. **Command center and voice:** expandable chat interface, reliable microphone/wake-word lifecycle, text-to-speech, interaction history.
-4. **Intelligence and memory:** conversations, user-controlled memory, local providers and optional cloud models.
-5. **Desktop and files:** file content retrieval, safe file edits, application control, platform-specific actions.
-6. **Automations and integrations:** durable scheduling, workflow grants, external APIs, execution history.
-7. **Public beta:** privacy/security review, dependency and model licence review, macOS notarization and Windows distribution, release documentation.
+1. **M1 — Complete cross-platform baseline.** Verify the imported application on macOS and Windows, fix reproducible failures, verify storage isolation, and validate local packaging.
+2. **M2 — Execution engine.** Introduce typed action requests and results, a capability registry, validation, and permission checks while retaining existing commands.
+3. **M3 — Command center and UI.** Add a separate desktop command center with Liquid Glass-inspired styling, accessible themes and effects, and responsive layouts. Preserve the lightweight orb and its animations.
+4. **M4 — AI and conversation foundation.** Add local chat, measured Light, Balanced, and Quality model profiles, contextual conversations, saved history, and opt-in automatic web retrieval with source citations.
+5. **M5 — Voice improvements.** Verify reliable English and German voice commands, both wake phrases, local transcription, text-to-speech, and interruption. Measure the full interval from spoken input to the completed response.
+6. **M6 — Integrated image converter.** Add drag-and-drop, previews, batch conversion, and local export. Preserve originals by default and verify user-specified size caps in decimal bytes.
+7. **M7 — Additional conversion tools.** Add local PDF, document, audio, and video conversion modules in separately tested increments.
+8. **M8 — Memory, calendar and desktop control.** Add user-managed long-term memory, Google Calendar via desktop OAuth with scoped access, confirmed calendar changes where appropriate, and platform-specific desktop actions.
+9. **M9 — Automations and optional cloud AI.** Add revocable workflow scopes, persistent scheduling, integration management, and optional OpenAI and Anthropic providers with user-supplied credentials stored in the OS credential store.
+10. **M10 — Public release readiness.** Complete privacy, security, licensing, signing, and installation checks. Verify DNS, TLS, hosting, and OAuth prerequisites for the website and integrations. Publish the website and versioned downloads after release approval.
 
 ## Milestone 1 acceptance criteria
 
-- V1's storage, settings, models, and database are not modified or implicitly migrated.
-- The copied project builds and its applicable tests pass on Windows.
-- macOS startup, platform adapters, and packaging receive separate verification.
-- The README and instructions make development status and limitations clear.
-- No local development instruction files, user logs, databases, credentials, or large sample documents are committed.
+- Verify independent application identity, settings, databases, models, caches, and logs without migrating V1 data.
+- Verify the same source revision with applicable tests on macOS and Windows, static checks, and platform-specific package smoke tests.
+- Exercise device-dependent startup, shutdown, microphone permissions, speech recognition, wake words, and model setup where hardware is available. Record gaps explicitly.
+- Record startup time, idle CPU and memory, and speech-to-response latency with the test hardware and conditions. Validate the 8 GB target on actual 8 GB hardware.
+- Keep the development status and attribution accurate. Exclude local agent instructions, credentials, user data, model caches, and generated outputs from Git.
 
-No public release should be labelled ready until hardware-dependent microphone and model setup behavior is tested on both supported operating systems.
+Close M1 before starting M2. Hardware-dependent microphone and model setup checks on both operating systems are required before public release readiness.
