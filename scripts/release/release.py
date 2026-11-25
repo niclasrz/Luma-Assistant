@@ -8,6 +8,7 @@ import plistlib
 import re
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "dist/LumaAssistant.app"
@@ -68,21 +69,18 @@ def verify(distribution=True):
 
 def dmg(local=False):
     verify(distribution=not local)
-    staging = ROOT / "build/release/dmg"
-    staging.mkdir(parents=True, exist_ok=True)
-    staged_app = staging / "LumaAssistant.app"
-    if staged_app.exists():
-        run("rm", "-rf", staged_app)
-    run("ditto", APP, staged_app)
-    applications = staging / "Applications"
-    if not applications.is_symlink():
-        applications.symlink_to("/Applications")
-    run("hdiutil", "create", "-volname", "Luma Assistant", "-srcfolder", staging,
-        "-format", "UDZO", "-ov", DMG)
     identity = os.environ.get("LUMA_SIGNING_IDENTITY")
+    if not local and (not identity or not identity.startswith("Developer ID Application: ")):
+        raise RuntimeError("Set LUMA_SIGNING_IDENTITY to the valid Developer ID identity")
+    evidence = ROOT / "build/release"
+    evidence.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix="dmg-", dir=evidence) as temporary:
+        staging = Path(temporary)
+        run("ditto", APP, staging / "LumaAssistant.app")
+        (staging / "Applications").symlink_to("/Applications")
+        run("hdiutil", "create", "-volname", "Luma Assistant", "-srcfolder", staging,
+            "-format", "UDZO", "-ov", DMG)
     if not local:
-        if not identity or not identity.startswith("Developer ID Application: "):
-            raise RuntimeError("Set LUMA_SIGNING_IDENTITY to the valid Developer ID identity")
         run("codesign", "--sign", identity, "--timestamp", DMG)
     print(f"DMG CREATED: {DMG}")
 
