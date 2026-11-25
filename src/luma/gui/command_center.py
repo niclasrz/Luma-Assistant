@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QCloseEvent, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
@@ -11,7 +13,9 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QLabel,
+    QListWidget,
     QMainWindow,
+    QSlider,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -22,6 +26,7 @@ from luma.gui.calendar_panel import CalendarPanel
 from luma.gui.chat_panel import ChatPanel
 from luma.gui.cloud_settings import CloudSettings
 from luma.gui.converter import ImageConverterPanel
+from luma.gui.files_panel import FilesPanel
 from luma.gui.media_converter import MediaConverterPanel
 from luma.gui.pdf_converter import PdfConverterPanel
 from luma.gui.privacy_settings import PrivacySettings
@@ -32,7 +37,10 @@ from luma.paths import application_settings
 class CommandCenter(QMainWindow):
     job_finished = Signal()
 
-    def __init__(self, parent: QWidget | None = None, *, automations: AutomationManager | None = None) -> None:
+    def __init__(
+        self, parent: QWidget | None = None, *, automations: AutomationManager | None = None,
+        configure_folders: Callable[[], None] | None = None,
+    ) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle("Luma Assistant — Command Center")
         self.settings = application_settings()
@@ -45,6 +53,7 @@ class CommandCenter(QMainWindow):
         )
 
         shell = QWidget(self)
+        shell.setObjectName("commandShell")
         self.setCentralWidget(shell)
         outer = QVBoxLayout(shell)
         outer.setSpacing(14)
@@ -70,6 +79,8 @@ class CommandCenter(QMainWindow):
         self.calendar = CalendarPanel(self)
         self.tabs.addTab(self.calendar, "Calendar")
         self.automations = automations if automations is not None else AutomationManager(self)
+        self.files = FilesPanel(self.automations.index, self, configure=configure_folders)
+        self.tabs.insertTab(self.tabs.indexOf(self.calendar), self.files, "Files")
         self.tabs.addTab(AutomationsPanel(self.automations, self), "Automations")
         self.tabs.addTab(PrivacySettings(self.chat, memory), "Privacy")
         self.cloud = CloudSettings(self)
@@ -81,8 +92,24 @@ class CommandCenter(QMainWindow):
         self.media.job_finished.connect(self.job_finished)
         self.calendar.job_finished.connect(self.job_finished)
         self.automations.finished.connect(self.job_finished)
+        self.files.job_finished.connect(self.job_finished)
         self.cloud.job_finished.connect(self.job_finished)
-        outer.addWidget(self.tabs)
+        workspace = QHBoxLayout()
+        workspace.setSpacing(14)
+        self.navigation = QListWidget()
+        self.navigation.setObjectName("sectionNavigation")
+        self.navigation.setAccessibleName("Command center sections")
+        self.navigation.setFixedWidth(146)
+        self.navigation.setSpacing(3)
+        for index in range(self.tabs.count()):
+            self.navigation.addItem(self.tabs.tabText(index))
+        self.tabs.tabBar().hide()
+        self.navigation.currentRowChanged.connect(self.tabs.setCurrentIndex)
+        self.tabs.currentChanged.connect(self.navigation.setCurrentRow)
+        self.navigation.setCurrentRow(self.tabs.currentIndex())
+        workspace.addWidget(self.navigation)
+        workspace.addWidget(self.tabs, 1)
+        outer.addLayout(workspace, 1)
 
         self._install_shortcuts()
         self._theme_ready = False
@@ -105,6 +132,15 @@ class CommandCenter(QMainWindow):
             box.setChecked(self.settings.value(key, False, type=bool) is True)
             box.toggled.connect(lambda checked, setting=key: self._save_appearance(setting, checked))
             form.addRow(box)
+        self.surface_opacity = QSlider(Qt.Orientation.Horizontal)
+        self.surface_opacity.setAccessibleName("Panel opacity")
+        self.surface_opacity.setRange(35, 100)
+        opacity = self.settings.value("command_center_opacity", 80, type=int)
+        self.surface_opacity.setValue(opacity if isinstance(opacity, int) else 80)
+        self.surface_opacity.valueChanged.connect(
+            lambda value: self._save_appearance("command_center_opacity", value)
+        )
+        form.addRow("Panel opacity", self.surface_opacity)
         speech_language = QComboBox()
         speech_language.setAccessibleName("Read-aloud language")
         for name, locale in (("System", ""), ("English", "en_US"), ("Deutsch", "de_DE")):
@@ -140,6 +176,7 @@ class CommandCenter(QMainWindow):
     def busy(self) -> bool:
         return any(panel.busy for panel in (
             self.converter, self.chat, self.pdf_converter, self.media, self.cloud, self.calendar, self.automations,
+            self.files,
         ))
 
     def cancel_jobs(self) -> None:
@@ -150,6 +187,7 @@ class CommandCenter(QMainWindow):
         self.media.cancel()
         self.calendar.cancel()
         self.automations.cancel()
+        self.files.cancel()
 
     def open_tool(self, tool: str) -> None:
         if tool == "converter":
@@ -167,7 +205,7 @@ class CommandCenter(QMainWindow):
         self.raise_()
         self.activateWindow()
 
-    def _save_appearance(self, key: str, value: str | bool) -> None:
+    def _save_appearance(self, key: str, value: str | bool | int) -> None:
         self.settings.setValue(key, value)
         self._apply_theme()
 
@@ -186,9 +224,9 @@ class CommandCenter(QMainWindow):
         )
         background = "#151821" if dark else "#f0f3f9"
         solid = "#222630" if dark else "#ffffff"
-        panel = solid if self.opaque.isChecked() else (
-            "rgba(255,255,255,18)" if dark else "rgba(255,255,255,210)"
-        )
+        alpha = round(self.surface_opacity.value() * 2.55)
+        panel_rgb = "34,38,48" if dark else "255,255,255"
+        panel = solid if self.opaque.isChecked() else f"rgba({panel_rgb},{alpha})"
         text = "#f5f6fc" if dark else "#171a24"
         edge = "rgba(255,255,255,42)" if dark else "rgba(44,55,75,35)"
         field = "#2a2e39" if dark else "#ffffff"
@@ -198,9 +236,16 @@ class CommandCenter(QMainWindow):
             text = edge = "#ffffff" if dark else "#000000"
             focus = "#ffd45d" if dark else "#1546a2"
         self.setStyleSheet(f"""
-            QMainWindow, QWidget {{ background-color: {background}; color: {text}; }}
-            QFrame#glassPanel, QTabWidget::pane {{
+            QWidget {{ color: {text}; }}
+            QWidget#commandShell {{ background-color: {background}; }}
+            QListWidget#sectionNavigation, QTabWidget::pane {{
                 background: {panel}; border: 1px solid {edge}; border-radius: 18px;
+            }}
+            QListWidget#sectionNavigation::item {{
+                border: 1px solid transparent; border-radius: 8px; padding: 7px 8px;
+            }}
+            QListWidget#sectionNavigation::item:selected {{
+                background: {field}; color: {text}; border-color: {focus};
             }}
             QLabel#appTitle {{ font-size: 28px; font-weight: 700; }}
             QLabel#sectionHeading {{ font-size: 20px; font-weight: 600; }}

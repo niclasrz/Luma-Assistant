@@ -141,7 +141,9 @@ class LumaWindow(QMainWindow):
             from luma.gui.command_center import CommandCenter
 
             try:
-                self._command_center = CommandCenter(self, automations=self.automations)
+                self._command_center = CommandCenter(
+                    self, automations=self.automations, configure_folders=self._show_setup,
+                )
             except (OSError, sqlite3.Error):
                 logging.getLogger(__name__).exception("Could not open the command center")
                 QMessageBox.warning(self, "Command Center unavailable", "Luma could not open its local conversation storage.")

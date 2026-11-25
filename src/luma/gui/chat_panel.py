@@ -230,7 +230,7 @@ class ChatPanel(QWidget):
         right_layout.addLayout(input_row)
         splitter.addWidget(right)
         splitter.setSizes([230, 700])
-        layout.addWidget(splitter)
+        layout.addWidget(splitter, 1)
         self._prune_history()
         self._retention_timer = QTimer(self)
         self._retention_timer.setInterval(60 * 60 * 1000)

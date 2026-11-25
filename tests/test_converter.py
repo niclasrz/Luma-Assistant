@@ -130,3 +130,39 @@ def test_cancelled_encoding_leaves_no_output_and_preserves_existing_files(png, t
     assert sorted(path.name for path in tmp_path.iterdir()) == [prior.name, png.name]
     assert prior.read_bytes() == b"previous"
     assert png.read_bytes() == original
+def test_static_svg_import_preserves_transparency(app, tmp_path):
+    source = tmp_path / "drawing.svg"
+    source.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48">'
+        '<rect width="18" height="18" fill="#f00000"/></svg>'
+    )
+    result = convert_image(source, tmp_path, "PNG")
+    with Image.open(result.output) as exported:
+        assert exported.size == (64, 48)
+        assert exported.getpixel((4, 4)) == (240, 0, 0, 255)
+        assert exported.getpixel((45, 40)) == (0, 0, 0, 0)
+
+
+def test_svg_import_rejects_external_images_and_animation(app, tmp_path):
+    source = tmp_path / "unsupported.svg"
+    for element in ('<image href="reference.png" />', '<animate attributeName="width" />'):
+        source.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48">'
+            + element + '</svg>'
+        )
+        with pytest.raises(ConversionError, match="unsupported"):
+            convert_image(source, tmp_path, "PNG")
+
+
+def test_installed_heic_codec_converts_single_image(app, tmp_path):
+    from PySide6.QtGui import QImage, QImageWriter
+
+    if b"heic" not in {bytes(item.data()) for item in QImageWriter.supportedImageFormats()}:
+        pytest.skip("No local HEIC writer to generate a fixture")
+    source = tmp_path / "local.heic"
+    sample = QImage(64, 48, QImage.Format.Format_RGB32)
+    sample.fill(0xFF0044FF)
+    assert sample.save(str(source))
+    result = convert_image(source, tmp_path, "PNG")
+    with Image.open(result.output) as exported:
+        assert exported.size == (64, 48)

@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QImage, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -29,6 +29,7 @@ from luma.converter.images import (
     ConversionError,
     available_output_formats,
     convert_image,
+    load_static_image,
 )
 from luma.converter.pdf import images_to_pdf
 
@@ -146,6 +147,29 @@ class ImageConversionWorker(QThread):
             self.progress.emit("Could not create the PDF. Try a smaller set of images.")
 
 
+class ImagePreviewWorker(QThread):
+    ready = Signal(QImage, str)
+    failed = Signal(str)
+
+    def __init__(self, source: Path, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.source = source
+
+    def run(self) -> None:
+        try:
+            image, size = load_static_image(self.source)
+            dimensions = f"{image.width:,} × {image.height:,} px · {size:,} bytes"
+            image.thumbnail((224, 136))
+            rgba = image.convert("RGBA")
+            preview = QImage(
+                rgba.tobytes(), rgba.width, rgba.height, rgba.width * 4, QImage.Format.Format_RGBA8888,
+            ).copy()
+            if not self.isInterruptionRequested():
+                self.ready.emit(preview, dimensions)
+        except (ConversionError, OSError, ValueError) as error:
+            self.failed.emit(str(error))
+
+
 class ImageConverterPanel(QWidget):
     """Drop, configure, and export images without uploading any content."""
 
@@ -154,6 +178,7 @@ class ImageConverterPanel(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.worker: ImageConversionWorker | None = None
+        self.preview_worker: ImagePreviewWorker | None = None
 
         layout = QVBoxLayout(self)
         layout.setSpacing(12)
@@ -170,8 +195,22 @@ class ImageConverterPanel(QWidget):
         layout.addWidget(self.drop_area)
 
         self.files = QListWidget()
+        self.files.setAccessibleName("Images to convert")
         self.files.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
-        layout.addWidget(self.files)
+        images_row = QHBoxLayout()
+        images_row.addWidget(self.files, 1)
+        preview_column = QVBoxLayout()
+        self.preview = QLabel()
+        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview.setMinimumSize(170, 90)
+        self.preview.setAccessibleName("Image preview")
+        preview_column.addWidget(self.preview)
+        self.preview_status = QLabel()
+        self.preview_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.preview_status.setWordWrap(True)
+        preview_column.addWidget(self.preview_status)
+        images_row.addLayout(preview_column)
+        layout.addLayout(images_row)
 
         file_controls = QHBoxLayout()
         add = QPushButton("Add images")
@@ -180,6 +219,11 @@ class ImageConverterPanel(QWidget):
         remove = QPushButton("Remove selected")
         remove.clicked.connect(self._remove_selected)
         file_controls.addWidget(remove)
+        self.preview_button = QPushButton("Preview selected image")
+        self.preview_button.setEnabled(False)
+        self.preview_button.clicked.connect(self._show_preview)
+        self.files.itemSelectionChanged.connect(self._preview_selection_changed)
+        file_controls.addWidget(self.preview_button)
         layout.addLayout(file_controls)
 
         format_row = QHBoxLayout()
@@ -259,7 +303,43 @@ class ImageConverterPanel(QWidget):
 
     @property
     def busy(self) -> bool:
-        return self.worker is not None
+        return self.worker is not None or self.preview_worker is not None
+
+    def _preview_selection_changed(self) -> None:
+        self.preview.clear()
+        self.preview_status.clear()
+        self.preview_button.setEnabled(len(self.files.selectedItems()) == 1 and not self.busy)
+
+    def _show_preview(self) -> None:
+        selected = self.files.selectedItems()
+        if self.busy or len(selected) != 1:
+            return
+        worker = ImagePreviewWorker(Path(selected[0].text()), self)
+        self.preview_worker = worker
+        self.preview.clear()
+        self.preview_status.setText("Reading image…")
+        self.files.setEnabled(False)
+        self.preview_button.setEnabled(False)
+        self.convert_button.setEnabled(False)
+        self.cancel_button.setEnabled(True)
+        worker.ready.connect(self._preview_ready)
+        worker.failed.connect(self.preview_status.setText)
+        worker.finished.connect(self._preview_finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _preview_ready(self, image: QImage, details: str) -> None:
+        if self.preview_worker is not None and not self.preview_worker.isInterruptionRequested():
+            self.preview.setPixmap(QPixmap.fromImage(image))
+            self.preview_status.setText(details)
+
+    def _preview_finished(self) -> None:
+        self.preview_worker = None
+        self.files.setEnabled(True)
+        self.preview_button.setEnabled(len(self.files.selectedItems()) == 1)
+        self.convert_button.setEnabled(True)
+        self.cancel_button.setEnabled(False)
+        self.job_finished.emit()
 
     def add_files(self, files: object) -> None:
         if not isinstance(files, (list, tuple)):
@@ -317,6 +397,7 @@ class ImageConverterPanel(QWidget):
             preserve_exif=self.keep_exif.isChecked(),
         )
         self.worker = worker
+        self.preview_button.setEnabled(False)
         self.convert_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.progress_bar.setRange(0, len(sources))
@@ -329,6 +410,11 @@ class ImageConverterPanel(QWidget):
         worker.start()
 
     def cancel(self) -> None:
+        if self.preview_worker is not None:
+            self.preview_worker.requestInterruption()
+            self.cancel_button.setEnabled(False)
+            self.preview_status.setText("Cancelling preview…")
+            return
         if self.worker is not None and self.cancel_button.isEnabled():
             self.worker.requestInterruption()
             self.cancel_button.setEnabled(False)
@@ -336,6 +422,7 @@ class ImageConverterPanel(QWidget):
 
     def _worker_finished(self) -> None:
         self.worker = None
+        self.preview_button.setEnabled(len(self.files.selectedItems()) == 1)
         self.convert_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
         self.log.appendPlainText("Conversion job finished.")

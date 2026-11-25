@@ -125,6 +125,15 @@ def load_static_image(source: Path) -> tuple[Image.Image, int]:
     size = source.stat().st_size
     if size > MAX_INPUT_BYTES:
         raise ConversionError("Input exceeds the 250 MB per-file safety limit.")
+    suffix = source.suffix.casefold()
+    if suffix == ".svg":
+        from luma.converter.qt_images import load_svg
+
+        return load_svg(source), size
+    if suffix in (".heic", ".heif"):
+        from luma.converter.qt_images import load_heif
+
+        return load_heif(source), size
     try:
         with Image.open(source) as original:
             if original.width * original.height > MAX_IMAGE_PIXELS:
@@ -183,6 +192,8 @@ def convert_image(
     input_mode = frame.mode
     frame, notices = _prepare(frame, output_format)
     metadata = {}
+    if preserve_exif and source.suffix.casefold() in (".heic", ".heif"):
+        notices.append("EXIF metadata from the HEIC/HEIF decoder cannot be exported.")
     if isinstance(icc, bytes) and icc:
         same_color_space = frame.mode == input_mode or {frame.mode, input_mode} <= {"P", "RGB", "RGBA"}
         if output_format in PROFILE_FORMATS and same_color_space:

@@ -15,6 +15,8 @@ def desktop_smoke(output: str) -> None:
     from PySide6.QtWidgets import QApplication
 
     from luma import paths
+    from luma.automations import AutomationStore, Step
+    from luma.core.command import Intent
     from luma.gui import window as desktop
     from luma.search.catalog import save_folders
 
@@ -60,6 +62,15 @@ def desktop_smoke(output: str) -> None:
         center.pdf_converter.folder.setText(str(root / "exports"))
         center.pdf_converter.dpi.setValue(72)
         center.pdf_converter.export.click()
+        center.files.selected = pdf
+        center.files._act("read")
+
+        schedules = AutomationStore(window.automations.path)
+        now = int(time.time())
+        workflow = schedules.approve(
+            "Smoke calculation", (Step(Intent.CALCULATE, "8 + 4"),), now, 0, now + 600, approved=True,
+        )
+        window.automations.run(workflow)
 
         def wait_for_jobs() -> None:
             deadline = time.monotonic() + 15
@@ -98,6 +109,12 @@ def desktop_smoke(output: str) -> None:
             "conversion": image_ok and source.read_bytes() == original,
             "pdf_export": pdf_ok,
             "image_to_pdf": combined_ok,
+            "pdf_text": "Luma smoke test" in center.files.preview.toPlainText(),
+            "scheduled_calculation": any(
+                run.status == "completed" and "8 + 4 = 12" in run.detail for run in schedules.history(workflow)
+            ),
+            "cloud_disabled_by_default": center.chat.reply_source.currentText() == "On-device",
+            "calendar_disconnected_by_default": not center.calendar.connected,
         }
         engines = QTextToSpeech.availableEngines()
         native_speech = {"darwin": "darwin", "win32": "sapi"}.get(sys.platform)

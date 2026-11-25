@@ -31,8 +31,8 @@ Luma Assistant is being developed as a free, local-first desktop assistant for m
 
 - **M3 and M4** have a desktop command center with keyboard navigation, appearance controls, local streaming chat, selectable model profiles, history search and export, and opt-in citations for selected public data sources. Broad live retrieval, model removal and storage controls, and 8 GB acceptance remain open.
 - **M5** has on-demand English and German playback of saved chat replies using installed desktop voices. Hands-free follow-ups and physical microphone acceptance on both platforms remain open.
-- **M6 and M7** have static image export with optional size and resolution controls, PDF page-to-PNG export, multi-page PDFs from static images, and audio and video conversion using an installed FFmpeg. Image previews, wider codec coverage, additional PDF operations and office conversion remain open.
-- **M8** has conversation retention, opt-in local memory and a Google Calendar connection with an agenda and confirmed event changes. Live OAuth acceptance, advanced voice event commands, file intelligence and history archive import remain open.
+- **M6 and M7** have image previews, static raster export with optional size and resolution controls, safe SVG and available HEIF import, PDF page-to-PNG and image-to-PDF conversion, PDF and DOCX text extraction, and audio and video conversion with installed FFmpeg. Animated-image handling, PDF compression, and layout-preserving office conversion remain open.
+- **M8** has conversation retention, opt-in local memory, indexed file search and local summaries, and a Google Calendar agenda with confirmed event changes. Live OAuth acceptance, advanced voice event commands and history archive import remain open.
 - **M9** has optional OpenAI and Anthropic requests with native credentials and per-message approval. Local schedules support calculator and indexed-file searches with expiring grants, cancellation and history. Live provider acceptance and additional workflow tools remain open.
 
 ## Milestone 1 acceptance criteria
