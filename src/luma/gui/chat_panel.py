@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
+from collections.abc import Callable
 
 from PySide6.QtCore import (
     QIODevice,
@@ -36,6 +37,8 @@ from PySide6.QtWidgets import (
 from luma.ai.backend import LocalRuntimeUnavailableError
 from luma.ai.chat import calculation_reply, local_chat_reply
 from luma.ai.context import ContextLimitError
+from luma.core.command import Intent
+from luma.core.controller import process_command
 from luma.gui.cloud_settings import model_setting
 from luma.gui.model_setup import ModelSetupDialog
 from luma.gui.speech_player import SpeechPlayer
@@ -46,6 +49,7 @@ from luma.integrations.http import NetworkError
 from luma.knowledge import Citation, trusted_source_url
 from luma.memory.conversations import MAX_MESSAGE_LENGTH, ConversationStore, Message
 from luma.memory.personal import PersonalMemory
+from luma.nlu.router import route_command
 from luma.paths import application_settings
 
 
@@ -122,11 +126,12 @@ class ChatPanel(QWidget):
 
     def __init__(
         self, parent: QWidget | None = None, store: ConversationStore | None = None, *,
-        memory: PersonalMemory | None = None,
+        memory: PersonalMemory | None = None, open_tool: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.store = store if store is not None else ConversationStore()
         self.memory = memory
+        self.open_tool = open_tool
         self.active_id: str | None = None
         self.worker: LocalChatWorker | None = None
         self._cancel_requested = False
@@ -388,6 +393,10 @@ class ChatPanel(QWidget):
             return
         if len(text) > MAX_MESSAGE_LENGTH:
             self._error(f"Use at most {MAX_MESSAGE_LENGTH:,} characters per message.")
+            return
+        if self.open_tool is not None and route_command(text).intent in (Intent.OPEN_CONVERTER, Intent.OPEN_CALENDAR):
+            self.status.setText(process_command(text, on_tool_opened=self.open_tool))
+            self.question.clear()
             return
         cloud = None
         provider = self.reply_source.currentData()

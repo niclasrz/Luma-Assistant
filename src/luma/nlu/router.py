@@ -41,6 +41,13 @@ def route_command(text: str) -> Command:
             break
     if tool_request in {"open converter", "open the converter", "öffne converter", "öffne konverter", "konverter öffnen"}:
         return Command(intent=Intent.OPEN_CONVERTER, target=None)
+    if tool_request in {"open calendar", "open google calendar", "öffne kalender", "kalender öffnen"}:
+        return Command(Intent.OPEN_CALENDAR)
+    if tool_request in {
+        "what meetings do i have tomorrow", "show my meetings tomorrow", "show tomorrow's calendar",
+        "welche termine habe ich morgen", "zeige meine termine morgen",
+    }:
+        return Command(Intent.OPEN_CALENDAR, "tomorrow")
 
     # Recognize both English and German file-opening commands.
     for prefix in OPEN_PREFIXES:

@@ -150,10 +150,10 @@ class LumaWindow(QMainWindow):
         self._command_center.activateWindow()
 
     def _on_tool_requested(self, tool: str) -> None:
-        if tool == "converter" and not self._closing:
+        if tool in ("converter", "calendar", "calendar-tomorrow") and not self._closing:
             self._show_command_center()
             if self._command_center is not None:
-                self._command_center.show_converter()
+                self._command_center.open_tool(tool)
 
     def _start_services(self):
         if self._closing:

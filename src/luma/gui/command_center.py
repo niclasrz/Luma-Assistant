@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from luma.gui.calendar_panel import CalendarPanel
 from luma.gui.chat_panel import ChatPanel
 from luma.gui.cloud_settings import CloudSettings
 from luma.gui.converter import ImageConverterPanel
@@ -57,7 +58,7 @@ class CommandCenter(QMainWindow):
 
         self.tabs = QTabWidget(self)
         memory = PersonalMemory()
-        self.chat = ChatPanel(self, memory=memory)
+        self.chat = ChatPanel(self, memory=memory, open_tool=self.open_tool)
         self.tabs.addTab(self.chat, "Assistant")
         self.converter = ImageConverterPanel(self)
         self.tabs.addTab(self.converter, "Converter")
@@ -65,6 +66,8 @@ class CommandCenter(QMainWindow):
         self.tabs.addTab(self.pdf_converter, "PDF")
         self.media = MediaConverterPanel(self)
         self.tabs.addTab(self.media, "Media")
+        self.calendar = CalendarPanel(self)
+        self.tabs.addTab(self.calendar, "Calendar")
         self.tabs.addTab(PrivacySettings(self.chat, memory), "Privacy")
         self.cloud = CloudSettings(self)
         self.tabs.addTab(self.cloud, "Integrations")
@@ -73,6 +76,7 @@ class CommandCenter(QMainWindow):
         self.converter.job_finished.connect(self.job_finished)
         self.pdf_converter.job_finished.connect(self.job_finished)
         self.media.job_finished.connect(self.job_finished)
+        self.calendar.job_finished.connect(self.job_finished)
         self.cloud.job_finished.connect(self.job_finished)
         outer.addWidget(self.tabs)
 
@@ -130,7 +134,9 @@ class CommandCenter(QMainWindow):
 
     @property
     def busy(self) -> bool:
-        return any(panel.busy for panel in (self.converter, self.chat, self.pdf_converter, self.media, self.cloud))
+        return any(panel.busy for panel in (
+            self.converter, self.chat, self.pdf_converter, self.media, self.cloud, self.calendar,
+        ))
 
     def cancel_jobs(self) -> None:
         self.chat.speech.stop()
@@ -138,6 +144,17 @@ class CommandCenter(QMainWindow):
         self.converter.cancel()
         self.pdf_converter.cancel()
         self.media.cancel()
+        self.calendar.cancel()
+
+    def open_tool(self, tool: str) -> None:
+        if tool == "converter":
+            self.show_converter()
+        elif tool in ("calendar", "calendar-tomorrow"):
+            self.tabs.setCurrentWidget(self.calendar)
+            if tool == "calendar-tomorrow":
+                self.calendar.days.setCurrentIndex(0)
+                self.calendar.search.clear()
+                self.calendar.refresh()
 
     def show_converter(self) -> None:
         self.tabs.setCurrentWidget(self.converter)

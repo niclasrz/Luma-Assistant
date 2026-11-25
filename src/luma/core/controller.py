@@ -116,11 +116,11 @@ def _weather(request: ActionRequest) -> ActionResult:
     return ActionResult(format_weather(day, period), True)
 
 
-def _open_converter(on_tool_opened: Callable[[str], None] | None) -> ActionResult:
+def _open_tool(tool: str, title: str, on_tool_opened: Callable[[str], None] | None) -> ActionResult:
     if on_tool_opened is None:
-        return ActionResult("Open Luma Assistant on your desktop to use the converter.", False, "ui_unavailable")
-    on_tool_opened("converter")
-    return ActionResult("Opened Luma Converter.", True)
+        return ActionResult(f"Open Luma Assistant on your desktop to use the {title.lower()}.", False, "ui_unavailable")
+    on_tool_opened(tool)
+    return ActionResult(f"Opened Luma {title}.", True)
 
 
 def _dispatch(
@@ -133,7 +133,10 @@ def _dispatch(
     registry.register(Intent.OPEN_FILE, lambda item: _open_indexed_file(item, on_file_opened))
     registry.register(Intent.CALCULATE, _calculate)
     registry.register(Intent.WEATHER, _weather)
-    registry.register(Intent.OPEN_CONVERTER, lambda item: _open_converter(on_tool_opened))
+    registry.register(Intent.OPEN_CONVERTER, lambda item: _open_tool("converter", "Converter", on_tool_opened))
+    registry.register(Intent.OPEN_CALENDAR, lambda item: _open_tool(
+        "calendar-tomorrow" if item.command.target == "tomorrow" else "calendar", "Calendar", on_tool_opened,
+    ))
     return registry.dispatch(request)
 
 
