@@ -32,7 +32,7 @@ def test_command_center_contains_integrated_converter(app):
     center = CommandCenter()
     try:
         assert [center.tabs.tabText(index) for index in range(center.tabs.count())] == [
-            "Assistant", "Converter", "PDF", "Privacy", "Settings",
+            "Assistant", "Converter", "PDF", "Media", "Privacy", "Settings",
         ]
         center.show_converter()
         assert center.tabs.currentWidget() is center.converter

@@ -14,3 +14,11 @@ Conversion produces one static output for each static input. Multi-frame images 
 The **PDF** tab exports pages in order to numbered PNG files in a new folder. Choose 72–240 DPI. For large pages or documents, reduce DPI to stay within the pixel budget. The exporter supports unlocked PDFs up to 100 pages and 100 MB. If rendering fails or you cancel, Luma discards the unfinished export. PNGs contain rasterized pages and the source PDF retains any searchable text.
 
 To combine up to 100 static images, choose **PDF** as the output format in **Converter**. The file list determines the page order. Each image is fitted proportionally to its own white A4 page at 144 DPI. The longest-edge control can reduce the embedded image resolution further. Use the individual image formats when you need an output-size cap or preserved image metadata.
+
+## Audio and video
+
+**Media** uses a separately installed FFmpeg executable. Install FFmpeg for your platform and select **Check FFmpeg**. Luma lists outputs whose encoders and container muxers are present. Depending on your installation, these include WAV, FLAC, MP3, M4A, Opus, H.264 MP4 and VP9 WebM. The input picker lists supported audio and video containers. [FFmpeg downloads](https://ffmpeg.org/download.html)
+
+Choose an input, output directory and encoding options. Use the bitrate, sample rate and channel controls for audio. Video can be scaled down proportionally and uses a configurable target bitrate. Luma keeps the first stream of each requested type. Subtitle and data streams, additional tracks, chapters and copied metadata are excluded during conversion. Output files use unique names. The converter accepts sources up to 2 GB and stops conversions after 30 minutes.
+
+FFmpeg runs as a local process with a fixed set of permitted demuxers and file-only input. The preview packages do not bundle FFmpeg. [FFmpeg licence and redistribution terms](https://ffmpeg.org/legal.html)

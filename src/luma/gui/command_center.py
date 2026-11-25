@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from luma.gui.chat_panel import ChatPanel
 from luma.gui.converter import ImageConverterPanel
+from luma.gui.media_converter import MediaConverterPanel
 from luma.gui.pdf_converter import PdfConverterPanel
 from luma.gui.privacy_settings import PrivacySettings
 from luma.memory.personal import PersonalMemory
@@ -61,11 +62,14 @@ class CommandCenter(QMainWindow):
         self.tabs.addTab(self.converter, "Converter")
         self.pdf_converter = PdfConverterPanel(self)
         self.tabs.addTab(self.pdf_converter, "PDF")
+        self.media = MediaConverterPanel(self)
+        self.tabs.addTab(self.media, "Media")
         self.tabs.addTab(PrivacySettings(self.chat, memory), "Privacy")
         self.tabs.addTab(self._appearance_settings(), "Settings")
         self.chat.job_finished.connect(self.job_finished)
         self.converter.job_finished.connect(self.job_finished)
         self.pdf_converter.job_finished.connect(self.job_finished)
+        self.media.job_finished.connect(self.job_finished)
         outer.addWidget(self.tabs)
 
         self._install_shortcuts()
@@ -122,13 +126,14 @@ class CommandCenter(QMainWindow):
 
     @property
     def busy(self) -> bool:
-        return self.converter.busy or self.chat.busy or self.pdf_converter.busy
+        return self.converter.busy or self.chat.busy or self.pdf_converter.busy or self.media.busy
 
     def cancel_jobs(self) -> None:
         self.chat.speech.stop()
         self.chat.cancel()
         self.converter.cancel()
         self.pdf_converter.cancel()
+        self.media.cancel()
 
     def show_converter(self) -> None:
         self.tabs.setCurrentWidget(self.converter)
