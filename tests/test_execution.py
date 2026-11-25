@@ -69,3 +69,20 @@ def test_deterministic_calculator_uses_registered_handler(monkeypatch):
         lambda: (_ for _ in ()).throw(AssertionError("AI should not load")),
     )
     assert controller.process_command("calculate 50 * 535") == "Result: 26750"
+
+
+def test_voice_cancellation_during_interpretation_skips_dispatch(monkeypatch):
+    from luma.core import controller
+
+    stopped = False
+
+    class Interpreter:
+        def interpret(self, text):
+            nonlocal stopped
+            stopped = True
+            return Command(Intent.OPEN_FILE, "report.pdf")
+
+    monkeypatch.setattr(controller, "get_interpreter", lambda stop_requested: Interpreter())
+    monkeypatch.setattr(controller, "search_files", lambda *args: pytest.fail("Cancelled action reached search"))
+    with pytest.raises(InterruptedError, match="cancelled"):
+        controller.process_command("Please find my report", source="voice", stop_requested=lambda: stopped)

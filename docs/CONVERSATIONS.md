@@ -22,6 +22,8 @@ In **Settings**, choose a color theme, adjust panel opacity, or turn on **Reduce
 
 Use **Read aloud** to play the last saved answer through an installed system voice. Choose English, German or the system language in **Settings**. Wake-word detection pauses during playback. [Qt platform speech engines](https://doc.qt.io/qt-6/qttexttospeech-engines.html)
 
+For a local voice command, press and hold **Hold to talk**, or focus it and hold **Space**. Start speaking when Luma shows that it is listening, then release to transcribe. A click on the orb still listens until silence. Starting a voice command stops read-aloud playback. Use **Command–.** on macOS or **Ctrl–.** on Windows to cancel. On first use, grant microphone access in the system prompt, then hold the button again.
+
 ## Online lookup
 
 Enable **Online lookup** from the chat panel to fetch dated facts from three public sources. Luma retrieves population estimates for Switzerland, Germany, Austria, France, the United Kingdom and the United States from the World Bank. It uses the ECB for the latest published reference exchange rates and the Python Software Foundation for the latest stable Python release. For exchange rates, provide two codes such as EUR/CHF. [World Bank indicator](https://data.worldbank.org/indicator/SP.POP.TOTL) · [ECB rates](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html) · [Python releases](https://www.python.org/downloads/)

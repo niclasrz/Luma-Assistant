@@ -4,6 +4,7 @@ import logging
 import re
 import sqlite3
 from pathlib import Path
+from threading import Event
 
 import numpy as np
 from PySide6.QtCore import QObject, QThread, Signal
@@ -39,17 +40,24 @@ class VoiceWorker(QThread):
     def __init__(
         self, microphone_name: str | None = None, *,
         selection_context: object | None = None, audio: np.ndarray | None = None,
+        push_to_talk: bool = False,
     ) -> None:
         super().__init__()
         self.microphone_name = microphone_name
         self.selection_context = selection_context
         self.audio = audio
+        self._released = Event() if push_to_talk else None
+
+    def finish_recording(self) -> None:
+        if self._released is not None:
+            self._released.set()
 
     def run(self) -> None:
         try:
             audio = self.audio if self.audio is not None else record_audio(
                 device_name=self.microphone_name,
                 stop_requested=self.isInterruptionRequested,
+                finish_requested=self._released.is_set if self._released is not None else None,
             )
             if self.isInterruptionRequested():
                 return
@@ -91,8 +99,10 @@ class VoiceWorker(QThread):
             if self.isInterruptionRequested():
                 return
             self.transcript_ready.emit(transcript)
-            response = process_command(transcript, source="voice", on_file_opened=self.file_opened.emit,
-                                       on_tool_opened=self.tool_requested.emit)
+            response = process_command(
+                transcript, source="voice", on_file_opened=self.file_opened.emit,
+                on_tool_opened=self.tool_requested.emit, stop_requested=self.isInterruptionRequested,
+            )
             if self.isInterruptionRequested():
                 return
             self.result_ready.emit(response)

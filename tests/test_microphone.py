@@ -53,6 +53,24 @@ def test_cancellation_releases_selected_microphone(monkeypatch):
     assert options[0]["device"] == "USB Mic"
 
 
+def test_hold_records_across_a_pause_and_submits_audio_on_release(monkeypatch):
+    stream = AudioStream([0.025] * 8 + [0.001] * 36 + [0.035] * 9)
+    monkeypatch.setattr(microphone.sd, "InputStream", lambda **kwargs: stream)
+    result = microphone.record_audio(finish_requested=lambda: stream.reads >= 53)
+    assert stream.closed and stream.reads == 53
+    assert np.isclose(result[0], 0.025)
+    assert np.isclose(result[-1], 0.035)
+
+
+def test_hold_release_before_recording_never_opens_the_microphone(monkeypatch):
+    def unexpected(**kwargs):
+        pytest.fail("The button was released before opening the microphone")
+
+    monkeypatch.setattr(microphone.sd, "InputStream", unexpected)
+    with pytest.raises(TimeoutError, match="No speech"):
+        microphone.record_audio(finish_requested=lambda: True)
+
+
 def test_wake_capture_keeps_one_stream_and_preserves_audio_before_detection(monkeypatch):
     stream = AudioStream([0.025, 0.026, 0.028] + [0.035] * 5)
     opens = []

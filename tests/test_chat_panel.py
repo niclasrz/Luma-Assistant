@@ -157,3 +157,20 @@ def test_search_export_and_read_aloud_from_saved_chat(app, tmp_path, monkeypatch
         assert not panel.speech.active
     finally:
         panel.close()
+
+
+def test_hold_to_talk_accepts_keyboard_press_and_release(app):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    panel = ChatPanel()
+    events = []
+    panel.talk_pressed.connect(lambda: events.append("pressed"))
+    panel.talk_released.connect(lambda: events.append("released"))
+    try:
+        QTest.keyPress(panel.talk_button, Qt.Key.Key_Space)
+        assert events == ["pressed"]
+        QTest.keyRelease(panel.talk_button, Qt.Key.Key_Space)
+        assert events == ["pressed", "released"]
+    finally:
+        panel.close()

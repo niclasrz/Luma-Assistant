@@ -134,6 +134,8 @@ class ChatPanel(QWidget):
     job_finished = Signal()
     response_completed = Signal(bool)
     recover_file = Signal()
+    talk_pressed = Signal()
+    talk_released = Signal()
 
     def __init__(
         self, parent: QWidget | None = None, store: ConversationStore | None = None, *,
@@ -165,6 +167,11 @@ class ChatPanel(QWidget):
         self.options_button.setCheckable(True)
         toolbar.addWidget(self.options_button)
         toolbar.addStretch()
+        self.talk_button = QPushButton("Hold to talk")
+        self.talk_button.setToolTip("Hold the button or focus it and hold Space. Release to run a local voice command.")
+        self.talk_button.pressed.connect(self.talk_pressed)
+        self.talk_button.released.connect(self.talk_released)
+        toolbar.addWidget(self.talk_button)
         self.read_button = QPushButton("Read aloud")
         self.read_button.setEnabled(False)
         self.read_button.hide()

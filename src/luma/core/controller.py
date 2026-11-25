@@ -84,6 +84,7 @@ def _open_indexed_file(
             "file_open_failed",
         )
 
+    request.check_cancel()
     open_error = open_file_error(file_path)
     if open_error is not None:
         return ActionResult(open_error, False, "file_open_failed")
@@ -145,10 +146,14 @@ def process_command(
     source: str = "text",
     on_file_opened: Callable[[FileSearch, Path], None] | None = None,
     on_tool_opened: Callable[[str], None] | None = None,
+    *,
+    stop_requested: Callable[[], bool] | None = None,
 ) -> str:
     """Preserve the CLI and orb response text, disambiguation, and logging."""
     if input_text is None or not input_text.strip():
         return "Unknown command."
+    if stop_requested is not None and stop_requested():
+        raise InterruptedError("Action cancelled.")
 
     start_time = time.perf_counter()
     command = route_command(input_text)
@@ -160,13 +165,16 @@ def process_command(
             return "No file selection is active."
         ai_used = True
         try:
-            command = get_interpreter().interpret(input_text)
+            interpreter = get_interpreter() if stop_requested is None else get_interpreter(stop_requested)
+            command = interpreter.interpret(input_text)
+        except InterruptedError:
+            raise
         except Exception as error:
             logging.getLogger(__name__).debug("AI fallback failed", exc_info=True)
             ai_error = f"{type(error).__name__}: {error}"
 
     result = _dispatch(
-        ActionRequest(command=command, input_text=input_text, source=source),
+        ActionRequest(command=command, input_text=input_text, source=source, stop_requested=stop_requested),
         on_file_opened,
         on_tool_opened,
     )

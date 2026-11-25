@@ -63,6 +63,7 @@ class CommandCenter(QMainWindow):
     job_finished = Signal()
     dismissed = Signal()
     recover_file = Signal()
+    voice_cancel_requested = Signal()
 
     def __init__(
         self, parent: QWidget | None = None, *, automations: AutomationManager | None = None,
@@ -355,6 +356,8 @@ class CommandCenter(QMainWindow):
         ))
 
     def cancel_jobs(self) -> None:
+        self.chat.talk_button.setDown(False)
+        self.voice_cancel_requested.emit()
         self.chat.speech.stop()
         self.chat.cancel()
         self.converter.cancel()
@@ -391,6 +394,8 @@ class CommandCenter(QMainWindow):
 
     def changeEvent(self, event: QEvent) -> None:
         super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and self.isVisible() and not self.isActiveWindow():
+            self._cancel_held_voice()
         if (event.type() == QEvent.Type.ApplicationPaletteChange
                 and getattr(self, "_theme_ready", False)
                 and self.theme.currentText() == "System"):
@@ -440,7 +445,13 @@ class CommandCenter(QMainWindow):
         else:
             self._apply_material()
 
+    def _cancel_held_voice(self) -> None:
+        if self.chat.talk_button.isDown():
+            self.chat.talk_button.setDown(False)
+            self.voice_cancel_requested.emit()
+
     def hideEvent(self, event: QHideEvent) -> None:
+        self._cancel_held_voice()
         self._transition.stop()
         self._release_glass()
         super().hideEvent(event)

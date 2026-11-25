@@ -164,6 +164,9 @@ class LumaWindow(QMainWindow):
                 logging.getLogger(__name__).exception("Could not open the command center")
                 return None
             self._command_center.job_finished.connect(self._on_center_job_finished)
+            self._command_center.chat.talk_pressed.connect(lambda: self._start_voice(push_to_talk=True))
+            self._command_center.chat.talk_released.connect(self.manager.release_voice)
+            self._command_center.voice_cancel_requested.connect(self.manager.cancel_voice)
             self._command_center.chat.speech.active_changed.connect(self._on_speech_output_active)
             self._command_center.chat.response_completed.connect(self._on_chat_completed)
             for panel in (self._command_center.converter, self._command_center.pdf_converter, self._command_center.media):
@@ -324,12 +327,14 @@ class LumaWindow(QMainWindow):
         self.status_label.hide()
         layout.addWidget(self.status_label, alignment=Qt.AlignmentFlag.AlignCenter)
 
-    def _start_voice(self) -> None:
+    def _start_voice(self, *, push_to_talk: bool = False) -> None:
         if self._closing:
             return
         self.feedback.stop()
         self.feedback.haptic_click()
-        self.manager.start_voice()
+        if push_to_talk:
+            self._automatic_response_panel = False
+        self.manager.start_voice(push_to_talk=push_to_talk)
         if self._command_center is not None:
             self._command_center.chat.speech.stop()
 
@@ -381,6 +386,7 @@ class LumaWindow(QMainWindow):
         self.manager.processing_started.connect(self._on_processing_started)
         self.manager.transcript_ready.connect(self._on_transcript_ready)
         self.manager.result_ready.connect(self._on_result_ready)
+        self.manager.voice_cancelled.connect(self._on_voice_cancelled)
         self.manager.voice_error.connect(self._on_voice_error)
         self.manager.wake_word_error.connect(self._on_wake_word_error)
         self.manager.shutdown_finished.connect(self._on_shutdown_finished)
@@ -457,6 +463,16 @@ class LumaWindow(QMainWindow):
         self._display_result(result)
         if not self._closing:
             self.feedback.play(Cue.RESPONSE)
+
+    def _on_voice_cancelled(self) -> None:
+        if self._closing:
+            return
+        self._return_to_idle()
+        if self._file_dialog is not None:
+            self._file_dialog.listen.setEnabled(True)
+            self._file_dialog.status.setText("Voice cancelled.")
+        elif self._command_center is not None and self._command_center.isVisible():
+            self._command_center.show_status("Voice cancelled.")
 
     def _display_result(self, result: str) -> None:
         self.feedback.capture_active(False)

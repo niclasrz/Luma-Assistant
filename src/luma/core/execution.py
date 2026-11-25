@@ -17,6 +17,11 @@ class ActionRequest:
     command: Command
     input_text: str
     source: str = "text"
+    stop_requested: Callable[[], bool] | None = None
+
+    def check_cancel(self) -> None:
+        if self.stop_requested is not None and self.stop_requested():
+            raise InterruptedError("Action cancelled.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +58,7 @@ class ActionRegistry:
         intent = request.command.intent
         if allowed_intents is not None and intent not in allowed_intents:
             return ActionResult("Permission denied.", False, "permission_denied")
+        request.check_cancel()
         handler = self._handlers.get(intent)
         if handler is None:
             return ActionResult("Unknown command.", False, "unknown_command")

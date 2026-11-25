@@ -449,7 +449,7 @@ def test_wake_handoff_waits_for_stream_owner_and_shutdown(app, monkeypatch):
         error_occurred = Signal(str)
         finished = Signal()
 
-        def __init__(self, microphone_name, selection_context, audio):
+        def __init__(self, microphone_name, selection_context, audio, push_to_talk=False):
             super().__init__()
             self.audio = audio
             self.selection_context: object | None = selection_context
@@ -554,6 +554,45 @@ def test_logo_loads_as_qt_asset_and_icns_is_used_by_bundle(app):
     spec = (root / "scripts/release/Luma.spec").read_text()
     assert 'icon=str(root / "src/luma/assets/luma_icon.icns")' in spec
     assert '"src/luma/assets/luma_icon.png"' in spec
+
+
+def test_release_during_permission_prompt_does_not_start_a_deferred_recording(app, monkeypatch):
+    from luma.gui import worker_manager
+
+    callbacks = []
+    starts = []
+    monkeypatch.setattr(worker_manager, "microphone_permission", callbacks.append)
+    monkeypatch.setattr(worker_manager.VoiceWorker, "start", starts.append)
+    manager = worker_manager.WorkerManager()
+    manager.start_voice(push_to_talk=True)
+    manager.release_voice()
+    callbacks[0](True)
+    app.processEvents()
+    assert not starts
+    assert manager.voice_worker is None
+
+
+def test_cancelled_worker_cannot_display_a_queued_result(app, monkeypatch):
+    from luma.gui import worker_manager
+
+    monkeypatch.setattr(worker_manager, "microphone_permission", lambda callback: True)
+    monkeypatch.setattr(worker_manager.VoiceWorker, "start", lambda worker: None)
+    manager = worker_manager.WorkerManager()
+    results = []
+    tools = []
+    cancellations = []
+    manager.result_ready.connect(results.append)
+    manager.tool_requested.connect(tools.append)
+    manager.voice_cancelled.connect(lambda: cancellations.append(True))
+    manager.start_voice(push_to_talk=True)
+    worker = manager.voice_worker
+    assert worker is not None
+    manager.cancel_voice()
+    worker.tool_requested.emit("converter")
+    worker.result_ready.emit("Old response")
+    assert cancellations == [True]
+    assert not results
+    assert not tools
 
 
 def test_picker_open_rechecks_approval_when_a_folder_is_removed(app, tmp_path, monkeypatch):

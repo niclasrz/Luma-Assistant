@@ -29,18 +29,22 @@ def record_audio(
     volume_threshold: float = 0.012,
     speech_start_duration: float = 0.2,
     stop_requested: Callable[[], bool] | None = None,
+    *,
+    finish_requested: Callable[[], bool] | None = None,
 ) -> np.ndarray:
     """Record one bounded utterance from the selected microphone."""
     block_size = max(1, round(sample_rate * 0.05))
     if stop_requested and stop_requested():
         raise InterruptedError("Audio recording interrupted.")
+    if finish_requested and finish_requested():
+        raise TimeoutError("No speech detected.")
     with sd.InputStream(
         device=device_name or None, samplerate=sample_rate,
         channels=1, dtype="float32", blocksize=block_size,
     ) as stream:
         return record_from_stream(
             stream, block_size, sample_rate, silence_duration, max_duration,
-            volume_threshold, speech_start_duration, stop_requested,
+            volume_threshold, speech_start_duration, stop_requested, finish_requested=finish_requested,
         )
 
 
@@ -50,6 +54,8 @@ def record_from_stream(
     speech_start_duration: float = 0.2,
     stop_requested: Callable[[], bool] | None = None,
     prebuffer: Iterable[np.ndarray] = (),
+    *,
+    finish_requested: Callable[[], bool] | None = None,
 ) -> np.ndarray:
     """Preserve speech onset and keep the same stream after wake detection."""
     duration = block_size / sample_rate
@@ -66,7 +72,7 @@ def record_from_stream(
     for _ in range(max(1, round(max_duration / duration))):
         if stop_requested and stop_requested():
             raise InterruptedError("Audio recording interrupted.")
-        if time.monotonic() >= deadline:
+        if (finish_requested and finish_requested()) or time.monotonic() >= deadline:
             break
         chunk, _ = stream.read(block_size)
         if stop_requested and stop_requested():
@@ -78,7 +84,7 @@ def record_from_stream(
         if chunks:
             chunks.append(audio)
             silence_blocks = 0 if rms >= threshold * 0.75 else silence_blocks + 1
-            if silence_blocks >= quiet_limit:
+            if finish_requested is None and silence_blocks >= quiet_limit:
                 break
         else:
             lead.append(audio)
