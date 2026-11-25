@@ -4,14 +4,25 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QPoint,
+    QPropertyAnimation,
+    QRect,
+    QSize,
+    Qt,
+    Signal,
+)
 from PySide6.QtGui import (
     QCloseEvent,
     QGuiApplication,
+    QHideEvent,
     QKeySequence,
     QPalette,
     QScreen,
     QShortcut,
+    QShowEvent,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -25,7 +36,6 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSlider,
     QStackedWidget,
-    QStyle,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -37,8 +47,10 @@ from luma.gui.chat_panel import ChatPanel
 from luma.gui.cloud_settings import CloudSettings
 from luma.gui.converter import ImageConverterPanel
 from luma.gui.files_panel import FilesPanel
+from luma.gui.macos_glass import MacGlass, system_display_options
 from luma.gui.media_converter import MediaConverterPanel
 from luma.gui.panel_position import anchored_panel
+from luma.gui.panel_style import PanelColors, PanelSurface
 from luma.gui.pdf_converter import PdfConverterPanel
 from luma.gui.privacy_settings import PrivacySettings
 from luma.memory.personal import PersonalMemory
@@ -63,11 +75,16 @@ class CommandCenter(QMainWindow):
         self._layout_screen: QScreen | None = None
         self._focus_before: QWidget | None = None
         self.expanded = False
+        self._glass: MacGlass | None = None
+        self._display_options = system_display_options()
+        self._dark = False
+        self._transition = QPropertyAnimation(self, b"geometry", self)
+        self._transition.setDuration(160)
+        self._transition.setEasingCurve(QEasingCurve.Type.OutCubic)
 
-        shell = QWidget(self)
-        shell.setObjectName("commandShell")
-        self.setCentralWidget(shell)
-        outer = QVBoxLayout(shell)
+        self.surface = PanelSurface(self)
+        self.setCentralWidget(self.surface)
+        outer = QVBoxLayout(self.surface)
         outer.setSpacing(10)
         outer.setContentsMargins(14, 10, 14, 14)
 
@@ -83,7 +100,7 @@ class CommandCenter(QMainWindow):
         self.expand_button.clicked.connect(self.toggle_expanded)
         header.addWidget(self.expand_button)
         close_button = QToolButton()
-        close_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_TitleBarCloseButton))
+        close_button.setText("Done")
         close_button.setAccessibleName("Dismiss panel")
         close_button.setToolTip("Dismiss (Esc)")
         close_button.clicked.connect(self.close)
@@ -174,6 +191,9 @@ class CommandCenter(QMainWindow):
                 self.chat.question.setFocus(Qt.FocusReason.ShortcutFocusReason)
 
     def reposition(self) -> None:
+        self._move_panel(animate=False)
+
+    def _move_panel(self, *, animate: bool) -> None:
         anchor = self.anchor
         target = QRect(anchor.mapToGlobal(QPoint()), anchor.size()) if anchor is not None else None
         screen = (QGuiApplication.screenAt(target.center()) if target is not None else None) or self.screen()
@@ -191,20 +211,30 @@ class CommandCenter(QMainWindow):
             size = QSize(424, 316 if self.is_selected(self.chat) else 368)
         if target is None:
             size = size.boundedTo(area.size())
-            self.setGeometry(QRect(area.center() - QPoint(size.width() // 2, size.height() // 2), size))
+            placement = QRect(area.center() - QPoint(size.width() // 2, size.height() // 2), size)
         else:
-            self.setGeometry(anchored_panel(target, area, size))
+            placement = anchored_panel(target, area, size)
+        self._transition.stop()
+        current = self.geometry()
+        if (
+            animate and self.isVisible() and not self.reduce_motion.isChecked()
+            and not self._display_options.reduce_motion and QGuiApplication.platformName() != "offscreen"
+            and current.top() == placement.top() and current != placement
+        ):
+            self._transition.setStartValue(current)
+            self._transition.setEndValue(placement)
+            self._transition.start()
+        elif current != placement:
+            self.setGeometry(placement)
 
     def toggle_expanded(self) -> None:
         self.expanded = not self.expanded
         self.chat.set_expanded(self.expanded)
         self._update_expand_button()
-        self.reposition()
+        self._move_panel(animate=True)
 
     def _update_expand_button(self) -> None:
-        self.expand_button.setIcon(self.style().standardIcon(
-            QStyle.StandardPixmap.SP_TitleBarNormalButton if self.expanded else QStyle.StandardPixmap.SP_TitleBarMaxButton
-        ))
+        self.expand_button.setText("Collapse" if self.expanded else "Expand")
         label = "Collapse panel" if self.expanded else "Expand panel"
         self.expand_button.setToolTip(label)
         self.expand_button.setAccessibleName(label)
@@ -229,9 +259,13 @@ class CommandCenter(QMainWindow):
         self.theme.setCurrentText(chosen if chosen in ("System", "Light", "Dark") else "System")
         self.theme.currentTextChanged.connect(lambda value: self._save_appearance("command_center_theme", value))
         form.addRow("Color theme", self.theme)
-        self.opaque = QCheckBox("Use opaque panels")
+        self.opaque = QCheckBox("Reduce transparency")
         self.contrast = QCheckBox("High contrast")
-        for key, box in (("command_center_opaque", self.opaque), ("command_center_contrast", self.contrast)):
+        self.reduce_motion = QCheckBox("Reduce panel motion")
+        for key, box in (
+            ("command_center_opaque", self.opaque), ("command_center_contrast", self.contrast),
+            ("command_center_reduce_motion", self.reduce_motion),
+        ):
             box.setChecked(self.settings.value(key, False, type=bool) is True)
             box.toggled.connect(lambda checked, setting=key: self._save_appearance(setting, checked))
             form.addRow(box)
@@ -240,9 +274,7 @@ class CommandCenter(QMainWindow):
         self.surface_opacity.setRange(35, 100)
         opacity = self.settings.value("command_center_opacity", 80, type=int)
         self.surface_opacity.setValue(opacity if isinstance(opacity, int) else 80)
-        self.surface_opacity.valueChanged.connect(
-            lambda value: self._save_appearance("command_center_opacity", value)
-        )
+        self.surface_opacity.valueChanged.connect(self._save_opacity)
         form.addRow("Panel opacity", self.surface_opacity)
         speech_language = QComboBox()
         speech_language.setAccessibleName("Read-aloud language")
@@ -311,7 +343,14 @@ class CommandCenter(QMainWindow):
 
     def _save_appearance(self, key: str, value: str | bool | int) -> None:
         self.settings.setValue(key, value)
+        if key == "command_center_reduce_motion":
+            self.reposition()
+            return
         self._apply_theme()
+
+    def _save_opacity(self, opacity: int) -> None:
+        self.settings.setValue("command_center_opacity", opacity)
+        self._apply_material()
 
     def changeEvent(self, event: QEvent) -> None:
         super().changeEvent(event)
@@ -323,59 +362,51 @@ class CommandCenter(QMainWindow):
     def _apply_theme(self) -> None:
         self._theme_ready = False
         mode = self.theme.currentText()
-        dark = mode == "Dark" or (
+        self._dark = mode == "Dark" or (
             mode == "System" and QApplication.palette().color(QPalette.ColorRole.Window).lightness() < 128
         )
-        background = "#151821" if dark else "#f0f3f9"
-        solid = "#222630" if dark else "#ffffff"
-        alpha = round(self.surface_opacity.value() * 2.55)
-        panel_rgb = "34,38,48" if dark else "255,255,255"
-        panel = solid if self.opaque.isChecked() else f"rgba({panel_rgb},{alpha})"
-        text = "#f5f6fc" if dark else "#171a24"
-        edge = "rgba(255,255,255,42)" if dark else "rgba(44,55,75,35)"
-        field = "#2a2e39" if dark else "#ffffff"
-        focus = "#a6d0ff" if dark else "#175ca8"
-        accent = "#8fc6ff" if dark else "#175ca8"
-        accent_text = "#111d31" if dark else "#ffffff"
-        if self.contrast.isChecked():
-            background = panel = field = "#000000" if dark else "#ffffff"
-            text = edge = "#ffffff" if dark else "#000000"
-            focus = "#ffd45d" if dark else "#1546a2"
-            accent = focus
-        self.setStyleSheet(f"""
-            QWidget {{ color: {text}; }}
-            QWidget#commandShell {{
-                background: {background}; border: 1px solid {edge}; border-radius: 18px;
-            }}
-            QScrollArea#toolScroll, QScrollArea#toolScroll > QWidget > QWidget {{
-                background: transparent; border: none;
-            }}
-            QLabel#appTitle {{ font-size: 18px; font-weight: 700; }}
-            QLabel#sectionHeading {{ font-size: 17px; font-weight: 600; }}
-            QLabel#dropArea {{
-                border: 2px dashed {edge}; border-radius: 16px;
-                background: {panel}; padding: 18px;
-            }}
-            QLineEdit, QListWidget, QPlainTextEdit, QTextBrowser, QDoubleSpinBox, QSpinBox, QComboBox {{
-                background-color: {field}; border: 1px solid {edge};
-                border-radius: 9px; padding: 7px; selection-background-color: #255aa0;
-                selection-color: #ffffff;
-            }}
-            QPushButton, QToolButton {{
-                background-color: {field}; border: 1px solid {edge};
-                border-radius: 8px; padding: 6px 9px;
-            }}
-            QPushButton:hover {{ border-color: {focus}; }}
-            QPushButton[primaryAction="true"]:enabled {{
-                background: {accent}; color: {accent_text}; font-weight: 600;
-            }}
-            QPushButton:focus, QToolButton:focus, QLineEdit:focus, QListWidget:focus, QTextBrowser:focus,
-            QDoubleSpinBox:focus, QSpinBox:focus, QComboBox:focus, QCheckBox:focus {{
-                border: 2px solid {focus};
-            }}
-            QPushButton:disabled {{ color: #888b92; }}
-        """)
+        colors = PanelColors.for_theme(self._dark, self.contrast.isChecked() or self._display_options.high_contrast)
+        self.surface.colors = colors
+        colors.apply(self)
+        self._apply_material()
         self._theme_ready = True
+
+    def _apply_material(self) -> None:
+        opaque = (
+            self.opaque.isChecked() or self.contrast.isChecked() or self._display_options.reduce_transparency
+            or self._display_options.high_contrast
+        )
+        self.surface_opacity.setEnabled(not opaque)
+        self.surface.opacity = self.surface_opacity.value()
+        self.surface.opaque = opaque or self.surface.opacity == 100
+        if self.surface.opaque:
+            self._release_glass()
+        elif self.isVisible() and self._glass is None:
+            self._glass = MacGlass.attach(self)
+        if self._glass is not None:
+            self._glass.set_dark(self._dark)
+        self.surface.native = self._glass is not None
+        self.surface.update()
+
+    def _release_glass(self) -> None:
+        if self._glass is not None:
+            self._glass.detach()
+            self._glass = None
+        self.surface.native = False
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        options = system_display_options()
+        if options != self._display_options:
+            self._display_options = options
+            self._apply_theme()
+        else:
+            self._apply_material()
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        self._transition.stop()
+        self._release_glass()
+        super().hideEvent(event)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self.chat.speech.stop()

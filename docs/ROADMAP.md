@@ -29,7 +29,7 @@ Luma Assistant is being developed as a free, local-first desktop assistant for m
 
 ## Development checkpoint
 
-- **M3 and M4** have an orb-connected desktop panel with compact and expanded layouts, keyboard navigation, local streaming chat, model profiles, history search and export, and opt-in citations from selected sources. Native materials, broad live retrieval, model storage controls, and 8 GB acceptance remain open.
+- **M3 and M4** have an orb-connected desktop panel with compact and expanded layouts, keyboard navigation, macOS native blur and a Qt material fallback, local streaming chat, model profiles, history search and export, and opt-in citations from selected sources. Physical multi-monitor and screen-reader acceptance, broad live retrieval, model storage controls, and 8 GB acceptance remain open.
 - **M5** has on-demand English and German playback of saved chat replies using installed desktop voices. Hands-free follow-ups and physical microphone acceptance on both platforms remain open.
 - **M6 and M7** have image previews, static raster export with optional size and resolution controls, safe SVG and available HEIF import, PDF page-to-PNG and image-to-PDF conversion, PDF and DOCX text extraction, and audio and video conversion with installed FFmpeg. Animated-image handling, PDF compression, and layout-preserving office conversion remain open.
 - **M8** has conversation retention, opt-in local memory, indexed file search and local summaries, and a Google Calendar agenda with confirmed event changes. Live OAuth acceptance, advanced voice event commands and history archive import remain open.

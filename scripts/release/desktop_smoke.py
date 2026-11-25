@@ -58,6 +58,7 @@ def desktop_smoke(output: str) -> None:
             if not canvas.save(str(folder / f"{name}.png")):
                 raise RuntimeError("Could not save the desktop screenshot")
 
+        center_used_native_glass = center.surface.native
         capture("01-assistant")
         # A live-data question exercises the offline chat path and SQLite
         # without installing a model or making a network request.
@@ -138,7 +139,7 @@ def desktop_smoke(output: str) -> None:
             "calendar_disconnected_by_default": not center.calendar.connected,
             "compact_orb_panel": 380 <= center.width() <= 460
             and center.chat.reading.currentWidget() is center.chat.result_card
-            and "26750" in center.chat.orb_result.toPlainText(),
+            and center.chat.orb_result.toPlainText() == "26,750",
         }
         engines = QTextToSpeech.availableEngines()
         native_speech = {"darwin": "darwin", "win32": "sapi"}.get(sys.platform)
@@ -154,7 +155,7 @@ def desktop_smoke(output: str) -> None:
         code = app.exec()
         results["shutdown"] = code == 0 and window._shutdown_complete and not center.busy
 
-        diagnostics = {**results, "speech_engines": engines}
+        diagnostics = {**results, "speech_engines": engines, "native_glass": center_used_native_glass}
         if not results["conversation_roundtrip"]:
             diagnostics["chat_detail"] = chat_detail
         Path(output).write_text(json.dumps(diagnostics, indent=2), encoding="utf-8")

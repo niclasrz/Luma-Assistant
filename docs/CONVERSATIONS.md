@@ -16,6 +16,8 @@ Search matches conversation titles and message text locally. Select a conversati
 
 Open the panel from Luma's menu or press **Command–Shift–Space** on macOS or **Ctrl–Shift–Space** on Windows while Luma is active. Use **History** to open the conversation list, **Options** to choose lookup or a provider, and the expand button for more reading space. Escape dismisses the panel without clearing the conversation.
 
+In **Settings**, choose a color theme, adjust panel opacity, or turn on **Reduce transparency**, **Reduce panel motion**, or **High contrast**. macOS uses system blur behind the panel and honors the system's accessibility display options when the panel opens. Windows uses a Qt-painted surface.
+
 Use **Read aloud** to play the last saved answer through an installed system voice. Choose English, German or the system language in **Settings**. Wake-word detection pauses during playback. [Qt platform speech engines](https://doc.qt.io/qt-6/qttexttospeech-engines.html)
 
 ## Online lookup

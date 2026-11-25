@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 import time
 from collections.abc import Callable
@@ -16,7 +17,13 @@ from PySide6.QtCore import (
     QUrl,
     Signal,
 )
-from PySide6.QtGui import QDesktopServices, QPalette, QTextCharFormat, QTextCursor
+from PySide6.QtGui import (
+    QDesktopServices,
+    QFont,
+    QPalette,
+    QTextCharFormat,
+    QTextCursor,
+)
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -243,9 +250,9 @@ class ChatPanel(QWidget):
         result_layout = QVBoxLayout(self.result_card)
         result_layout.setContentsMargins(0, 0, 0, 0)
         result_header = QHBoxLayout()
-        label = QLabel("Voice response")
-        label.setObjectName("sectionHeading")
-        result_header.addWidget(label)
+        self.result_heading = QLabel("Voice response")
+        self.result_heading.setObjectName("sectionHeading")
+        result_header.addWidget(self.result_heading)
         result_header.addStretch()
         back = QPushButton("Back to chat")
         back.clicked.connect(self.clear_orb_result)
@@ -310,12 +317,24 @@ class ChatPanel(QWidget):
             self.splitter.setSizes([186, 420] if self._expanded else [108, 130])
 
     def show_orb_result(self, message: str, *, recoverable: bool) -> None:
+        number = re.fullmatch(r"Result: (-?[0-9]{1,120})(\.[0-9]{1,120})?", message)
+        font = QFont(self.transcript.font())
+        if number is not None:
+            font.setPointSize(26)
+            font.setWeight(QFont.Weight.DemiBold)
+            whole = number[1]
+            sign = "-" if whole.startswith("-") else ""
+            message = f"{sign}{int(whole.lstrip('-')):,}{number[2] or ''}"
+        self.result_heading.setText("Result" if number is not None else "Voice response")
+        self.orb_result.setFont(font)
         self.orb_result.setPlainText(message)
         self.recover_button.setVisible(recoverable)
         self.reading.setCurrentWidget(self.result_card)
+        self._update_read_button()
 
     def clear_orb_result(self) -> None:
         self.reading.setCurrentWidget(self.transcript)
+        self._update_read_button()
 
     def _show_model_setup(self) -> None:
         ModelSetupDialog(self).exec()
@@ -384,14 +403,20 @@ class ChatPanel(QWidget):
     def _toggle_speech(self) -> None:
         if self.speech.active:
             self.speech.stop()
-        elif self._last_reply and not self.busy:
-            self.speech.play(self._last_reply, str(self.settings.value("speech/language", "")))
+        elif not self.busy and (reply := self._speakable_reply()):
+            self.speech.play(reply, str(self.settings.value("speech/language", "")))
+
+    def _speakable_reply(self) -> str:
+        if self.reading.currentWidget() is self.result_card:
+            return self.orb_result.toPlainText()
+        return self._last_reply
 
     def _update_read_button(self, _active: bool = False) -> None:
         active = self.speech.active
+        has_reply = bool(self._speakable_reply())
         self.read_button.setText("Stop speaking" if active else "Read aloud")
-        self.read_button.setEnabled(active or bool(self._last_reply and not self.busy))
-        self.read_button.setVisible(active or bool(self._last_reply))
+        self.read_button.setEnabled(active or (has_reply and not self.busy))
+        self.read_button.setVisible(active or has_reply)
 
     def _append_text(self, text: str, *, new_line: bool = True, citation: Citation | None = None) -> None:
         cursor = self.transcript.textCursor()

@@ -21,10 +21,30 @@ def test_appearance_controls_persist_in_the_command_center(app, tmp_path, monkey
         center.theme.setCurrentText("Dark")
         center.opaque.setChecked(True)
         center.contrast.setChecked(True)
+        center.reduce_motion.setChecked(True)
         assert "#ffd45d" in center.styleSheet()
         assert settings.value("command_center_theme") == "Dark"
         assert settings.value("command_center_opaque", type=bool) is True
         assert settings.value("command_center_contrast", type=bool) is True
+        assert settings.value("command_center_reduce_motion", type=bool) is True
+        assert center.surface.opaque and not center.surface.native
+        assert not center.surface_opacity.isEnabled()
+    finally:
+        center.close()
+
+
+def test_system_reduced_transparency_and_increased_contrast_are_respected(app, monkeypatch):
+    from luma.gui import command_center
+    from luma.gui.macos_glass import DisplayOptions
+
+    monkeypatch.setattr(command_center, "system_display_options", lambda: DisplayOptions(True, True, True))
+    center = CommandCenter()
+    try:
+        center.theme.setCurrentText("Light")
+        center.present()
+        assert center.surface.opaque and not center.surface.native
+        assert not center.surface_opacity.isEnabled()
+        assert center.surface.colors.text == "#000000"
     finally:
         center.close()
 
