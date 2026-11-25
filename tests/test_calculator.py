@@ -54,6 +54,8 @@ def test_unknown_number_words_are_not_guessed():
 
 @pytest.mark.parametrize(("request_text", "expected"), [
     ("Calculate 50 times 535.", "26750"),
+    ("Please add thirteen and seven.", "20"),
+    ("Bitte addiere dreizehn und sieben.", "20"),
     ("What is 18% of 450?", "81"),
     ("What is the square root of 144?", "12"),
     ("Solve 2x + 5 = 17.", "x = 6"),

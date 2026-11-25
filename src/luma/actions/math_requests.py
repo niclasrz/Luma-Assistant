@@ -15,11 +15,12 @@ from luma.actions.calculator import (
 _INTRO = re.compile(r"^(?:calculate|berechne|rechne(?: kurz)?|what is|what's|was ist|was sind|was ergibt)\s+")
 _GERMAN = re.compile(
     r"\b(?:berechne|rechne|was (?:ist|sind|ergibt)|wie viel[ea]?|wurzel|grad|prozent|kubik\w+"
-    r"|von|löse|volumen|fläche|umfang)\b",
+    r"|von|löse|addiere|volumen|fläche|umfang)\b",
 )
 _EXPLAIN = re.compile(r",?\s+(?:show (?:the )?steps|with steps|step by step|mit (?:rechenweg|schritten))$")
 _UNSIGNED = r"(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:e[+-]?[0-9]+)?"
 _NUMBER = rf"[+-]?{_UNSIGNED}"
+_ADDITION = re.compile(rf"(?:(?:please )?add|(?:bitte )?addiere) ({_NUMBER}) (?:and|to|und|zu) ({_NUMBER})")
 _PERCENT = re.compile(rf"({_NUMBER})\s*(?:%|percent|prozent)\s+(?:of|von)\s+(.+)")
 _ROOT = re.compile(r"(?:(?:the|die) )?(?:square root(?: of)?|quadratwurzel(?: aus)?|wurzel(?: aus)?)\s+(.+)")
 _TRIG = re.compile(r"(sin|cos|tan|sinus|cosine|kosinus|tangent|tangens)\s*(?:\((.+)\)| (.+))")
@@ -97,6 +98,7 @@ def is_calculation_request(text: str) -> bool:
     conversion = _CONVERT.fullmatch(arithmetic)
     return bool(
         _MATH_START.match(expression)
+        or _ADDITION.fullmatch(arithmetic)
         or (units and (units[1] or units[2]) in _UNITS)
         or (conversion and conversion[2] in _UNITS and conversion[3] in _UNITS)
         or (_ONLY_ARITHMETIC.fullmatch(arithmetic) and any(symbol in arithmetic for symbol in "+-*/^"))
@@ -207,9 +209,12 @@ def _compute(text: str, german: bool) -> tuple[str, str]:
         return _convert(*match.groups())
     if match := _EQUATION.fullmatch(text):
         return _solve(*match.groups())
-    number = evaluate_arithmetic(text.rstrip("= "), german=german)
+    expression = text.rstrip("= ")
+    if match := _ADDITION.fullmatch(expression):
+        expression = f"{match[1]} + {match[2]}"
+    number = evaluate_arithmetic(expression, german=german)
     answer = str(number)
-    return answer, f"{text.rstrip('= ')} = {answer}"
+    return answer, f"{expression} = {answer}"
 
 
 def answer_calculation(expression: str, *, context: str = "") -> CalculationReply:
