@@ -40,6 +40,8 @@ def normalize_numbers(expression: str) -> str:
         expression,
     )
     expression = re.sub(r"(?<=[0-9]) (?:point|komma) (?=[0-9])", ".", expression)
+    # Whisper can emit a spaced ASCII x between numbers for spoken multiplication.
+    expression = re.sub(r"(?<=[0-9]) x (?=[+-]?(?:[0-9]|\.[0-9]))", " * ", expression)
 
     replacements = {
         " plus ": " + ",

@@ -69,6 +69,7 @@ def test_unknown_number_words_are_not_guessed():
     ("Was ist die Quadratwurzel aus 144?", "12"),
     ("Was sind 18 Prozent von 450?", "81"),
     ("Berechne zwei komma fünf mal vier", "10.0"),
+    ("Berechne 6 x 7.", "42"),
     ("Wie viele Liter sind 0,72 Kubikmeter?", "720 L"),
     ("Löse -2x - 2 = x + 7", "x = -3"),
     ("Volumen eines Raums mit 5,2 mal 4,1 mal 2,55 Metern", "54.366 m³"),
