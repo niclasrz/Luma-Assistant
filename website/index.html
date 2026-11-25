@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Luma Assistant brings on-device chat, voice commands, file search, and conversion to macOS and Windows.">
+  <title>Luma Assistant — Local-first desktop assistant</title>
+  <link rel="icon" href="assets/luma-icon.png" type="image/png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="site-header frame">
+    <a class="brand" href="./"><img src="assets/luma-icon.png" width="36" height="36" alt="">Luma Assistant</a>
+    <nav aria-label="Main">
+      <a href="#features">Features</a>
+      <a href="#downloads">Downloads</a>
+      <a href="privacy.html">Privacy</a>
+    </nav>
+  </header>
+  <main id="content">
+    <section class="hero frame" aria-labelledby="title">
+      <div class="hero-copy">
+        <h1 id="title">Your assistant.<br><span>Your computer.</span></h1>
+        <p>Talk to Luma, find a file, or convert a batch of images. Keep conversations and everyday tools on your Mac or Windows PC.</p>
+        <a class="button" href="#downloads">View platform setup</a>
+        <span class="status">Private development preview</span>
+      </div>
+      <figure class="product">
+        <img src="assets/assistant.webp" width="708" height="540" alt="Luma's expanded panel showing a sample conversation about reading the text in a PDF" fetchpriority="high">
+        <figcaption>Command center with a sample conversation</figcaption>
+      </figure>
+    </section>
+    <section class="features frame" id="features" aria-labelledby="features-title">
+      <h2 id="features-title">From a quick command to a full workspace</h2>
+      <div class="feature-grid">
+        <article>
+          <h3>Speak or type</h3>
+          <p>Use the orb for quick commands in English and German, or open the command center for local chat and searchable conversations.</p>
+        </article>
+        <article>
+          <h3>Work with your files</h3>
+          <p>Choose the folders Luma can search. Open an indexed file, read text from a PDF or DOCX, or summarize an excerpt on-device.</p>
+        </article>
+        <article>
+          <h3>Choose what connects</h3>
+          <p>Enable sourced lookup for supported live facts, connect a Google Calendar, or configure your own OpenAI or Anthropic API key.</p>
+        </article>
+      </div>
+      <div class="showcase">
+        <figure class="product">
+          <img src="assets/converter.webp" width="708" height="540" alt="Luma image converter showing image format, compression, size limit and output folder controls" loading="lazy">
+        </figure>
+        <div>
+          <h3>Convert locally</h3>
+          <p>Preview an image, choose an output format, and export the batch. Set a maximum file size when you need one. Luma checks the exported bytes and keeps your originals.</p>
+          <p>Export PDF pages as images or combine images into a PDF. Audio and video conversion uses FFmpeg installed on your computer.</p>
+        </div>
+      </div>
+    </section>
+    <section class="release frame" id="downloads" aria-labelledby="downloads-title">
+      <h2 id="downloads-title">Downloads and setup</h2>
+      <p>Public downloads will be listed here when the release is approved. Contributors with repository access can use the setup guides for the development builds.</p>
+      <div class="download-grid">
+        <article>
+          <h3>macOS</h3>
+          <p>Apple Silicon · macOS 26.2 or later</p>
+          <details>
+            <summary>macOS development setup</summary>
+            <ol>
+              <li>Clone the private repository and create a Python 3.12 virtual environment.</li>
+              <li>Install the project dependencies and run <code>python -m luma.gui.window</code>.</li>
+              <li>Open Model Setup to install the speech or local chat model you want.</li>
+            </ol>
+            <p><a href="https://github.com/niclasrz/Luma-Assistant/blob/codex/assistant-preview-validation/docs/DEVELOPMENT.md">Detailed macOS instructions on GitHub</a></p>
+          </details>
+        </article>
+        <article>
+          <h3>Windows</h3>
+          <p>Windows x64 · Python 3.12 for source setup</p>
+          <details>
+            <summary>Windows development setup</summary>
+            <ol>
+              <li>Create an x64 Python 3.12 environment from the private repository.</li>
+              <li>Install the project dependencies. Add the optional Windows AI runtime for local chat.</li>
+              <li>Run <code>python -m luma.gui.window</code> and open Model Setup for any optional models.</li>
+            </ol>
+            <p><a href="https://github.com/niclasrz/Luma-Assistant/blob/codex/assistant-preview-validation/docs/DEVELOPMENT.md">Detailed Windows instructions on GitHub</a></p>
+          </details>
+        </article>
+      </div>
+      <div class="notes">
+        <h3>Development preview notes</h3>
+        <p>The current preview adds local memory, conversation retention, audio and video conversion, Google Calendar controls, explicit cloud chat and revocable local schedules.</p>
+        <p>Get technical details or report a problem if you have access to the private project. <a href="https://github.com/niclasrz/Luma-Assistant">GitHub repository</a> · <a href="https://github.com/niclasrz/Luma-Assistant/issues">Issue tracker</a></p>
+      </div>
+    </section>
+  </main>
+  <footer class="site-footer frame">
+    <span>Luma Assistant</span>
+    <nav aria-label="Footer">
+      <a href="privacy.html">Privacy and Google Calendar</a>
+      <a href="https://github.com/niclasrz/Luma-Assistant">GitHub</a>
+    </nav>
+  </footer>
+</body>
+</html>

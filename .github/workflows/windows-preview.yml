@@ -42,6 +42,8 @@ jobs:
         shell: pwsh
         run: |
           pyinstaller --noconfirm --clean --onedir --windowed --name LumaAssistant --paths src `
+            --icon src/luma/assets/luma_icon.ico `
+            --version-file scripts/release/windows-version.txt `
             --add-data "src/luma/assets/luma_icon.png;luma/assets" `
             --add-data "src/luma/audio/keywords.txt;luma/audio" `
             --hidden-import luma.audio.windows_stt `
@@ -65,8 +67,15 @@ jobs:
           LUMA_SMOKE_SCREENSHOTS: desktop-captures
         run: |
           $exe = (Resolve-Path "dist/LumaAssistant/LumaAssistant.exe").Path
-          $report = Join-Path $PWD.Path "desktop-smoke.json"
-          $process = Start-Process -FilePath $exe -WorkingDirectory $PWD.Path -ArgumentList @("--desktop-smoke", "desktop-smoke.json") -PassThru
+          $working = Join-Path $env:RUNNER_TEMP "LumaAssistant-smoke-$env:GITHUB_RUN_ID"
+          New-Item -ItemType Directory -Path $working | Out-Null
+          $env:LUMA_SMOKE_SCREENSHOTS = Join-Path $PWD.Path "desktop-captures"
+          $report = Join-Path $working "desktop-smoke.json"
+          $version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+          if ($version.ProductName -ne "Luma Assistant" -or $version.ProductVersion -ne "0.1.0") {
+            throw "Incorrect Windows preview metadata."
+          }
+          $process = Start-Process -FilePath $exe -WorkingDirectory $working -ArgumentList @("--desktop-smoke", "desktop-smoke.json") -PassThru
           try {
             if (-not $process.WaitForExit(35000)) {
               throw "Packaged desktop smoke test timed out."
