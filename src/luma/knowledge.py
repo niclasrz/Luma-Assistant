@@ -7,10 +7,10 @@ import time
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from html.parser import HTMLParser
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from xml.etree import ElementTree
 
 PYTHON_DOWNLOADS = "https://www.python.org/downloads/"
@@ -18,6 +18,9 @@ ECB_RATES = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
 ECB_SOURCE = (
     "https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html"
 )
+FEDERAL_NEWS = "https://www.newsd.admin.ch/v1/search"
+_FEDERAL_ARTICLE = re.compile(r"https://www\.admin\.ch/(?:en|de)/newnsb/[a-zA-Z0-9_-]{8,80}")
+_FEDERAL_ID = re.compile(r"[a-zA-Z0-9_-]{8,80}")
 _POPULATION_INDICATOR = "SP.POP.TOTL"
 _COUNTRIES = {
     "CHE": ("Switzerland", "Schweiz"),
@@ -39,7 +42,7 @@ _CURRENCIES = frozenset({
 _PAIR = re.compile(r"\b([a-z]{3})\s*(?:/|→|\b(?:in|to|into|zu|gegen)\b)\s*([a-z]{3})\b", re.IGNORECASE)
 _GERMAN = re.compile(
     r"\b(?:wie|welche[nr]?|aktuell\w*|neuste\w*|neueste\w*|einwohner\w*|wechselkurs\w*|"
-    r"nachrichten|heute|derzeit)\b", re.IGNORECASE,
+    r"medienmitteilungen|nachrichten|heute|derzeit)\b", re.IGNORECASE,
 )
 _CURRENT = re.compile(
     r"\b(?:latest|newest|currently|today(?:'s)?|right now|current (?:version|release|population|exchange|price)|"
@@ -53,6 +56,16 @@ _RELEASE = re.compile(r"\b(?:version|release|released|veröffentlicht\w*)\b", re
 _MONTHS = dict(zip(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], range(1, 13), strict=True))
 _RELEASE_DATE = re.compile(r"([A-Z][a-z]{2,3})\.? ([0-9]{1,2}), ([0-9]{4})")
 _YEAR = re.compile(r"\b(?:19|20)[0-9]{2}\b")
+_FEDERAL_REQUEST = re.compile(
+    r"\b(?:swiss (?:federal|government) (?:news|press releases)|"
+    r"medienmitteilungen des bundes|nachrichten aus der bundesverwaltung)\b", re.IGNORECASE,
+)
+_NEWS_REQUEST = re.compile(
+    r"(?:what(?:'s| is) (?:in the news|the latest news)(?: today)?|what happened in the news today|"
+    r"today's news|news today|latest news|was gibt es heute in den nachrichten|nachrichten heute)",
+    re.IGNORECASE,
+)
+_TODAY = re.compile(r"\b(?:today|heute|heutige[nr]?)\b", re.IGNORECASE)
 
 CancelCheck = Callable[[], bool] | None
 
@@ -87,6 +100,7 @@ def trusted_source_url(url: str) -> bool:
         url == ECB_SOURCE
         or url in {_population_link(country) for country in _COUNTRIES}
         or url.startswith(python_origin) and _PYTHON_LINK.fullmatch(url[len(python_origin):]) is not None
+        or _FEDERAL_ARTICLE.fullmatch(url) is not None
     )
 
 
@@ -246,13 +260,77 @@ def _python_release(content: bytes, german: bool) -> KnowledgeAnswer:
     return KnowledgeAnswer(text, Citation("Python Software Foundation", f"https://www.python.org/downloads/release/python-{slug}/"))
 
 
+def _latest_federal_release(
+    content: bytes, language: str, start: datetime, end: datetime,
+) -> tuple[str, datetime, str] | None:
+    payload = json.loads(content)
+    if not isinstance(payload, dict) or not isinstance(items := payload.get("items"), list) or len(items) > 5:
+        raise SourceDataError("Invalid federal press release list")
+    releases: dict[str, tuple[str, datetime, str]] = {}
+    for item in items:
+        match item:
+            case {
+                "lang": str(locale), "publishDate": str(posted), "newsCategory": "medienmitteilung",
+                "content": {"metadata": {"title": str(title), "language": {"groupId": str(identifier)}}},
+            } if locale == language and _FEDERAL_ID.fullmatch(identifier) and len(posted) <= 40:
+                published = datetime.fromisoformat(posted)
+                title = " ".join(title.split())
+                if published.tzinfo is None or not 1 <= len(title) <= 240 or not title.isprintable():
+                    continue
+                if not start <= published <= end:
+                    continue
+                release = title, published, identifier
+                if identifier in releases and releases[identifier] != release:
+                    raise ConflictingSourceData("Conflicting federal press release metadata")
+                releases[identifier] = release
+    return max(releases.values(), key=lambda release: (release[1], release[2]), default=None)
+
+
+def _federal_news(today: bool, german: bool, stop_requested: CancelCheck) -> KnowledgeAnswer:
+    from PySide6.QtCore import QDateTime, QTimeZone
+
+    language = "de" if german else "en"
+    time_zone = QTimeZone(b"Europe/Zurich")
+    if not time_zone.isValid():
+        raise SourceDataError("Swiss local time is unavailable")
+    end = datetime.now(UTC).replace(microsecond=0)
+    local_date = QDateTime.fromSecsSinceEpoch(int(end.timestamp()), time_zone).date()
+    start_time = local_date.addDays(0 if today else -6).startOfDay(time_zone)
+    start = datetime.fromtimestamp(start_time.toSecsSinceEpoch(), UTC)
+    params = urlencode({
+        "start_date": start.isoformat().replace("+00:00", "Z"),
+        "end_date": end.isoformat().replace("+00:00", "Z"),
+        "languages": language, "newsCategoryIDs": "medienmitteilung", "limit": 5, "offset": 0,
+    })
+    latest = _latest_federal_release(_download(f"{FEDERAL_NEWS}?{params}", stop_requested), language, start, end)
+    if latest is None:
+        period = ("heute" if german else "today") if today else (
+            "in den letzten sieben Tagen" if german else "in the last seven days"
+        )
+        return KnowledgeAnswer(
+            f"Der News Service Bund meldet {period} keine passende Medienmitteilung."
+            if german else f"The Swiss Federal Administration returned no matching press release {period}."
+        )
+    title, published, identifier = latest
+    local = QDateTime.fromSecsSinceEpoch(int(published.timestamp()), time_zone).toString("yyyy-MM-dd HH:mm t")
+    text = (
+        f"Jüngste Schweizer Bundesmitteilung im abgefragten Zeitraum\n\n{title}\n"
+        f"Veröffentlicht {local}. Die Meldung enthält Angaben zum Ereignis."
+        if german else f"Latest Swiss federal press release in the requested period\n\n{title}\n"
+        f"Published {local}. See the release for the event details."
+    )
+    source = "Schweizerische Bundesverwaltung · Medienmitteilung" if german else "Swiss Federal Administration · Press release"
+    return KnowledgeAnswer(text, Citation(source, f"https://www.admin.ch/{language}/newnsb/{identifier}"))
+
+
 def current_answer(question: str, *, enabled: bool, stop_requested: CancelCheck = None) -> KnowledgeAnswer | None:
     german = _GERMAN.search(question) is not None
     population = _POPULATION.search(question) is not None
     current = _CURRENT.search(question) is not None
     pair = _PAIR.search(question)
     exchange = _EXCHANGE.search(question) is not None and (current or pair is not None)
-    if not (population or exchange or current):
+    news = _FEDERAL_REQUEST.search(question) or _NEWS_REQUEST.fullmatch(question.strip().rstrip("?.!"))
+    if not (population or exchange or current or news):
         return None
     if not enabled:
         return KnowledgeAnswer(
@@ -260,6 +338,8 @@ def current_answer(question: str, *, enabled: bool, stop_requested: CancelCheck 
             if german else "I cannot verify current information offline. Enable online lookup for supported topics."
         )
     try:
+        if news:
+            return _federal_news(_TODAY.search(question) is not None, german, stop_requested)
         if population:
             for country, names in _COUNTRIES.items():
                 if any(re.search(rf"\b{re.escape(name)}\b", question, re.IGNORECASE) for name in names):
@@ -300,6 +380,6 @@ def current_answer(question: str, *, enabled: bool, stop_requested: CancelCheck 
             if german else "The source is unavailable or did not provide usable data. Try again later."
         )
     return KnowledgeAnswer(
-        "Die Online-Abfrage deckt ausgewählte Länder, EZB-Wechselkurse und Python-Versionen ab."
-        if german else "Online lookup covers selected countries’ populations, ECB exchange rates, and Python releases."
+        "Die Online-Abfrage deckt Einwohnerzahlen, EZB-Wechselkurse, Python-Versionen und Bundesmitteilungen ab."
+        if german else "Online lookup covers selected populations, ECB rates, Python releases, and Swiss federal news."
     )

@@ -187,7 +187,7 @@ class ChatPanel(QWidget):
         options.setContentsMargins(0, 0, 0, 0)
         self.online_lookup = QCheckBox("Online lookup")
         self.online_lookup.setToolTip(
-            "Fetch public data for supported questions from the World Bank, ECB and Python.org. "
+            "Fetch public data from the World Bank, ECB, Python.org and the Swiss Federal Administration. "
             "Your messages and conversation history stay on this computer."
         )
         self.online_lookup.setAccessibleDescription(self.online_lookup.toolTip())

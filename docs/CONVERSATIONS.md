@@ -28,11 +28,13 @@ For a local voice command, press and hold **Hold to talk**, or focus it and hold
 
 ## Online lookup
 
-Enable **Online lookup** from the chat panel to fetch dated facts from three public sources. Luma retrieves population estimates for Switzerland, Germany, Austria, France, the United Kingdom and the United States from the World Bank. It uses the ECB for the latest published reference exchange rates and the Python Software Foundation for the latest stable Python release. For exchange rates, provide two codes such as EUR/CHF. [World Bank indicator](https://data.worldbank.org/indicator/SP.POP.TOTL) · [ECB rates](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html) · [Python releases](https://www.python.org/downloads/)
+Enable **Online lookup** from the chat panel to fetch dated facts. Luma retrieves population estimates for Switzerland, Germany, Austria, France, the United Kingdom and the United States from the World Bank. It uses the ECB for the latest published reference exchange rates and the Python Software Foundation for the latest stable Python release. For exchange rates, provide two codes such as EUR/CHF. [World Bank indicator](https://data.worldbank.org/indicator/SP.POP.TOTL) · [ECB rates](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html) · [Python releases](https://www.python.org/downloads/)
+
+Ask for **today's news** or **Swiss federal press releases** to see the most recent Swiss federal press release in English or German for the requested period. Luma shows when the release was published in Swiss local time and links to the original for event details. [Swiss federal news API](https://www.admin.ch/de/nsb-schnittstellen)
 
 Each request sends only the fixed provider route and applicable public codes, such as a country and reference year. Providers receive the usual network connection information. The local model does not receive provider webpages. Click a source under a saved answer to open it in your browser, or ask “What sources support this answer?” to show the most recent answer’s citation again.
 
-Online lookup is off by default. Unsupported live topics, including general news and stock prices, show the coverage limits. If a provider times out, supplies conflicting figures, or lacks the requested observation, Luma reports the gap.
+Online lookup is off by default. Topic-specific news and stock prices remain outside its coverage. If a provider times out, supplies conflicting figures, or lacks the requested observation, Luma reports the gap.
 
 Cancel keeps the saved question and discards the unfinished reply. Cancellation takes effect between generation steps. A native operation already in progress, such as loading model weights, can take longer to stop. Luma waits for that operation before starting another request or completing shutdown.
 
