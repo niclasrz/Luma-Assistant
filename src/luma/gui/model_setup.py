@@ -3,12 +3,16 @@
 import logging
 import sys
 import threading
+from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
+    QFileDialog,
     QFormLayout,
+    QHBoxLayout,
+    QInputDialog,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -16,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from luma.ai.model_catalog import BALANCED, PROFILES, QUALITY, QUALITY_MIN_RAM
+from luma.ai.model_storage import change_chat_storage, remove_chat_download
 from luma.ai.profile_settings import (
     CONTEXT_KEY,
     CONTEXT_OPTIONS,
@@ -38,9 +43,10 @@ class ModelInstaller(QThread):
     failed = Signal(str)
     completed = Signal()
 
-    def __init__(self, name: str, parent=None):
+    def __init__(self, name: str, parent=None, *, remove: bool = False):
         super().__init__(parent)
         self.name = name
+        self.remove = remove
 
     def report(self, message):
         if self.isInterruptionRequested():
@@ -49,13 +55,16 @@ class ModelInstaller(QThread):
 
     def run(self) -> None:
         if not _INSTALL_LOCK.acquire(blocking=False):
-            self.failed.emit("Another model installation is already running.")
+            self.failed.emit("Another model operation is already running.")
             return
         try:
-            install_model(self.name, self.report)
+            if self.remove:
+                remove_chat_download(self.name)
+            else:
+                install_model(self.name, self.report)
             self.completed.emit()
         except Exception as error:
-            logging.getLogger(__name__).debug("Model installation failed", exc_info=True)
+            logging.getLogger(__name__).debug("Model operation failed", exc_info=True)
             self.failed.emit(str(error))
         finally:
             _INSTALL_LOCK.release()
@@ -108,11 +117,23 @@ class ModelSetupDialog(QDialog):
         )
         links.setOpenExternalLinks(True)
         layout.addWidget(links)
-        storage = QLabel(str(model_cache_directory()))
-        storage.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        storage.setAccessibleName("Local model storage path")
-        storage.setWordWrap(True)
-        layout.addWidget(storage)
+        self.storage = QLabel()
+        self.storage.setTextFormat(Qt.TextFormat.PlainText)
+        self.storage.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.storage.setAccessibleName("Local chat model storage path")
+        self.storage.setWordWrap(True)
+        layout.addWidget(self.storage)
+        storage_row = QHBoxLayout()
+        self.storage_button = QPushButton("Change chat storage…")
+        self.storage_button.clicked.connect(self._choose_storage)
+        storage_row.addWidget(self.storage_button)
+        self.default_storage = QPushButton("Use default")
+        self.default_storage.clicked.connect(lambda: self._set_storage(None))
+        storage_row.addWidget(self.default_storage)
+        self.remove_button = QPushButton("Remove chat model…")
+        self.remove_button.clicked.connect(self._remove_model)
+        storage_row.addWidget(self.remove_button)
+        layout.addLayout(storage_row)
 
         self.status = QLabel()
         self.status.setWordWrap(True)
@@ -178,6 +199,11 @@ class ModelSetupDialog(QDialog):
             self.status.setText("Cancelling after the current network operation…")
 
     def refresh(self) -> None:
+        cache = model_cache_directory(chat=True)
+        self.storage.setText(f"Chat model storage\n{cache}")
+        self.storage_button.setEnabled(self.worker is None)
+        self.default_storage.setEnabled(self.worker is None and cache != model_cache_directory())
+        self.remove_button.setEnabled(self.worker is None)
         for name, button in self.buttons:
             try:
                 path = (
@@ -195,6 +221,49 @@ class ModelSetupDialog(QDialog):
                 button.setToolTip("")
                 button.setEnabled(self.worker is None)
 
+    def _choose_storage(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Choose a parent folder for Luma's chat models")
+        if folder:
+            self._set_storage(Path(folder))
+
+    def _set_storage(self, parent: Path | None) -> None:
+        if self.worker is not None or not _INSTALL_LOCK.acquire(blocking=False):
+            self.status.setText("Wait for the active model operation before changing storage.")
+            return
+        try:
+            change_chat_storage(parent)
+            self.refresh()
+            self.status.setText("Chat storage changed. Existing downloads stay in their previous location.")
+        except (OSError, RuntimeError, ValueError) as error:
+            self.status.setText(str(error))
+        finally:
+            _INSTALL_LOCK.release()
+
+    def _remove_model(self) -> None:
+        if self.worker is not None:
+            return
+        cache = model_cache_directory(chat=True)
+        available = [
+            profile for profile in PROFILES
+            if (cache / ("models--" + profile.variant.repo.replace("/", "--"))).is_dir()
+        ]
+        if not available:
+            self.status.setText("There are no chat downloads in the selected cache.")
+            return
+        name, chosen = QInputDialog.getItem(
+            self, "Remove chat model", "Profile", [item.name for item in available], editable=False,
+        )
+        if not chosen:
+            return
+        profile = next(item for item in available if item.name == name)
+        answer = QMessageBox.question(
+            self, "Remove chat model", f"Remove the {name} download from Luma's selected chat cache?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.status.setText("Removing model files…")
+            self._start(ModelInstaller(profile.variant.repo, self, remove=True))
+
     def install(self, name: str) -> None:
         if self.worker is not None:
             return
@@ -211,18 +280,20 @@ class ModelSetupDialog(QDialog):
 
         self.status.setText("Preparing download…")
 
-        worker = ModelInstaller(name, self)
+        self._start(ModelInstaller(name, self))
+
+    def _start(self, worker: ModelInstaller) -> None:
         self.worker = worker
 
         worker.progress.connect(self.status.setText)
         worker.failed.connect(self.status.setText)
         worker.completed.connect(
-            lambda: self.status.setText("Installation complete.")
+            lambda: self.status.setText("Model removed." if worker.remove else "Installation complete.")
         )
         worker.finished.connect(self.finished_install)
 
         self.refresh()
-        self.cancel_button.setEnabled(True)
+        self.cancel_button.setEnabled(not worker.remove)
         worker.start()
 
     def finished_install(self) -> None:

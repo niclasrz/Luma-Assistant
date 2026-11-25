@@ -58,6 +58,21 @@ class LocalModelSession:
         if backend is not None:
             backend.close()
 
+    @contextmanager
+    def maintenance(self) -> Iterator[None]:
+        """Keep chat inactive while its installation or storage location changes."""
+        if not self._lock.acquire(blocking=False):
+            raise RuntimeError("Wait for the active local model response, then try again.")
+        try:
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+                self._expiry = 0.0
+            self._release()
+            yield
+        finally:
+            self._lock.release()
+
     def _expire(self, deadline: float) -> None:
         with self._lock:
             if deadline == self._expiry:

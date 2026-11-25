@@ -18,7 +18,7 @@ _WHISPER_FILES = ("config.json", "model.bin", "tokenizer.json")
 
 
 def installed_model(name: str) -> Path:
-    cache = model_cache_directory()
+    cache = model_cache_directory(chat=name in _CHAT_MODELS)
     try:
         if name == WHISPER:
             folder = Path(snapshot_download(
@@ -53,7 +53,7 @@ def install_model(name: str, progress: Callable[[str], None]) -> None:
     else:
         progress("Model already installed.")
         return
-    cache = model_cache_directory()
+    cache = model_cache_directory(chat=name in _CHAT_MODELS)
     progress(f"Downloading {name}. The initial download requires internet access.")
     if name == WHISPER:
         snapshot_download(

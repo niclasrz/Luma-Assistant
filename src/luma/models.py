@@ -71,7 +71,7 @@ def installed_model(repo: str) -> Path:
         raise ValueError(f"Unsupported model: {repo}")
     try:
         directory = Path(snapshot_download(
-            repo, revision=REVISIONS[repo], cache_dir=model_cache_directory(), local_files_only=True,
+            repo, revision=REVISIONS[repo], cache_dir=model_cache_directory(chat=repo in _CHAT_MODELS), local_files_only=True,
             allow_patterns=_MODEL_FILES, token=False,
         ))
         model = _CHAT_MODELS.get(repo)
@@ -130,7 +130,7 @@ def install_model(name: str, progress: Callable[[str], None]) -> None:
     progress("Connecting to Hugging Face; cached files will be reused.")
     directory = snapshot_download(
         name, revision=REVISIONS[name],
-        cache_dir=model_cache_directory(),
+        cache_dir=model_cache_directory(chat=name in _CHAT_MODELS),
         allow_patterns=_MODEL_FILES,
         tqdm_class=DownloadProgress,
         token=False,

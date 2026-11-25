@@ -10,6 +10,8 @@ Model Setup offers Light (Qwen 0.5B), Balanced (1.5B), and Quality (3B). The fir
 
 The same profiles use Apple Silicon MLX weights on macOS and GGUF weights with the optional Windows local AI runtime. Model Setup shows the download size, license links and model cache location. Choose a context limit there to trade recent history for memory use.
 
+Choose **Change chat storage** to use a Luma-managed subfolder on another drive or directory. Existing weights stay in their previous location. **Use default** returns to Luma's application-data directory. **Remove chat model** removes the confirmed chat download in the current location. Speech and wake-word models stay in the application-data directory.
+
 Search matches conversation titles and message text locally. Select a conversation to export its full transcript and source links to a text file or to delete it with confirmation. In **Privacy**, keep conversations until manual deletion or remove them after 30, 90 or 365 days of inactivity. Luma applies the retention rule when you open the command center and hourly while it is open. You can also clear all conversation history there.
 
 **Privacy** also lets you add, edit, delete and clear personal notes stored in a separate local database. Turn on **Use saved notes in local chat** to include the five most recently added notes in future local model requests. Luma saves only notes you enter directly. Disabling the option keeps your notes available for editing or deletion.
