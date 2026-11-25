@@ -1,11 +1,11 @@
 altgraph==0.17.5
 annotated-doc==0.0.5
 anyio==4.15.1
-certifi==2026.7.22
+certifi==2026.11.20
 cffi==2.1.1
 charset-normalizer==3.5.1
 click==8.5.0
-filelock==4.0.1
+filelock==4.3.1
 fsspec==2026.9.0
 h11==0.16.0
 hf-xet==1.6.0
@@ -34,7 +34,7 @@ networkx==3.6.1
 numba==0.67.0
 numpy==2.5.3
 packaging==26.3
-Pillow==12.3.0
+Pillow==13.0.0
 pluggy==1.6.0
 protobuf==7.36.2
 pycparser==3.0
@@ -61,7 +61,7 @@ rich==15.0.0
 safetensors==0.8.0
 scipy==1.18.1
 sentencepiece==0.2.2
-setuptools==84.0.0
+setuptools==84.2.1
 shellingham==1.5.4
 sherpa-onnx-bin==1.13.8
 sherpa-onnx-core==1.13.8
