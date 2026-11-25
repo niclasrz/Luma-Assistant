@@ -1,11 +1,13 @@
 """Controls for conversation retention and explicitly saved memories."""
 
 import sqlite3
+from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QIODevice, QSaveFile, Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -21,15 +23,61 @@ from PySide6.QtWidgets import (
 )
 
 from luma.gui.chat_panel import ChatPanel
-from luma.memory.conversations import RETENTION_DAYS
+from luma.memory.conversations import RETENTION_DAYS, ConversationStore
 from luma.memory.personal import PersonalMemory
 
 
+class HistoryArchiveWorker(QThread):
+    status = Signal(str)
+    restored = Signal()
+
+    def __init__(self, store: ConversationStore, path: Path, restore: bool, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.store, self.path, self.restore = store, path, restore
+
+    def run(self) -> None:
+        try:
+            if self.restore:
+                added, skipped = self.store.restore_archive(self.path, self.isInterruptionRequested)
+                self.status.emit(f"Restored {added} conversations. Skipped {skipped} already on this device.")
+                self.restored.emit()
+            else:
+                count = self._backup()
+                self.status.emit(f"Saved a backup of {count} conversations.")
+        except InterruptedError:
+            self.status.emit("Conversation archive cancelled.")
+        except ValueError as error:
+            self.status.emit(str(error) if not isinstance(error, UnicodeError) else "The backup contains invalid text.")
+        except (OSError, sqlite3.Error):
+            self.status.emit("Could not finish the archive. Check the file and available space, then try again.")
+
+    def _backup(self) -> int:
+        if self.path.is_symlink() or self.path.resolve() == self.store.path.resolve():
+            raise ValueError("Choose a regular file for the backup.")
+        destination = QSaveFile(str(self.path))
+        if not destination.open(QIODevice.OpenModeFlag.WriteOnly):
+            raise OSError("Cannot open backup.")
+
+        try:
+            count = self.store.write_archive(destination.write, self.isInterruptionRequested)
+            if self.isInterruptionRequested():
+                raise InterruptedError("Conversation archive cancelled.")
+            if not destination.commit():
+                raise OSError("Cannot save backup.")
+            return count
+        except Exception:
+            destination.cancelWriting()
+            raise
+
+
 class PrivacySettings(QWidget):
+    job_finished = Signal()
+
     def __init__(self, chat: ChatPanel, memory: PersonalMemory) -> None:
         super().__init__()
         self.chat = chat
         self.memory = memory
+        self.worker: HistoryArchiveWorker | None = None
         layout = QVBoxLayout(self)
 
         history = QGroupBox("Conversation history")
@@ -41,9 +89,18 @@ class PrivacySettings(QWidget):
         self.retention.setCurrentIndex(RETENTION_DAYS.index(chat.store.retention_days()))
         self.retention.activated.connect(self._retention_changed)
         history_form.addRow("&Retention", self.retention)
-        clear_history = QPushButton("Clear conversation history…")
-        clear_history.clicked.connect(self._clear_history)
-        history_form.addRow(clear_history)
+        archive_buttons = QHBoxLayout()
+        self.backup = QPushButton("Back up history…")
+        self.backup.clicked.connect(lambda: self._choose_archive(restore=False))
+        archive_buttons.addWidget(self.backup)
+        self.restore = QPushButton("Restore…")
+        self.restore.setAccessibleName("Restore conversation backup")
+        self.restore.clicked.connect(lambda: self._choose_archive(restore=True))
+        archive_buttons.addWidget(self.restore)
+        history_form.addRow(archive_buttons)
+        self.clear_history = QPushButton("Clear conversation history…")
+        self.clear_history.clicked.connect(self._clear_history)
+        history_form.addRow(self.clear_history)
         layout.addWidget(history)
 
         saved = QGroupBox("Long-term memory")
@@ -71,9 +128,55 @@ class PrivacySettings(QWidget):
         memory_layout.addLayout(buttons)
         layout.addWidget(saved, 1)
         self.status = QLabel()
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self._refresh()
+
+    @property
+    def busy(self) -> bool:
+        return self.worker is not None
+
+    def cancel(self) -> None:
+        if self.worker is not None:
+            self.status.setText("Cancelling the conversation archive…")
+            self.worker.requestInterruption()
+
+    def _choose_archive(self, *, restore: bool) -> None:
+        if self.busy or self.chat.busy:
+            self.status.setText("Wait for the current conversation task to finish.")
+            return
+        if restore:
+            path, _ = QFileDialog.getOpenFileName(self, "Restore conversation history", "", "Luma history (*.jsonl)")
+        else:
+            path, _ = QFileDialog.getSaveFileName(
+                self, "Save a readable local backup", "Luma-History.jsonl", "Luma history (*.jsonl)",
+            )
+        if not path:
+            return
+        archive = Path(path)
+        if archive.suffix.casefold() != ".jsonl":
+            self.status.setText("Choose a conversation backup filename ending in .jsonl.")
+            return
+        self.worker = HistoryArchiveWorker(self.chat.store, archive, restore, self)
+        self.worker.status.connect(self.status.setText)
+        self.worker.restored.connect(self._reload_restored_history)
+        self.worker.finished.connect(self._archive_finished)
+        self.worker.finished.connect(self.worker.deleteLater)
+        for control in (self.backup, self.restore, self.clear_history, self.retention):
+            control.setEnabled(False)
+        self.status.setText("Restoring history…" if restore else "Backing up history…")
+        self.worker.start()
+
+    def _reload_restored_history(self) -> None:
+        if not self.chat.busy:
+            self.chat.reload_history()
+
+    def _archive_finished(self) -> None:
+        self.worker = None
+        for control in (self.backup, self.restore, self.clear_history, self.retention):
+            control.setEnabled(True)
+        self.job_finished.emit()
 
     def _confirm(self, title: str, detail: str) -> bool:
         return QMessageBox.question(

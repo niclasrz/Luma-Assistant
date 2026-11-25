@@ -14,6 +14,8 @@ Choose **Change chat storage** to use a Luma-managed subfolder on another drive 
 
 Search matches conversation titles and message text locally. Select a conversation to export its full transcript and source links to a text file or to delete it with confirmation. In **Privacy**, keep conversations until manual deletion or remove them after 30, 90 or 365 days of inactivity. Luma applies the retention rule when you open the command center and hourly while it is open. You can also clear all conversation history there.
 
+In **Privacy**, use **Back up history** to save conversations, messages, dates and source links to a readable `.jsonl` file up to 32 MB. Store it somewhere private. **Restore** adds conversations from that file and skips conversations already present. Your current retention setting still applies to restored history. Memory notes, settings and account credentials live outside the backup.
+
 **Privacy** also lets you add, edit, delete and clear personal notes stored in a separate local database. Turn on **Use saved notes in local chat** to include the five most recently added notes in future local model requests. Luma saves only notes you enter directly. Disabling the option keeps your notes available for editing or deletion.
 
 Open the panel from Luma's menu or press **Command–Shift–Space** on macOS or **Ctrl–Shift–Space** on Windows while Luma is active. Use **History** to open the conversation list, **Options** to choose lookup or a provider, and the expand button for more reading space. Escape dismisses the panel without clearing the conversation.

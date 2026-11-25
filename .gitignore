@@ -33,6 +33,7 @@ Thumbs.db
 *.sqlite
 *.sqlite3
 *.sqlite-*
+Luma-History*.jsonl
 *.log
 /logs/
 *.migrating

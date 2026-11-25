@@ -135,10 +135,11 @@ class CommandCenter(QMainWindow):
         self.automations = automations if automations is not None else AutomationManager(self)
         self.files = FilesPanel(self.automations.index, self, configure=configure_folders)
         self.cloud = CloudSettings(self)
+        self.privacy = PrivacySettings(self.chat, memory)
         for name, panel in (
             ("Assistant", self.chat), ("Converter", self.converter), ("PDF", self.pdf_converter),
             ("Media", self.media), ("Files", self.files), ("Calendar", self.calendar),
-            ("Automations", AutomationsPanel(self.automations, self)), ("Privacy", PrivacySettings(self.chat, memory)),
+            ("Automations", AutomationsPanel(self.automations, self)), ("Privacy", self.privacy),
             ("Integrations", self.cloud), ("Settings", self._appearance_settings()),
         ):
             self._add_page(name, panel)
@@ -154,6 +155,7 @@ class CommandCenter(QMainWindow):
         self.automations.finished.connect(self.job_finished)
         self.files.job_finished.connect(self.job_finished)
         self.cloud.job_finished.connect(self.job_finished)
+        self.privacy.job_finished.connect(self.job_finished)
         self._install_shortcuts()
         self._theme_ready = False
         self._apply_theme()
@@ -352,7 +354,7 @@ class CommandCenter(QMainWindow):
     def busy(self) -> bool:
         return any(panel.busy for panel in (
             self.converter, self.chat, self.pdf_converter, self.media, self.cloud, self.calendar, self.automations,
-            self.files,
+            self.files, self.privacy,
         ))
 
     def cancel_jobs(self) -> None:
@@ -366,6 +368,7 @@ class CommandCenter(QMainWindow):
         self.calendar.cancel()
         self.automations.cancel()
         self.files.cancel()
+        self.privacy.cancel()
 
     def open_tool(self, tool: str) -> None:
         if tool == "converter":

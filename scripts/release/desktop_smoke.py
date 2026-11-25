@@ -23,6 +23,7 @@ def desktop_smoke(output: str) -> None:
     from luma.core.command import Intent
     from luma.gui import window as desktop
     from luma.gui.feedback import Cue, write_tone
+    from luma.memory.conversations import ConversationStore
     from luma.search.catalog import save_folders
 
     app = QApplication([])
@@ -144,6 +145,11 @@ def desktop_smoke(output: str) -> None:
         wait_for_jobs()
         calculation_id = center.chat.active_id
         calculated = center.chat.store.messages(calculation_id) if calculation_id is not None else []
+        archive = root / "history.jsonl"
+        with archive.open("wb") as backup:
+            archived_count = center.chat.store.write_archive(backup.write)
+        restored = ConversationStore(root / "restored.sqlite3")
+        restored_count, skipped = restored.restore_archive(archive)
         converted = root / "exports" / "sample-converted.png"
         image_ok = False
         if converted.is_file():
@@ -183,6 +189,8 @@ def desktop_smoke(output: str) -> None:
             and Path(center.chat.settings.fileName()).is_relative_to(root),
             "conversation_roundtrip": [message.role for message in messages] == ["user", "assistant"]
             and "cannot verify" in messages[-1].content,
+            "conversation_archive": archived_count == restored_count == 2 and not skipped
+            and calculation_id is not None and restored.messages(calculation_id)[-1].content == "x = 6",
             "conversion": image_ok and source.read_bytes() == original,
             "pdf_export": pdf_ok,
             "image_to_pdf": combined_ok,

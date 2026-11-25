@@ -2,24 +2,72 @@
 
 from __future__ import annotations
 
+import json
+import re
 import sqlite3
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import BinaryIO
 
 from luma.knowledge import Citation, trusted_source_url
 from luma.paths import data_directory
 
 MAX_MESSAGE_LENGTH = 20_000
 RETENTION_DAYS = (0, 30, 90, 365)
+MAX_ARCHIVE_BYTES = 32_000_000
+_MAX_ARCHIVE_LINE = 256_000
+_ARCHIVE_FORMAT = "luma-assistant/history/1"
 
 
 def _validate_content(content: str) -> None:
     if not content.strip() or len(content) > MAX_MESSAGE_LENGTH:
         raise ValueError(f"Message must contain between 1 and {MAX_MESSAGE_LENGTH:,} characters.")
+
+
+def _check_archive_cancel(stop_requested: Callable[[], bool] | None) -> None:
+    if stop_requested is not None and stop_requested():
+        raise InterruptedError("Conversation archive cancelled.")
+
+
+def _read_archive(stream: BinaryIO, stop_requested: Callable[[], bool] | None) -> Iterator[object]:
+    total = 0
+    while line := stream.readline(_MAX_ARCHIVE_LINE + 1):
+        _check_archive_cancel(stop_requested)
+        total += len(line)
+        if total > MAX_ARCHIVE_BYTES or len(line) > _MAX_ARCHIVE_LINE:
+            raise ValueError("The conversation backup exceeds the supported size.")
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError) as error:
+            raise ValueError("The conversation backup contains an invalid record.") from error
+        yield record
+
+
+def _archive_date(value: str) -> str:
+    if len(value) > 40:
+        raise ValueError("The backup has an invalid timestamp.")
+    dt = datetime.fromisoformat(value)
+    if dt.tzinfo is None:
+        raise ValueError("The backup has a timestamp without a time zone.")
+    try:
+        return dt.astimezone(UTC).isoformat()
+    except OverflowError as error:
+        raise ValueError("The backup has a timestamp outside the supported range.") from error
+
+
+def _restore_citation(value: object, role: str) -> Citation | None:
+    match value:
+        case None:
+            return None
+        case [str(title), str(url)] if (
+            role == "assistant" and 0 < len(title) <= 240 and len(url) <= 2048 and trusted_source_url(url)
+        ):
+            return Citation(title, url)
+    raise ValueError("The backup has an unsupported citation.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +217,99 @@ class ConversationStore:
                     (message_id, citation.title, citation.url),
                 )
         return Message(message_id, conversation_id, role, content, now, citation)
+
+    def write_archive(
+        self, write: Callable[[bytes], int | None], stop_requested: Callable[[], bool] | None = None,
+    ) -> int:
+        """Write a versioned, consistent snapshot without loading the full history."""
+        total = 0
+
+        def write_line(record: object) -> None:
+            nonlocal total
+            _check_archive_cancel(stop_requested)
+            line = (json.dumps(record, separators=(",", ":")) + "\n").encode("ascii")
+            total += len(line)
+            if total > MAX_ARCHIVE_BYTES or len(line) > _MAX_ARCHIVE_LINE:
+                raise ValueError("History exceeds the 32 MB backup limit. Export individual conversations instead.")
+            written = write(line)
+            if written is not None and written != len(line):
+                raise OSError("Could not write the complete conversation backup.")
+
+        write_line(_ARCHIVE_FORMAT)
+        count = 0
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN")
+            for conversation in conn.execute("SELECT id,title,created_at,updated_at FROM conversations ORDER BY rowid"):
+                write_line(("conversation", *conversation))
+                count += 1
+                for role, content, created, title, url in conn.execute(
+                    "SELECT m.role,m.content,m.created_at,c.title,c.url FROM messages m "
+                    "LEFT JOIN message_citations c ON m.id=c.message_id WHERE m.conversation_id=? ORDER BY m.id",
+                    (conversation[0],),
+                ):
+                    source = (title, url) if url and trusted_source_url(url) else None
+                    write_line(("message", role, content, created, source))
+        write_line(("end", count))
+        return count
+
+    def restore_archive(
+        self, backup: Path, stop_requested: Callable[[], bool] | None = None,
+    ) -> tuple[int, int]:
+        """Add archived conversations atomically and skip IDs already present on this device."""
+        if backup.is_symlink() or not backup.is_file():
+            raise ValueError("Choose a conversation backup file.")
+        if backup.stat().st_size > MAX_ARCHIVE_BYTES:
+            raise ValueError("Choose a conversation backup up to 32 MB.")
+        with backup.open("rb") as stream, closing(self._connect()) as conn, conn:
+            records = _read_archive(stream, stop_requested)
+            if next(records, None) != _ARCHIVE_FORMAT:
+                raise ValueError("Choose a Luma conversation backup in a supported format.")
+            conn.execute("BEGIN IMMEDIATE")
+            seen: set[str] = set()
+            current: str | None = None
+            added = skipped = 0
+            restoring = False
+            for record in records:
+                match record:
+                    case ["end", int(count)] if count == len(seen):
+                        break
+                    case ["conversation", str(identifier), str(title), str(created), str(updated)]:
+                        if identifier in seen or not re.fullmatch(r"[0-9a-f]{32}", identifier) or not 1 <= len(title) <= 120:
+                            raise ValueError("The backup has an invalid or repeated conversation.")
+                        current = identifier
+                        seen.add(identifier)
+                        cursor = conn.execute(
+                            "INSERT INTO conversations VALUES (?,?,?,?) ON CONFLICT(id) DO NOTHING",
+                            (identifier, title, _archive_date(created), _archive_date(updated)),
+                        )
+                        restoring = cursor.rowcount == 1
+                        added += int(restoring)
+                        skipped += int(not restoring)
+                    case ["message", str(role), str(content), str(created), source] if current is not None:
+                        if role not in {"user", "assistant"}:
+                            raise ValueError("The backup has an unsupported message role.")
+                        _validate_content(content)
+                        citation = _restore_citation(source, role)
+                        timestamp = _archive_date(created)
+                        if not restoring:
+                            continue
+                        cursor = conn.execute(
+                            "INSERT INTO messages(conversation_id,role,content,created_at) VALUES (?,?,?,?)",
+                            (current, role, content, timestamp),
+                        )
+                        if citation is not None:
+                            conn.execute(
+                                "INSERT INTO message_citations(message_id,title,url) VALUES (?,?,?)",
+                                (cursor.lastrowid, citation.title, citation.url),
+                            )
+                    case _:
+                        raise ValueError("The backup has an unrecognized record.")
+            else:
+                raise ValueError("The conversation backup is incomplete.")
+            if any(True for _record in records):
+                raise ValueError("The conversation backup contains unexpected trailing records.")
+            _check_archive_cancel(stop_requested)
+            return added, skipped
 
     def messages(self, conversation_id: str, limit: int = 40) -> list[Message]:
         if not 1 <= limit <= 500:
