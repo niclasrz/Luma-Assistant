@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QMainWindow,
     QScrollArea,
     QSizePolicy,
@@ -83,8 +84,10 @@ class CommandCenter(QMainWindow):
         self._transition.setEasingCurve(QEasingCurve.Type.OutCubic)
 
         self.surface = PanelSurface(self)
+        self.surface.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.setCentralWidget(self.surface)
         outer = QVBoxLayout(self.surface)
+        outer.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         outer.setSpacing(10)
         outer.setContentsMargins(14, 10, 14, 14)
 
@@ -94,6 +97,8 @@ class CommandCenter(QMainWindow):
         header.addWidget(title)
         self.navigation = QComboBox()
         self.navigation.setAccessibleName("Choose a Luma tool")
+        self.navigation.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.navigation.setMinimumContentsLength(10)
         header.addWidget(self.navigation)
         header.addStretch()
         self.expand_button = QToolButton()
