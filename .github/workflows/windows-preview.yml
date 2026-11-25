@@ -56,6 +56,7 @@ jobs:
             --exclude-module mlx `
             --exclude-module mlx_lm `
             --exclude-module mlx_whisper `
+            --exclude-module pillow_heif `
             scripts/release/entry.py
       - name: Smoke test packaged command center
         shell: pwsh
@@ -96,3 +97,11 @@ jobs:
           path: dist/LumaAssistant/
           if-no-files-found: error
           retention-days: 14
+      - name: Verify the optional user-installed HEIF codec
+        env:
+          QT_QPA_PLATFORM: offscreen
+          LUMA_TEST_OPTIONAL_HEIF: "1"
+        run: |
+          python -m pip install --only-binary=pillow-heif -e ".[heif]"
+          python -m pip check
+          python -m pytest -q tests/test_heif.py

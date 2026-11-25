@@ -28,6 +28,7 @@ a = Analysis(
     excludes=[
         "torch", "tensorflow", "matplotlib", "pandas", "IPython", "pytest",
         "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets",
+        "pillow_heif",  # The app uses the system HEIF codec. Do not redistribute the GPL wheel.
         "numba.np.ufunc.omppool",  # The runtime hook disables Whisper's optional Numba JIT.
     ],
 )

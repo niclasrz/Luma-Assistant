@@ -45,7 +45,7 @@ python -m ruff check .
 python -m pyright
 ```
 
-The Windows GitHub Actions workflow packages a development preview and performs an offscreen GUI startup smoke test. A successful CI run does not prove audio devices, permissions, or model downloads work on a particular computer.
+Windows GitHub Actions runs the automated suite offscreen, then launches the packaged preview with the native Windows Qt plugin and captures the panel. The workflow tests the separately installed HEIF codec after packaging. Microphone permissions, recording devices, and model downloads still need checks on a physical Windows computer.
 
 ## Build a local macOS package
 

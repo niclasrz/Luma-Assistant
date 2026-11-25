@@ -2,14 +2,20 @@
 
 Drop images on **Converter** or use **Add files**, choose a format, then select **Convert**. The export folder and encoding controls are under **Options**. Luma lists available encoders, gives each output a unique name, and preserves the originals.
 
-Choose one image and select **Preview** to check its dimensions and input size. The converter can import single-image HEIC/HEIF where the Qt decoder is present. Static SVG import supports self-contained vector shapes and local gradients. Luma rasterizes these inputs.
+Choose one image and select **Preview** to check its dimensions and input size. The converter can read and export single-image HEIC and HEIF with a working local codec. Static SVG import supports self-contained vector shapes and local gradients. Luma rasterizes SVG inputs.
 
-- **Quality** controls JPEG, WebP and AVIF encoding.
+- **Quality** controls JPEG, WebP, AVIF, HEIC and HEIF encoding.
 - **Longest edge** scales down proportionally. Setting it to **Original** keeps the dimensions unless you separately allow resizing to meet a size cap.
 - **Max size** uses decimal megabytes. At zero there is no output cap. With a cap, Luma tries lower quality first. It reduces dimensions further only if you select the resizing option. It reports unsatisfied caps and discards those candidates.
 - **Keep EXIF metadata** includes camera tags where the output format supports them. The tags can include location. Compatible ICC color profiles are carried over separately. The results report when Luma composites transparency on white or cannot carry over a color profile or requested EXIF.
 
 Conversion produces one static output for each static input. Multi-frame images are rejected so their animation or additional pages remain intact. Cancellation takes effect between encoding steps. Outputs already completed remain available.
+
+## HEIC and HEIF
+
+On macOS, Luma uses Qt's system codec. HEIC and HEIF appear in the format selector when the codec passes an encode and decode check. The converter can carry over compatible RGB color profiles and transparency and applies input orientation before export. The macOS codec does not carry over EXIF tags. Luma reports this when you request EXIF export.
+
+For a Windows source installation, run `python -m pip install -e ".[heif]"` in the development environment and restart Luma. This enables the optional Pillow-HEIF codec, which can carry over EXIF when selected. The Windows preview package omits that wheel because it contains a GPL-licensed HEVC encoder. [Pillow-HEIF bundled licenses](https://github.com/bigcat88/pillow_heif/blob/master/LICENSES_bundled.txt)
 
 ## PDF pages
 

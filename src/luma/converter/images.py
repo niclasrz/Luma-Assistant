@@ -23,9 +23,11 @@ EXTENSIONS = {
     "BMP": ".bmp",
     "GIF": ".gif",
     "AVIF": ".avif",
+    "HEIC": ".heic",
+    "HEIF": ".heif",
 }
-LOSSY_FORMATS = frozenset({"JPEG", "WEBP", "AVIF"})
-PROFILE_FORMATS = frozenset({"PNG", "JPEG", "WEBP", "AVIF", "TIFF"})
+LOSSY_FORMATS = frozenset({"JPEG", "WEBP", "AVIF", "HEIC", "HEIF"})
+PROFILE_FORMATS = frozenset({"PNG", "JPEG", "WEBP", "AVIF", "TIFF", "HEIC", "HEIF"})
 EXIF_FORMATS = frozenset({"PNG", "JPEG", "WEBP", "AVIF"})
 ALPHA_FORMATS = frozenset({"PNG", "WEBP", "AVIF", "TIFF"})
 MAX_INPUT_BYTES = 250_000_000
@@ -53,9 +55,12 @@ class ConversionResult:
 
 
 def available_output_formats() -> tuple[str, ...]:
-    """Expose only formats for which the current Pillow build has encoders."""
+    """Expose only formats that the installed codecs can write."""
+    from luma.converter.heif import HEIF_FORMATS, heif_encoder
+
     Image.init()
-    return tuple(name for name in EXTENSIONS if name in Image.SAVE)
+    raster = tuple(name for name in EXTENSIONS if name not in HEIF_FORMATS and name in Image.SAVE)
+    return raster + tuple(name for name in HEIF_FORMATS if heif_encoder(name) is not None)
 
 
 def _prepare(frame: Image.Image, output_format: str) -> tuple[Image.Image, list[str]]:
@@ -81,6 +86,11 @@ def _prepare(frame: Image.Image, output_format: str) -> tuple[Image.Image, list[
 def _encode(
     frame: Image.Image, path: Path, output_format: str, quality: int | None, metadata: dict[str, bytes],
 ) -> None:
+    if output_format in ("HEIC", "HEIF"):
+        from luma.converter.heif import export_heif
+
+        export_heif(frame, path, output_format, quality if quality is not None else 85, metadata)
+        return
     options: dict[str, int | bytes] = dict(metadata)
     if quality is not None:
         options["quality"] = quality
@@ -131,9 +141,9 @@ def load_static_image(source: Path) -> tuple[Image.Image, int]:
 
         return load_svg(source), size
     if suffix in (".heic", ".heif"):
-        from luma.converter.qt_images import load_heif
+        from luma.converter.heif import read_heif
 
-        return load_heif(source), size
+        return read_heif(source), size
     try:
         with Image.open(source) as original:
             if original.width * original.height > MAX_IMAGE_PIXELS:
@@ -192,8 +202,8 @@ def convert_image(
     input_mode = frame.mode
     frame, notices = _prepare(frame, output_format)
     metadata = {}
-    if preserve_exif and source.suffix.casefold() in (".heic", ".heif"):
-        notices.append("EXIF metadata from the HEIC/HEIF decoder cannot be exported.")
+    if preserve_exif and not exif and source.suffix.casefold() in (".heic", ".heif"):
+        notices.append("The codec supplied no EXIF metadata from this HEIC/HEIF input.")
     if isinstance(icc, bytes) and icc:
         same_color_space = frame.mode == input_mode or {frame.mode, input_mode} <= {"P", "RGB", "RGBA"}
         if output_format in PROFILE_FORMATS and same_color_space:
@@ -201,7 +211,9 @@ def convert_image(
         else:
             notices.append("The source color profile could not be carried over to this output.")
     if preserve_exif and exif:
-        if output_format in EXIF_FORMATS:
+        from luma.converter.heif import HEIF_FORMATS, heif_encoder
+
+        if output_format in EXIF_FORMATS or (output_format in HEIF_FORMATS and heif_encoder(output_format) == "pillow"):
             metadata["exif"] = exif.tobytes()
         else:
             notices.append("EXIF metadata could not be carried over to this output.")
@@ -232,7 +244,9 @@ def convert_image(
                         candidate if output_format in LOSSY_FORMATS else None,
                         metadata,
                     )
-                except (OSError, ValueError, KeyError) as error:
+                except ConversionError:
+                    raise
+                except (OSError, ValueError, KeyError, RuntimeError) as error:
                     raise ConversionError("The selected format could not encode this image.") from error
                 _check_cancel(stop_requested)
                 output_bytes = temporary.stat().st_size

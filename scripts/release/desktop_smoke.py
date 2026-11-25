@@ -18,6 +18,7 @@ def desktop_smoke(output: str) -> None:
 
     from luma import paths
     from luma.automations import AutomationStore, Step
+    from luma.converter.images import convert_image
     from luma.core.command import Intent
     from luma.gui import window as desktop
     from luma.search.catalog import save_folders
@@ -68,7 +69,7 @@ def desktop_smoke(output: str) -> None:
         center.chat.send_button.click()
         center.show_converter()
         source = root / "sample.png"
-        Image.new("RGB", (24, 16), "blue").save(source)
+        Image.new("RGB", (64, 48), "blue").save(source)
         original = source.read_bytes()
         center.converter.add_files([source])
         capture("02-converter")
@@ -106,7 +107,7 @@ def desktop_smoke(output: str) -> None:
         image_ok = False
         if converted.is_file():
             with Image.open(converted) as image:
-                image_ok = image.size == (24, 16) and image.format == "PNG"
+                image_ok = image.size == (64, 48) and image.format == "PNG"
         exported_page = root / "exports" / "sample-pages" / "page-001.png"
         pdf_ok = False
         if exported_page.is_file():
@@ -121,6 +122,19 @@ def desktop_smoke(output: str) -> None:
         if combined.is_file():
             with combined.open("rb") as document:
                 combined_ok = document.read(5) == b"%PDF-"
+        heif_formats = tuple(name for name in ("HEIC", "HEIF") if center.converter.format.findText(name) >= 0)
+        heif_roundtrips = []
+        for name in heif_formats:
+            center.converter.format.setCurrentText(name)
+            center.converter.convert_button.click()
+            wait_for_jobs()
+            encoded = root / "exports" / f"sample-converted.{name.lower()}"
+            if not encoded.is_file():
+                continue
+            decoded = convert_image(encoded, root / "exports", "PNG")
+            with Image.open(decoded.output) as image:
+                if image.size == (64, 48) and encoded.read_bytes()[4:8] == b"ftyp":
+                    heif_roundtrips.append(name)
         window._on_result_ready("Result: 26750")
         capture("03-response")
         results = {
@@ -137,6 +151,7 @@ def desktop_smoke(output: str) -> None:
             ),
             "cloud_disabled_by_default": center.chat.reply_source.currentText() == "On-device",
             "calendar_disconnected_by_default": not center.calendar.connected,
+            "heif_codec_checked": tuple(heif_roundtrips) == heif_formats and (sys.platform != "darwin" or "HEIC" in heif_formats),
             "compact_orb_panel": 380 <= center.width() <= 460
             and center.chat.reading.currentWidget() is center.chat.result_card
             and center.chat.orb_result.toPlainText() == "26,750",
@@ -155,7 +170,10 @@ def desktop_smoke(output: str) -> None:
         code = app.exec()
         results["shutdown"] = code == 0 and window._shutdown_complete and not center.busy
 
-        diagnostics = {**results, "speech_engines": engines, "native_glass": center_used_native_glass}
+        diagnostics = {
+            **results, "speech_engines": engines, "native_glass": center_used_native_glass,
+            "heif_roundtrips": heif_roundtrips,
+        }
         if not results["conversation_roundtrip"]:
             diagnostics["chat_detail"] = chat_detail
         Path(output).write_text(json.dumps(diagnostics, indent=2), encoding="utf-8")
