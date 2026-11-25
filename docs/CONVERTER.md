@@ -40,3 +40,5 @@ FFmpeg runs as a local process with a fixed set of permitted demuxers and file-o
 In **Files**, search approved folders or use **Choose document** to select a local document directly. **Read text** extracts the body text of DOCX, searchable PDF, plain text, Markdown, CSV and JSON files. **Export text** saves the displayed text as UTF-8. Extraction is limited to 16 MB of input and 32,000 characters. PDF extraction reads up to the first 100 pages. The extractor omits layout, images, headers and footers in DOCX. Scanned PDFs require separate OCR.
 
 **Summarize locally** sends an excerpt to the selected on-device model. Luma labels excerpt summaries and displays them in the Files panel. Files and summaries stay outside the conversation database unless you explicitly copy them there.
+
+To rename an indexed regular file, select it in **Files**, choose **Rename**, enter the new name, and check both names in the confirmation. Luma keeps the folder and extension. If the selected file changes, its folder access is revoked, or the destination is taken, the rename stops. Completed renames appear in the local command log.

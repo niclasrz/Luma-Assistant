@@ -2,6 +2,7 @@
 
 import logging
 import sqlite3
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
@@ -10,10 +11,12 @@ from PySide6.QtCore import QIODevice, QSaveFile, Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSplitter,
@@ -21,6 +24,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from luma.actions.file_changes import (
+    FileChangeError,
+    IndexedRename,
+    rename_indexed_file,
+)
 from luma.actions.files import open_file_error
 from luma.ai.backend import LocalRuntimeUnavailableError
 from luma.ai.context import ContextLimitError
@@ -33,23 +41,42 @@ from luma.documents import (
 )
 from luma.search.catalog import configured
 from luma.search.matcher import FileMatch, can_open_indexed, search_files
+from luma.services.logger import log_command
 
-FileAction = Literal["search", "open", "read", "summarize"]
+FileAction = Literal["search", "open", "read", "summarize", "rename"]
 
 
 class FilesWorker(QThread):
     matches = Signal(object)
     document = Signal(object)
     status = Signal(str)
+    renamed = Signal()
 
     def __init__(
-        self, action: FileAction, db_path: Path, text: str, indexed: bool, parent: QWidget | None,
+        self, action: FileAction, db_path: Path, text: str, indexed: bool, parent: QWidget | None, *,
+        rename: IndexedRename | None = None,
     ) -> None:
         super().__init__(parent)
         self.action, self.db_path, self.text, self.indexed = action, db_path, text, indexed
+        self.rename = rename
 
     def run(self) -> None:
         try:
+            if self.action == "rename":
+                if not self.indexed or self.rename is None:
+                    raise FileChangeError("Select and confirm an indexed file first.")
+                began = time.monotonic()
+                new = rename_indexed_file(self.rename, self.db_path, self.isInterruptionRequested)
+                try:
+                    log_command(
+                        str(self.rename.source), "RENAME_FILE", str(new), True,
+                        (time.monotonic() - began) * 1000, source="files-panel",
+                    )
+                except OSError:
+                    logging.getLogger(__name__).exception("Could not log the file rename")
+                self.renamed.emit()
+                self.status.emit(f"Renamed to {new.name}. The file index will refresh.")
+                return
             if self.action == "search":
                 if not configured(self.db_path):
                     raise DocumentError("Configure approved folders before searching.")
@@ -81,7 +108,7 @@ class FilesWorker(QThread):
             self.status.emit(f"{kind} from {path.name}." + (" This result covers an excerpt." if result.truncated else ""))
         except InterruptedError:
             self.status.emit("File task cancelled.")
-        except (DocumentError, LocalRuntimeUnavailableError, ContextLimitError) as error:
+        except (DocumentError, FileChangeError, LocalRuntimeUnavailableError, ContextLimitError) as error:
             self.status.emit(str(error))
         except FileNotFoundError:
             message = "Check the selected file and install a chat model in Model Setup." if self.action == "summarize" else (
@@ -89,7 +116,7 @@ class FilesWorker(QThread):
             )
             self.status.emit(message)
         except (OSError, sqlite3.Error):
-            self.status.emit("Could not read the file or index. Check its availability and try again.")
+            self.status.emit("Could not access the file or index. Check permissions and try again.")
         except Exception:
             logging.getLogger(__name__).exception("File task failed")
             self.status.emit("Could not complete this file task.")
@@ -121,6 +148,10 @@ class FilesPanel(QWidget):
             folders = QPushButton("Indexed folders…")
             folders.clicked.connect(configure)
             search.addWidget(folders)
+        self.rename_button = QPushButton("Rename…")
+        self.rename_button.setAccessibleName("Rename the selected indexed file")
+        self.rename_button.clicked.connect(self._rename)
+        search.addWidget(self.rename_button)
         layout.addLayout(search)
         splitter = QSplitter(Qt.Orientation.Horizontal)
         self.results = QListWidget()
@@ -163,6 +194,7 @@ class FilesPanel(QWidget):
         available = self.selected is not None and not self.busy
         readable = available and self.selected is not None and self.selected.suffix.lower() in SUPPORTED_DOCUMENTS
         self.open.setEnabled(available and self.indexed)
+        self.rename_button.setEnabled(available and self.indexed)
         self.read.setEnabled(readable)
         self.summary.setEnabled(readable)
         self.export.setEnabled(available and bool(self.preview.toPlainText()))
@@ -207,13 +239,40 @@ class FilesPanel(QWidget):
             return
         self._start(action, str(self.selected), indexed=self.indexed)
 
-    def _start(self, action: FileAction, text: str, *, indexed: bool) -> None:
-        self.worker = worker = FilesWorker(action, self.db_path, text, indexed, self)
+    def _rename(self) -> None:
+        source = self.selected
+        if source is None or not self.indexed or self.busy:
+            return
+        stem, entered = QInputDialog.getText(
+            self, "Rename indexed file", "New name without the extension", text=source.stem,
+        )
+        if not entered:
+            return
+        try:
+            proposal = IndexedRename.prepare(source, stem)
+        except FileChangeError as error:
+            self.status.setText(str(error))
+            return
+        except OSError:
+            self.status.setText("Could not inspect the selected file. Refresh the index and try again.")
+            return
+        confirm = QMessageBox(self)
+        confirm.setWindowTitle("Confirm file rename")
+        confirm.setTextFormat(Qt.TextFormat.PlainText)
+        confirm.setText(f"Folder\n{source.parent}\n\nCurrent name\n{source.name}\n\nNew name\n{proposal.destination.name}")
+        confirm.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        confirm.setDefaultButton(QMessageBox.StandardButton.No)
+        if confirm.exec() == QMessageBox.StandardButton.Yes:
+            self._start("rename", str(source), indexed=True, rename=proposal)
+
+    def _start(self, action: FileAction, text: str, *, indexed: bool, rename: IndexedRename | None = None) -> None:
+        self.worker = worker = FilesWorker(action, self.db_path, text, indexed, self, rename=rename)
         if action != "open":
             self.preview.clear()
         self.status.setText("Summarizing on-device…" if action == "summarize" else "Working…")
         worker.matches.connect(self._show_matches)
         worker.document.connect(self._display_document)
+        worker.renamed.connect(self.results.clear)
         worker.status.connect(self.status.setText)
         worker.finished.connect(self._finished)
         worker.finished.connect(worker.deleteLater)
