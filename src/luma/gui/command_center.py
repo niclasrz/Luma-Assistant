@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (
 from luma.gui.chat_panel import ChatPanel
 from luma.gui.converter import ImageConverterPanel
 from luma.gui.pdf_converter import PdfConverterPanel
+from luma.gui.privacy_settings import PrivacySettings
+from luma.memory.personal import PersonalMemory
 from luma.paths import application_settings
 
 
@@ -52,12 +54,14 @@ class CommandCenter(QMainWindow):
         outer.addLayout(header)
 
         self.tabs = QTabWidget(self)
-        self.chat = ChatPanel(self)
+        memory = PersonalMemory()
+        self.chat = ChatPanel(self, memory=memory)
         self.tabs.addTab(self.chat, "Assistant")
         self.converter = ImageConverterPanel(self)
         self.tabs.addTab(self.converter, "Converter")
         self.pdf_converter = PdfConverterPanel(self)
         self.tabs.addTab(self.pdf_converter, "PDF")
+        self.tabs.addTab(PrivacySettings(self.chat, memory), "Privacy")
         self.tabs.addTab(self._appearance_settings(), "Settings")
         self.chat.job_finished.connect(self.job_finished)
         self.converter.job_finished.connect(self.job_finished)

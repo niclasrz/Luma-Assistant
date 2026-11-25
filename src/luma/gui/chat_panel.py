@@ -39,6 +39,7 @@ from luma.gui.model_setup import ModelSetupDialog
 from luma.gui.speech_player import SpeechPlayer
 from luma.knowledge import Citation, trusted_source_url
 from luma.memory.conversations import MAX_MESSAGE_LENGTH, ConversationStore, Message
+from luma.memory.personal import PersonalMemory
 from luma.paths import application_settings
 
 
@@ -48,11 +49,15 @@ class LocalChatWorker(QThread):
     model_notice = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, question: str, history: tuple[Message, ...], parent: QWidget, *, online: bool = False) -> None:
+    def __init__(
+        self, question: str, history: tuple[Message, ...], parent: QWidget, *,
+        online: bool = False, notes: tuple[str, ...] = (),
+    ) -> None:
         super().__init__(parent)
         self.question = question
         self.history = history
         self.online = online
+        self.notes = notes
         self.citation: Citation | None = None
 
     def _set_citation(self, citation: Citation) -> None:
@@ -75,7 +80,7 @@ class LocalChatWorker(QThread):
             answer = local_chat_reply(
                 self.question, self.history, on_text=queue_text,
                 on_model_notice=self.model_notice.emit,
-                on_citation=self._set_citation, online=self.online,
+                on_citation=self._set_citation, online=self.online, notes=self.notes,
                 stop_requested=self.isInterruptionRequested,
             )
             if not self.isInterruptionRequested():
@@ -99,9 +104,13 @@ class ChatPanel(QWidget):
 
     job_finished = Signal()
 
-    def __init__(self, parent: QWidget | None = None, store: ConversationStore | None = None) -> None:
+    def __init__(
+        self, parent: QWidget | None = None, store: ConversationStore | None = None, *,
+        memory: PersonalMemory | None = None,
+    ) -> None:
         super().__init__(parent)
         self.store = store if store is not None else ConversationStore()
+        self.memory = memory
         self.active_id: str | None = None
         self.worker: LocalChatWorker | None = None
         self._cancel_requested = False
@@ -195,7 +204,11 @@ class ChatPanel(QWidget):
         splitter.addWidget(right)
         splitter.setSizes([230, 700])
         layout.addWidget(splitter)
-        self._refresh()
+        self._prune_history()
+        self._retention_timer = QTimer(self)
+        self._retention_timer.setInterval(60 * 60 * 1000)
+        self._retention_timer.timeout.connect(self._prune_history)
+        self._retention_timer.start()
 
     @property
     def busy(self) -> bool:
@@ -203,6 +216,27 @@ class ChatPanel(QWidget):
 
     def _show_model_setup(self) -> None:
         ModelSetupDialog(self).exec()
+
+    def _prune_history(self) -> None:
+        if self.busy:
+            return
+        try:
+            if self.store.prune_expired():
+                self.reload_history()
+            else:
+                self._refresh()
+        except sqlite3.Error:
+            logging.getLogger(__name__).exception("Could not refresh conversation history")
+            self.status.setText("Could not refresh conversation history. Try again later.")
+
+    def reload_history(self) -> None:
+        self.speech.stop()
+        if self.active_id is not None and all(
+            entry.id != self.active_id for entry in self.store.list_conversations()
+        ):
+            self.active_id = None
+        self._show_messages()
+        self._refresh()
 
     def _refresh(self) -> None:
         entries = self.store.list_conversations(self.search.text())
@@ -335,6 +369,7 @@ class ChatPanel(QWidget):
             return
         try:
             history = ()
+            notes = self.memory.local_context() if self.memory is not None else ()
             if self.active_id is None:
                 self.active_id = self.store.create(text[:80], first_message=text).id
             else:
@@ -348,7 +383,7 @@ class ChatPanel(QWidget):
         self.question.clear()
         self._refresh()
         self.speech.stop()
-        worker = LocalChatWorker(text, history, self, online=self.online_lookup.isChecked())
+        worker = LocalChatWorker(text, history, self, online=self.online_lookup.isChecked(), notes=notes)
         self.worker = worker
         self._update_read_button()
         self._stream_started = False

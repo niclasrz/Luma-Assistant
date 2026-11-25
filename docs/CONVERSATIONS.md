@@ -10,7 +10,9 @@ Model Setup offers Light (Qwen 0.5B), Balanced (1.5B), and Quality (3B). The fir
 
 The same profiles use Apple Silicon MLX weights on macOS and GGUF weights with the optional Windows local AI runtime. Model Setup shows the download size, license links and model cache location. Choose a context limit there to trade recent history for memory use.
 
-Search matches conversation titles and message text locally. Select a conversation to export its full transcript and source links to a text file or to delete it with confirmation. Configurable retention and long-term memory remain on the roadmap.
+Search matches conversation titles and message text locally. Select a conversation to export its full transcript and source links to a text file or to delete it with confirmation. In **Privacy**, keep conversations until manual deletion or remove them after 30, 90 or 365 days of inactivity. Luma applies the retention rule when you open the command center and hourly while it is open. You can also clear all conversation history there.
+
+**Privacy** also lets you add, edit, delete and clear personal notes stored in a separate local database. Turn on **Use saved notes in local chat** to include the five most recently added notes in future local model requests. Luma saves only notes you enter directly. Disabling the option keeps your notes available for editing or deletion.
 
 Use **Read reply aloud** to play the last saved answer through an installed system voice. Choose English, German or the system language in **Settings**. Wake-word detection pauses during playback. [Qt platform speech engines](https://doc.qt.io/qt-6/qttexttospeech-engines.html)
 

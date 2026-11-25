@@ -7,13 +7,14 @@ import uuid
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from luma.knowledge import Citation, trusted_source_url
 from luma.paths import data_directory
 
 MAX_MESSAGE_LENGTH = 20_000
+RETENTION_DAYS = (0, 30, 90, 365)
 
 
 def _validate_content(content: str) -> None:
@@ -50,6 +51,7 @@ class ConversationStore:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=10)
         conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA secure_delete=ON")
         return conn
 
     def _initialize(self) -> None:
@@ -74,6 +76,10 @@ class ConversationStore:
                     message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
                     title TEXT NOT NULL,
                     url TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS history_preferences (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    retention_days INTEGER NOT NULL
                 );
             """)
 
@@ -191,3 +197,28 @@ class ConversationStore:
     def clear_all(self) -> None:
         with closing(self._connect()) as conn, conn:
             conn.execute("DELETE FROM conversations")
+
+    def retention_days(self) -> int:
+        with closing(self._connect()) as conn:
+            row = conn.execute("SELECT retention_days FROM history_preferences WHERE id=1").fetchone()
+            return row[0] if row and row[0] in RETENTION_DAYS else 0
+
+    def set_retention(self, days: int) -> int:
+        if days not in RETENTION_DAYS:
+            raise ValueError("Choose a supported retention period.")
+        with closing(self._connect()) as conn, conn:
+            conn.execute("INSERT OR REPLACE INTO history_preferences VALUES (1, ?)", (days,))
+            return self._prune(conn, days)
+
+    def prune_expired(self) -> int:
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT retention_days FROM history_preferences WHERE id=1").fetchone()
+            return self._prune(conn, row[0]) if row and row[0] in RETENTION_DAYS else 0
+
+    @staticmethod
+    def _prune(conn: sqlite3.Connection, days: int) -> int:
+        if days == 0:
+            return 0
+        cutoff = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+        return conn.execute("DELETE FROM conversations WHERE updated_at < ?", (cutoff,)).rowcount
