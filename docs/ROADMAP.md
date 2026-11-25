@@ -6,7 +6,7 @@ Luma Assistant is being developed as a free, local-first desktop assistant for m
 
 - Build on the imported application and refactor it incrementally.
 - Keep the existing `luma` Python package while incrementally refactoring components.
-- Preserve the PySide6 orb and its animation alongside a separate desktop command center.
+- Preserve the PySide6 orb and its animation. Anchor the desktop panel to the orb.
 - Run deterministic commands directly and use local model planning for complex requests.
 - Cloud model providers and online integrations are optional and explicitly enabled.
 - All actions pass validation and scoped authorization checks.
@@ -18,7 +18,7 @@ Luma Assistant is being developed as a free, local-first desktop assistant for m
 
 1. **M1 — Complete cross-platform baseline.** Verify the imported application on macOS and Windows, fix reproducible failures, verify storage isolation, and validate local packaging.
 2. **M2 — Execution engine.** Introduce typed action requests and results, a capability registry, validation, and permission checks while retaining existing commands.
-3. **M3 — Command center and UI.** Add a separate desktop command center with Liquid Glass-inspired styling, accessible themes and effects, and responsive layouts. Preserve the lightweight orb and its animations.
+3. **M3 — Command center and UI.** Build a compact panel anchored to the orb with expandable tools, accessible appearance controls, and adaptive materials.
 4. **M4 — AI and conversation foundation.** Add local chat, measured Light, Balanced, and Quality model profiles, contextual conversations, saved history, and opt-in automatic web retrieval with source citations.
 5. **M5 — Voice improvements.** Verify reliable English and German voice commands, both wake phrases, local transcription, text-to-speech, and interruption. Measure the full interval from spoken input to the completed response.
 6. **M6 — Integrated image converter.** Add drag-and-drop, previews, batch conversion, and local export. Preserve originals by default and verify user-specified size caps in decimal bytes.
@@ -29,7 +29,7 @@ Luma Assistant is being developed as a free, local-first desktop assistant for m
 
 ## Development checkpoint
 
-- **M3 and M4** have a desktop command center with keyboard navigation, appearance controls, local streaming chat, selectable model profiles, history search and export, and opt-in citations for selected public data sources. Broad live retrieval, model removal and storage controls, and 8 GB acceptance remain open.
+- **M3 and M4** have an orb-connected desktop panel with compact and expanded layouts, keyboard navigation, local streaming chat, model profiles, history search and export, and opt-in citations from selected sources. Native materials, broad live retrieval, model storage controls, and 8 GB acceptance remain open.
 - **M5** has on-demand English and German playback of saved chat replies using installed desktop voices. Hands-free follow-ups and physical microphone acceptance on both platforms remain open.
 - **M6 and M7** have image previews, static raster export with optional size and resolution controls, safe SVG and available HEIF import, PDF page-to-PNG and image-to-PDF conversion, PDF and DOCX text extraction, and audio and video conversion with installed FFmpeg. Animated-image handling, PDF compression, and layout-preserving office conversion remain open.
 - **M8** has conversation retention, opt-in local memory, indexed file search and local summaries, and a Google Calendar agenda with confirmed event changes. Live OAuth acceptance, advanced voice event commands and history archive import remain open.

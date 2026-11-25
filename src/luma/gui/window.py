@@ -59,9 +59,10 @@ class LumaWindow(QMainWindow):
         self._closing = False
         self._shutdown_complete = False
         self._last_response: str | None = None
-        self._response_view: ResponseDialog | None = None
         self._index_dialog: ResponseDialog | None = None
         self._command_center: CommandCenter | None = None
+        self._automatic_response_panel = False
+        self._tool_requested_for_voice = False
 
         self.file_worker: FileOpenWorker | None = None
         self._file_dialog: FileSelectionDialog | None = None
@@ -104,8 +105,11 @@ class LumaWindow(QMainWindow):
         about.triggered.connect(
             lambda: QMessageBox.about(self, "About Luma", "Luma Assistant 0.1.0 (development)\nLocal voice-controlled desktop assistant")
         )
-        command_center = menu.addAction("Open Command Center…")
+        command_center = menu.addAction("Open Luma Panel…")
+        command_center.setShortcut(QKeySequence("Ctrl+Shift+Space"))
+        command_center.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
         command_center.triggered.connect(self._show_command_center)
+        self.addAction(command_center)
         setup = menu.addAction("Model Setup…")
         setup.triggered.connect(lambda: ModelSetupDialog(self).exec())
         settings = menu.addAction("Setup and Indexed Folders…")
@@ -134,31 +138,40 @@ class LumaWindow(QMainWindow):
         quit_action.triggered.connect(self._quit_luma)
 
     def _show_command_center(self) -> None:
+        center = self._ensure_command_center()
+        if center is not None:
+            self._automatic_response_panel = False
+            center.present()
+        elif not self._closing:
+            QMessageBox.warning(self, "Luma panel unavailable", "Luma could not open its local conversation storage.")
+
+    def _ensure_command_center(self) -> CommandCenter | None:
         if self._closing:
-            return
+            return None
         if self._command_center is None:
-            # Keep Pillow and converter widgets unloaded until explicitly opened.
             from luma.gui.command_center import CommandCenter
 
             try:
                 self._command_center = CommandCenter(
-                    self, automations=self.automations, configure_folders=self._show_setup,
+                    self, anchor=self.orb, automations=self.automations, configure_folders=self._show_setup,
                 )
             except (OSError, sqlite3.Error):
                 logging.getLogger(__name__).exception("Could not open the command center")
-                QMessageBox.warning(self, "Command Center unavailable", "Luma could not open its local conversation storage.")
-                return
+                return None
             self._command_center.job_finished.connect(self._on_center_job_finished)
             self._command_center.chat.speech.active_changed.connect(self._on_speech_output_active)
-        self._command_center.show()
-        self._command_center.raise_()
-        self._command_center.activateWindow()
+            self._command_center.dismissed.connect(self._dismiss_response)
+            self._command_center.recover_file.connect(self._recover_file)
+        return self._command_center
 
     def _on_tool_requested(self, tool: str) -> None:
         if tool in ("converter", "calendar", "calendar-tomorrow") and not self._closing:
-            self._show_command_center()
-            if self._command_center is not None:
-                self._command_center.open_tool(tool)
+            center = self._ensure_command_center()
+            if center is not None:
+                self._tool_requested_for_voice = True
+                self._automatic_response_panel = False
+                center.open_tool(tool)
+                center.present(activate=False)
 
     def _start_services(self):
         if self._closing:
@@ -329,7 +342,7 @@ class LumaWindow(QMainWindow):
         self.context_menu.quit_requested.connect(self._quit_luma)
         self.context_menu.show_result_requested.connect(self._show_last_result)
         self.context_menu.menu.addSeparator()
-        self.context_menu.menu.addAction("Open Command Center…").triggered.connect(self._show_command_center)
+        self.context_menu.menu.addAction("Open Luma Panel…").triggered.connect(self._show_command_center)
         if sys.platform == "win32":
             self.context_menu.menu.addSeparator()
             self.context_menu.menu.addAction("Model Setup…").triggered.connect(
@@ -359,6 +372,11 @@ class LumaWindow(QMainWindow):
 
     def show_status(self, text: str) -> None:
         self.status_label.setToolTip(text)
+        center = self._command_center
+        if center is not None and center.isVisible():
+            self.status_label.hide()
+            center.show_status(text)
+            return
         first_line = text.partition("\n")[0]
         self.status_label.setText(
             self.status_label.fontMetrics().elidedText(
@@ -371,6 +389,8 @@ class LumaWindow(QMainWindow):
         self.status_label.clear()
         self.status_label.setToolTip("")
         self.status_label.hide()
+        if self._command_center is not None:
+            self._command_center.show_status("")
 
     def _show_context_menu(self, position: QPoint) -> None:
         self.context_menu.show_at(self.orb, position)
@@ -395,12 +415,14 @@ class LumaWindow(QMainWindow):
 
     def _on_listening_started(self) -> None:
         self._file_recovery = None
+        self._tool_requested_for_voice = False
         if self._file_dialog is not None:
             self._file_dialog.listen.setEnabled(False)
             self._file_dialog.status.setText("Listening for your selection…")
         self._dismiss_response()
         self.orb.set_state(OrbState.LISTENING)
-        self.hide_status()
+        if self._command_center is not None and self._command_center.isVisible():
+            self._command_center.show_status("Listening…")
 
     def _on_processing_started(self) -> None:
         self.orb.set_state(OrbState.PROCESSING)
@@ -413,9 +435,10 @@ class LumaWindow(QMainWindow):
         self._last_response = result
         self.context_menu.set_result_available(True)
         self.orb.set_state(OrbState.RESPONDING)
-        self.show_status(result)
-        self._close_response_view()
-        if self._file_recovery is not None or "\n" in result or self.status_label.text() != result:
+        if self._tool_requested_for_voice:
+            self._tool_requested_for_voice = False
+            self.hide_status()
+        else:
             self._show_last_result(automatic=True)
         self._restart_response_timer()
 
@@ -425,45 +448,25 @@ class LumaWindow(QMainWindow):
             self._file_dialog.status.setText(error)
             self._return_to_idle()
             return
-        self.orb.set_state(OrbState.RESPONDING)
-        self.show_status("Voice processing failed")
-        self.status_label.setToolTip(error)
-        QMessageBox.warning(self, "Voice processing failed", error)
-        self._restart_response_timer()
+        self._on_result_ready(error)
 
     def _on_wake_word_error(self, error: str) -> None:
-        self.orb.set_state(OrbState.RESPONDING)
-        self.show_status("Wake Word unavailable")
-        self.status_label.setToolTip(error)
-        QMessageBox.warning(self, "Wake Word unavailable", error)
-        self._restart_response_timer()
+        self._on_result_ready(error)
 
     def _show_last_result(self, automatic=False) -> None:
         if self._last_response is None:
             return
-        if self._response_view is not None:
-            self._response_view.raise_()
+        center = self._ensure_command_center()
+        if center is None:
+            self.show_status(self._last_response)
             return
-        dialog = ResponseDialog(self._last_response, self)
-        if self._file_recovery is not None:
-            action = dialog.buttons.addButton("Not the right file?", QDialogButtonBox.ButtonRole.ActionRole)
-            action.clicked.connect(self._recover_file)
-        if automatic:
-            dialog.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        dialog.finished.connect(lambda: self._response_view_closed(dialog, automatic))
-        self._response_view = dialog
-        dialog.show()
-
-    def _response_view_closed(self, dialog, automatic):
-        if self._response_view is dialog:
-            self._response_view = None
-            if automatic:
-                self._dismiss_response()
-
-    def _close_response_view(self):
-        dialog, self._response_view = self._response_view, None
-        if dialog is not None:
-            dialog.close()
+        self._automatic_response_panel = automatic and (self._automatic_response_panel or not center.isVisible())
+        if not automatic:
+            self.responding_timer.stop()
+            self._return_to_idle()
+        self.hide_status()
+        center.show_result(self._last_response, recoverable=self._file_recovery is not None)
+        center.present(activate=not automatic)
 
     def _restart_response_timer(self):
         self.responding_timer.stop()
@@ -478,7 +481,13 @@ class LumaWindow(QMainWindow):
 
     def _dismiss_response(self):
         self.responding_timer.stop()
-        self._close_response_view()
+        center = self._command_center
+        if center is not None:
+            center.chat.clear_orb_result()
+            if self._automatic_response_panel and not center.chat.busy:
+                center.hide()
+        self._automatic_response_panel = False
+        self.hide_status()
         if self.orb.state is OrbState.RESPONDING:
             self._return_to_idle()
 
@@ -529,6 +538,8 @@ class LumaWindow(QMainWindow):
     def moveEvent(self, event: QMoveEvent) -> None:
         self.window_settings.save_position(self.pos())
         super().moveEvent(event)
+        if self._command_center is not None and self._command_center.isVisible():
+            self._command_center.reposition()
 
 
 def main() -> None:

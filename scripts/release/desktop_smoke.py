@@ -1,6 +1,7 @@
 """Exercise the packaged orb and command center with disposable local data."""
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -9,7 +10,8 @@ from tempfile import TemporaryDirectory
 
 def desktop_smoke(output: str) -> None:
     from PIL import Image
-    from PySide6.QtCore import QSettings, QTimer
+    from PySide6.QtCore import QPoint, QSettings, QTimer
+    from PySide6.QtGui import QColor, QImage, QPainter
     from PySide6.QtTextToSpeech import QTextToSpeech
     from PySide6.QtWidgets import QApplication
     from smoke_pdf import SAMPLE_PAGES, write_searchable_pdf
@@ -37,6 +39,26 @@ def desktop_smoke(output: str) -> None:
         if center is None or not center.isVisible():
             raise RuntimeError("Could not open the packaged command center")
 
+        def capture(name: str) -> None:
+            target = os.environ.get("LUMA_SMOKE_SCREENSHOTS")
+            if not target:
+                return
+            folder = Path(target)
+            folder.mkdir(parents=True, exist_ok=True)
+            app.processEvents()
+            bounds = window.frameGeometry().united(center.frameGeometry()).adjusted(-12, -12, 12, 12)
+            canvas = QImage(bounds.size(), QImage.Format.Format_RGB32)
+            canvas.fill(QColor("#d4dce8"))
+            painter = QPainter(canvas)
+            try:
+                painter.drawPixmap(window.mapToGlobal(QPoint()) - bounds.topLeft(), window.grab())
+                painter.drawPixmap(center.mapToGlobal(QPoint()) - bounds.topLeft(), center.grab())
+            finally:
+                painter.end()
+            if not canvas.save(str(folder / f"{name}.png")):
+                raise RuntimeError("Could not save the desktop screenshot")
+
+        capture("01-assistant")
         # A live-data question exercises the offline chat path and SQLite
         # without installing a model or making a network request.
         initial_online_lookup = center.chat.online_lookup.isChecked()
@@ -48,6 +70,7 @@ def desktop_smoke(output: str) -> None:
         Image.new("RGB", (24, 16), "blue").save(source)
         original = source.read_bytes()
         center.converter.add_files([source])
+        capture("02-converter")
         center.converter.format.setCurrentText("PNG")
         center.converter.folder.setText(str(root / "exports"))
         center.converter.convert_button.click()
@@ -97,6 +120,8 @@ def desktop_smoke(output: str) -> None:
         if combined.is_file():
             with combined.open("rb") as document:
                 combined_ok = document.read(5) == b"%PDF-"
+        window._on_result_ready("Result: 26750")
+        capture("03-response")
         results = {
             "offline_preferences_isolated": not initial_online_lookup
             and Path(center.chat.settings.fileName()).is_relative_to(root),
@@ -111,6 +136,9 @@ def desktop_smoke(output: str) -> None:
             ),
             "cloud_disabled_by_default": center.chat.reply_source.currentText() == "On-device",
             "calendar_disconnected_by_default": not center.calendar.connected,
+            "compact_orb_panel": 380 <= center.width() <= 460
+            and center.chat.reading.currentWidget() is center.chat.result_card
+            and "26750" in center.chat.orb_result.toPlainText(),
         }
         engines = QTextToSpeech.availableEngines()
         native_speech = {"darwin": "darwin", "win32": "sapi"}.get(sys.platform)

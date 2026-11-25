@@ -1,13 +1,14 @@
-"""Full-size command center and local converter UI smoke checks."""
+"""Orb-connected command center and local converter UI checks."""
 
 from threading import Event
 from time import monotonic
 
 from PIL import Image
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QPoint, QRect, QSettings, QSize, Qt
 from PySide6.QtTest import QTest
 
 from luma.gui.command_center import CommandCenter
+from luma.gui.panel_position import anchored_panel
 
 
 def test_appearance_controls_persist_in_the_command_center(app, tmp_path, monkeypatch):
@@ -31,12 +32,12 @@ def test_appearance_controls_persist_in_the_command_center(app, tmp_path, monkey
 def test_command_center_contains_integrated_converter(app):
     center = CommandCenter()
     try:
-        assert [center.tabs.tabText(index) for index in range(center.tabs.count())] == [
+        assert [center.navigation.itemText(index) for index in range(center.navigation.count())] == [
             "Assistant", "Converter", "PDF", "Media", "Files", "Calendar", "Automations", "Privacy",
             "Integrations", "Settings",
         ]
         center.show_converter()
-        assert center.tabs.currentWidget() is center.converter
+        assert center.is_selected(center.converter)
         assert not center.busy
     finally:
         center.close()
@@ -49,9 +50,57 @@ def test_converter_panel_accepts_files_without_converting(app, tmp_path):
     try:
         center.converter.add_files([source, source])
         assert center.converter.files.count() == 1
+        assert center.converter.files.item(0).text() == "img.png"
+        assert center.converter.file_count.text() == "1 file selected"
+        assert center.converter.options.isHidden()
+        center.converter.options_button.click()
+        assert not center.converter.options.isHidden()
         assert center.converter.max_mb.value() == 0
     finally:
         center.close()
+
+
+def test_panel_anchors_on_negative_origin_screen_and_flips_at_bottom():
+    preferred = QSize(424, 316)
+    area = QRect(-1280, 30, 1280, 740)
+    near_top = QRect(-1250, 64, 88, 88)
+    near_bottom = QRect(-134, 671, 88, 88)
+    below = anchored_panel(near_top, area, preferred)
+    above = anchored_panel(near_bottom, area, preferred)
+    assert area.contains(below) and below.top() > near_top.bottom()
+    assert area.contains(above) and above.bottom() < near_bottom.top()
+    assert below.width() == above.width() == 424
+
+
+def test_panel_expansion_uses_short_screen_without_losing_state(app):
+    from PySide6.QtWidgets import QWidget
+
+    area = QRect(0, 24, 800, 576)
+    anchor = QRect(356, 220, 88, 88)
+    expanded = anchored_panel(anchor, area, QSize(708, 540))
+    assert area.contains(expanded) and not expanded.intersects(anchor)
+    parent = QWidget()
+    parent.move(QPoint(70, 80))
+    parent.resize(88, 88)
+    parent.show()
+    center = CommandCenter(parent, anchor=parent)
+    try:
+        center.present()
+        assert 380 <= center.width() <= 460
+        center.chat.question.setText("Draft question")
+        center.toggle_expanded()
+        assert center.expanded and center.width() > 460
+        assert not center.chat.history.isHidden()
+        center.toggle_expanded()
+        assert center.chat.history.isHidden()
+        assert QTest.qWaitForWindowActive(center, 1000)
+        QTest.keyClick(center.chat.question, Qt.Key.Key_Escape)
+        assert not center.isVisible() and parent.isVisible()
+        center.present()
+        assert center.chat.question.text() == "Draft question"
+    finally:
+        center.close()
+        parent.close()
 
 
 def test_quit_cancels_chat_and_remaining_images_then_closes(app, tmp_path, monkeypatch):

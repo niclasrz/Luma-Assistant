@@ -27,8 +27,10 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QSplitter,
+    QStackedWidget,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
@@ -123,6 +125,7 @@ class ChatPanel(QWidget):
     """A deliberately small chat surface; no hidden cloud requests."""
 
     job_finished = Signal()
+    recover_file = Signal()
 
     def __init__(
         self, parent: QWidget | None = None, store: ConversationStore | None = None, *,
@@ -140,12 +143,33 @@ class ChatPanel(QWidget):
         self.settings = application_settings()
         self.speech = SpeechPlayer(self)
         self._last_reply = ""
+        self._expanded = False
 
         layout = QVBoxLayout(self)
-        heading = QLabel("Assistant")
-        heading.setObjectName("sectionHeading")
-        layout.addWidget(heading)
-        options = QHBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        toolbar = QHBoxLayout()
+        self.history_button = QPushButton("History")
+        self.history_button.setCheckable(True)
+        self.history_button.toggled.connect(self._show_history)
+        toolbar.addWidget(self.history_button)
+        self.options_button = QPushButton("Options")
+        self.options_button.setCheckable(True)
+        toolbar.addWidget(self.options_button)
+        toolbar.addStretch()
+        self.read_button = QPushButton("Read aloud")
+        self.read_button.setEnabled(False)
+        self.read_button.hide()
+        self.read_button.clicked.connect(self._toggle_speech)
+        self.speech.active_changed.connect(self._update_read_button)
+        toolbar.addWidget(self.read_button)
+        layout.addLayout(toolbar)
+
+        reply_options = QWidget()
+        reply_options.hide()
+        self.options_button.toggled.connect(reply_options.setVisible)
+        options = QHBoxLayout(reply_options)
+        options.setContentsMargins(0, 0, 0, 0)
         self.online_lookup = QCheckBox("Online lookup")
         self.online_lookup.setToolTip(
             "Fetch public data for supported questions from the World Bank, ECB and Python.org. "
@@ -162,15 +186,18 @@ class ChatPanel(QWidget):
             self.reply_source.addItem(f"{provider.label} API", provider)
         options.addWidget(self.reply_source)
         options.addStretch()
-        model_button = QPushButton("Model Setup…")
+        model_button = QPushButton("Models…")
+        model_button.setAccessibleName("Local model setup")
         model_button.clicked.connect(self._show_model_setup)
         options.addWidget(model_button)
-        layout.addLayout(options)
+        layout.addWidget(reply_options)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal, self)
-        left = QWidget()
-        left_layout = QVBoxLayout(left)
-        left_layout.addWidget(QLabel("Conversations"))
+        self.splitter = QSplitter(Qt.Orientation.Vertical, self)
+        self.splitter.setChildrenCollapsible(False)
+        self.history = QWidget()
+        self.history.hide()
+        left_layout = QVBoxLayout(self.history)
+        left_layout.setContentsMargins(0, 0, 0, 0)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search conversations")
         self.search.setAccessibleName("Search conversations")
@@ -186,34 +213,62 @@ class ChatPanel(QWidget):
         self.conversations.setAccessibleName("Saved conversations")
         self.conversations.currentItemChanged.connect(self._select_conversation)
         left_layout.addWidget(self.conversations)
-        self.new_button = QPushButton("New conversation")
+        history_controls = QHBoxLayout()
+        self.new_button = QPushButton("New")
+        self.new_button.setAccessibleName("New conversation")
         self.new_button.clicked.connect(self._new)
-        left_layout.addWidget(self.new_button)
-        self.export_button = QPushButton("Export conversation…")
+        history_controls.addWidget(self.new_button)
+        self.export_button = QPushButton("Export…")
+        self.export_button.setAccessibleName("Export conversation")
         self.export_button.clicked.connect(self._export)
-        left_layout.addWidget(self.export_button)
-        self.delete_button = QPushButton("Delete conversation")
+        history_controls.addWidget(self.export_button)
+        self.delete_button = QPushButton("Delete…")
+        self.delete_button.setAccessibleName("Delete conversation")
         self.delete_button.clicked.connect(self._delete)
-        left_layout.addWidget(self.delete_button)
-        splitter.addWidget(left)
+        history_controls.addWidget(self.delete_button)
+        left_layout.addLayout(history_controls)
+        self.splitter.addWidget(self.history)
 
         right = QWidget()
         right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        self.reading = QStackedWidget()
         self.transcript = QTextBrowser()
         self.transcript.setOpenLinks(False)
         self.transcript.anchorClicked.connect(self._open_citation)
         self.transcript.setAccessibleName("Conversation transcript")
-        self.transcript.setPlaceholderText("Ask a general question using a local model.")
-        right_layout.addWidget(self.transcript)
+        self.transcript.setPlaceholderText("Ask a question, calculate, or open a tool.")
+        self.reading.addWidget(self.transcript)
+        self.result_card = QWidget()
+        result_layout = QVBoxLayout(self.result_card)
+        result_layout.setContentsMargins(0, 0, 0, 0)
+        result_header = QHBoxLayout()
+        label = QLabel("Voice response")
+        label.setObjectName("sectionHeading")
+        result_header.addWidget(label)
+        result_header.addStretch()
+        back = QPushButton("Back to chat")
+        back.clicked.connect(self.clear_orb_result)
+        result_header.addWidget(back)
+        result_layout.addLayout(result_header)
+        self.orb_result = QPlainTextEdit()
+        self.orb_result.setAccessibleName("Latest voice response")
+        self.orb_result.setReadOnly(True)
+        result_layout.addWidget(self.orb_result, 1)
+        self.recover_button = QPushButton("Choose another file…")
+        self.recover_button.clicked.connect(self.recover_file)
+        result_layout.addWidget(self.recover_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.reading.addWidget(self.result_card)
+        right_layout.addWidget(self.reading, 1)
+        self.splitter.addWidget(right)
+        layout.addWidget(self.splitter, 1)
+
         self.status = QLabel()
         self.status.setWordWrap(True)
-        right_layout.addWidget(self.status)
-        self.read_button = QPushButton("Read reply aloud")
-        self.read_button.setEnabled(False)
-        self.read_button.clicked.connect(self._toggle_speech)
-        self.speech.active_changed.connect(self._update_read_button)
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.speech.unavailable.connect(self.status.setText)
-        right_layout.addWidget(self.read_button, alignment=Qt.AlignmentFlag.AlignRight)
+        layout.addWidget(self.status)
+
         input_row = QHBoxLayout()
         self.question = QLineEdit()
         self.question.setPlaceholderText("Ask Luma…")
@@ -221,16 +276,15 @@ class ChatPanel(QWidget):
         self.question.returnPressed.connect(self._send)
         input_row.addWidget(self.question)
         self.send_button = QPushButton("Send")
+        self.send_button.setProperty("primaryAction", True)
         self.send_button.clicked.connect(self._send)
         input_row.addWidget(self.send_button)
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.setEnabled(False)
+        self.cancel_button.hide()
         self.cancel_button.clicked.connect(self.cancel)
         input_row.addWidget(self.cancel_button)
-        right_layout.addLayout(input_row)
-        splitter.addWidget(right)
-        splitter.setSizes([230, 700])
-        layout.addWidget(splitter, 1)
+        layout.addLayout(input_row)
         self._prune_history()
         self._retention_timer = QTimer(self)
         self._retention_timer.setInterval(60 * 60 * 1000)
@@ -240,6 +294,28 @@ class ChatPanel(QWidget):
     @property
     def busy(self) -> bool:
         return self.worker is not None
+
+    def set_expanded(self, expanded: bool) -> None:
+        self._expanded = expanded
+        self.splitter.setOrientation(Qt.Orientation.Horizontal if expanded else Qt.Orientation.Vertical)
+        self.history_button.setChecked(expanded)
+        self._show_history(expanded)
+
+    def show_history(self) -> None:
+        self.history_button.setChecked(True)
+
+    def _show_history(self, visible: bool) -> None:
+        self.history.setVisible(visible)
+        if visible:
+            self.splitter.setSizes([186, 420] if self._expanded else [108, 130])
+
+    def show_orb_result(self, message: str, *, recoverable: bool) -> None:
+        self.orb_result.setPlainText(message)
+        self.recover_button.setVisible(recoverable)
+        self.reading.setCurrentWidget(self.result_card)
+
+    def clear_orb_result(self) -> None:
+        self.reading.setCurrentWidget(self.transcript)
 
     def _show_model_setup(self) -> None:
         ModelSetupDialog(self).exec()
@@ -289,6 +365,7 @@ class ChatPanel(QWidget):
         self.export_button.setEnabled(True)
 
     def _show_messages(self) -> None:
+        self.clear_orb_result()
         self.transcript.clear()
         self._last_reply = ""
         if self.active_id is None:
@@ -312,8 +389,9 @@ class ChatPanel(QWidget):
 
     def _update_read_button(self, _active: bool = False) -> None:
         active = self.speech.active
-        self.read_button.setText("Stop speaking" if active else "Read reply aloud")
+        self.read_button.setText("Stop speaking" if active else "Read aloud")
         self.read_button.setEnabled(active or bool(self._last_reply and not self.busy))
+        self.read_button.setVisible(active or bool(self._last_reply))
 
     def _append_text(self, text: str, *, new_line: bool = True, citation: Citation | None = None) -> None:
         cursor = self.transcript.textCursor()
@@ -441,7 +519,9 @@ class ChatPanel(QWidget):
         self.status.setText(f"Waiting for {cloud.provider.label}…" if cloud is not None else "Preparing response…")
         self.reply_source.setEnabled(False)
         self.send_button.setEnabled(False)
+        self.send_button.hide()
         self.cancel_button.setEnabled(True)
+        self.cancel_button.show()
         self.question.setEnabled(False)
         self.new_button.setEnabled(False)
         self.export_button.setEnabled(False)
@@ -511,7 +591,9 @@ class ChatPanel(QWidget):
         self._stream_started = False
         self.status.setText(self._model_notice)
         self.send_button.setEnabled(True)
+        self.send_button.show()
         self.cancel_button.setEnabled(False)
+        self.cancel_button.hide()
         self.question.setEnabled(True)
         self.reply_source.setEnabled(True)
         self.new_button.setEnabled(True)

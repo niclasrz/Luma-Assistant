@@ -1,8 +1,8 @@
 # Local converter
 
-Drop images on **Converter** or use **Add images**, choose an output format and folder, then select **Convert locally**. Luma lists the encoders present in the installed Pillow build. It gives each output a unique name and preserves the original files.
+Drop images on **Converter** or use **Add files**, choose a format, then select **Convert**. The export folder and encoding controls are under **Options**. Luma lists available encoders, gives each output a unique name, and preserves the originals.
 
-Choose one image and select **Preview selected image** to check its dimensions and input size. The converter can import single-image HEIC/HEIF where the Qt decoder is present. Static SVG import supports self-contained vector shapes and local gradients. SVG and HEIC/HEIF are raster inputs.
+Choose one image and select **Preview** to check its dimensions and input size. The converter can import single-image HEIC/HEIF where the Qt decoder is present. Static SVG import supports self-contained vector shapes and local gradients. Luma rasterizes these inputs.
 
 - **Quality** controls JPEG, WebP and AVIF encoding.
 - **Longest edge** scales down proportionally. Setting it to **Original** keeps the dimensions unless you separately allow resizing to meet a size cap.
@@ -13,7 +13,7 @@ Conversion produces one static output for each static input. Multi-frame images 
 
 ## PDF pages
 
-The **PDF** tab exports pages in order to numbered PNG files in a new folder. Choose 72–240 DPI. For large pages or documents, reduce DPI to stay within the pixel budget. The exporter supports unlocked PDFs up to 100 pages and 100 MB. If rendering fails or you cancel, Luma discards the unfinished export. PNGs contain rasterized pages and the source PDF retains any searchable text.
+Choose **PDF** from the tool selector to export pages in order to numbered PNG files in a new folder. Choose 72–240 DPI. For large pages or documents, reduce DPI to stay within the pixel budget. The exporter supports unlocked PDFs up to 100 pages and 100 MB. If rendering fails or you cancel, Luma discards the unfinished export. PNGs contain rasterized pages and the source PDF retains any searchable text.
 
 To combine up to 100 static images, choose **PDF** as the output format in **Converter**. The file list determines the page order. Each image is fitted proportionally to its own white A4 page at 144 DPI. The longest-edge control can reduce the embedded image resolution further. Use the individual image formats when you need an output-size cap or preserved image metadata.
 

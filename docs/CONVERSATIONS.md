@@ -14,7 +14,9 @@ Search matches conversation titles and message text locally. Select a conversati
 
 **Privacy** also lets you add, edit, delete and clear personal notes stored in a separate local database. Turn on **Use saved notes in local chat** to include the five most recently added notes in future local model requests. Luma saves only notes you enter directly. Disabling the option keeps your notes available for editing or deletion.
 
-Use **Read reply aloud** to play the last saved answer through an installed system voice. Choose English, German or the system language in **Settings**. Wake-word detection pauses during playback. [Qt platform speech engines](https://doc.qt.io/qt-6/qttexttospeech-engines.html)
+Open the panel from Luma's menu or press **Command–Shift–Space** on macOS or **Ctrl–Shift–Space** on Windows while Luma is active. Use **History** to open the conversation list, **Options** to choose lookup or a provider, and the expand button for more reading space. Escape dismisses the panel without clearing the conversation.
+
+Use **Read aloud** to play the last saved answer through an installed system voice. Choose English, German or the system language in **Settings**. Wake-word detection pauses during playback. [Qt platform speech engines](https://doc.qt.io/qt-6/qttexttospeech-engines.html)
 
 ## Online lookup
 

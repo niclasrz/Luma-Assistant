@@ -168,7 +168,7 @@ def test_tomorrow_request_opens_calendar_without_a_model_or_connection(app, monk
     center = CommandCenter()
     center.chat.question.setText("What meetings do I have tomorrow?")
     center.chat.send_button.click()
-    assert center.tabs.currentWidget() is center.calendar
+    assert center.is_selected(center.calendar)
     assert center.calendar.days.currentText() == "Tomorrow"
     assert "Connect Google Calendar" in center.calendar.status.text()
     center.close()

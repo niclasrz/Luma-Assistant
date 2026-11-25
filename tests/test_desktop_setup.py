@@ -12,7 +12,6 @@ from PySide6.QtWidgets import QApplication
 
 from luma import models
 from luma.gui.model_setup import ModelInstaller
-from luma.gui.response_view import ResponseDialog
 from luma.gui.setup import SetupDialog
 from luma.gui.window import LumaWindow
 from luma.search import catalog
@@ -269,12 +268,6 @@ def response_window(app: QApplication, tmp_path, monkeypatch):
     result.deleteLater()
 
 
-def response_dialog(window: LumaWindow) -> ResponseDialog:
-    dialog = window._response_view
-    assert dialog is not None
-    return dialog
-
-
 @pytest.mark.parametrize("duration", [4, 8, 15, 30, 0])
 def test_response_duration_persists_and_resets(response_window: LumaWindow, duration: int):
     window = response_window
@@ -283,7 +276,9 @@ def test_response_duration_persists_and_resets(response_window: LumaWindow, dura
     assert window.window_settings.load().response_seconds == duration
     response = "Long response\n" + "Details. " * 80
     window._on_result_ready(response)
-    assert response_dialog(window).output.toPlainText() == response
+    center = window._command_center
+    assert center is not None and center.chat.orb_result.toPlainText() == response
+    assert center.chat.reading.currentWidget() is center.chat.result_card
     assert window.responding_timer.isActive() == bool(duration)
     if duration:
         assert window.responding_timer.interval() == duration * 1000
@@ -295,9 +290,10 @@ def test_response_duration_persists_and_resets(response_window: LumaWindow, dura
         assert not window.responding_timer.isActive()
     window._on_listening_started()
     assert not window.responding_timer.isActive()
-    assert window._response_view is None
+    assert not center.isVisible()
+    assert center.chat.reading.currentWidget() is center.chat.transcript
     window._on_result_ready(response)
-    response_dialog(window).reject()
+    center.close()
     assert not window.responding_timer.isActive()
     assert not window.status_label.isVisible()
 
@@ -307,15 +303,30 @@ def test_timeout_hides_preview_and_keeps_last_response(response_window: LumaWind
 
     window = response_window
     window._on_result_ready("Full result\n" + "Details. " * 30)
+    center = window._command_center
+    assert center is not None and center.isVisible()
     loop = QEventLoop()
     window.responding_timer.timeout.connect(loop.quit)
     window.responding_timer.start(10)
     QTimer.singleShot(1000, loop.quit)
     loop.exec()
     assert not window.status_label.isVisible()
-    assert window._response_view is None
+    assert not center.isVisible()
     window._show_last_result()
-    assert "Full result" in response_dialog(window).output.toPlainText()
+    assert center.isVisible()
+    assert "Full result" in center.chat.orb_result.toPlainText()
+
+
+def test_voice_converter_stays_visible_when_the_command_finishes(response_window: LumaWindow):
+    window = response_window
+    window._on_listening_started()
+    window._on_tool_requested("converter")
+    center = window._command_center
+    assert center is not None and center.isVisible()
+    window._on_result_ready("Opened Converter.")
+    assert center.is_selected(center.converter)
+    window._dismiss_response()
+    assert center.isVisible()
 
 
 def test_index_cancellation_pauses_automatic_scans(app, tmp_path, monkeypatch):
@@ -365,10 +376,9 @@ def test_picker_recovers_alternatives_and_accepts_scoped_follow_up(response_wind
     older = FileMatch(tmp_path / "Archive" / "Laser.pdf", datetime(2026, 11, 9), 100, True)
     window._remember_file_search(FileSearch((opened, newer, older), opened), opened.path)
     window._on_result_ready(f"Opened file: {opened.path}")
-    dialog = response_dialog(window)
-    button = next(button for button in dialog.buttons.buttons()
-                  if button.text() == "Not the right file?")
-    button.click()
+    center = window._command_center
+    assert center is not None and center.chat.recover_button.isVisible()
+    center.chat.recover_button.click()
     picker = window._file_dialog
     assert picker is not None
     assert picker.visible_matches == [newer, older]

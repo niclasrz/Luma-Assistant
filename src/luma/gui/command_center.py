@@ -1,11 +1,18 @@
-"""Separate desktop workspace for assistant chat and local tools."""
+"""Orb-connected desktop workspace for assistant chat and local tools."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtGui import QCloseEvent, QKeySequence, QPalette, QShortcut
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtGui import (
+    QCloseEvent,
+    QGuiApplication,
+    QKeySequence,
+    QPalette,
+    QScreen,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -13,10 +20,13 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QLabel,
-    QListWidget,
     QMainWindow,
+    QScrollArea,
+    QSizePolicy,
     QSlider,
-    QTabWidget,
+    QStackedWidget,
+    QStyle,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -28,6 +38,7 @@ from luma.gui.cloud_settings import CloudSettings
 from luma.gui.converter import ImageConverterPanel
 from luma.gui.files_panel import FilesPanel
 from luma.gui.media_converter import MediaConverterPanel
+from luma.gui.panel_position import anchored_panel
 from luma.gui.pdf_converter import PdfConverterPanel
 from luma.gui.privacy_settings import PrivacySettings
 from luma.memory.personal import PersonalMemory
@@ -36,56 +47,79 @@ from luma.paths import application_settings
 
 class CommandCenter(QMainWindow):
     job_finished = Signal()
+    dismissed = Signal()
+    recover_file = Signal()
 
     def __init__(
         self, parent: QWidget | None = None, *, automations: AutomationManager | None = None,
-        configure_folders: Callable[[], None] | None = None,
+        configure_folders: Callable[[], None] | None = None, anchor: QWidget | None = None,
     ) -> None:
-        super().__init__(parent, Qt.WindowType.Window)
-        self.setWindowTitle("Luma Assistant — Command Center")
+        super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setWindowTitle("Luma Assistant")
+        self.setAccessibleName("Luma Assistant panel")
         self.settings = application_settings()
-        self.setMinimumSize(620, 480)
-        available = self.screen().availableGeometry()
-        self.resize(min(980, available.width()), min(700, available.height()))
-        self.move(
-            available.x() + max(0, (available.width() - self.width()) // 2),
-            available.y() + max(0, (available.height() - self.height()) // 2),
-        )
+        self.anchor = anchor
+        self._layout_screen: QScreen | None = None
+        self._focus_before: QWidget | None = None
+        self.expanded = False
 
         shell = QWidget(self)
         shell.setObjectName("commandShell")
         self.setCentralWidget(shell)
         outer = QVBoxLayout(shell)
-        outer.setSpacing(14)
-        outer.setContentsMargins(24, 20, 24, 20)
+        outer.setSpacing(10)
+        outer.setContentsMargins(14, 10, 14, 14)
 
         header = QHBoxLayout()
         title = QLabel("Luma")
         title.setObjectName("appTitle")
         header.addWidget(title)
+        self.navigation = QComboBox()
+        self.navigation.setAccessibleName("Choose a Luma tool")
+        header.addWidget(self.navigation)
         header.addStretch()
+        self.expand_button = QToolButton()
+        self.expand_button.clicked.connect(self.toggle_expanded)
+        header.addWidget(self.expand_button)
+        close_button = QToolButton()
+        close_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_TitleBarCloseButton))
+        close_button.setAccessibleName("Dismiss panel")
+        close_button.setToolTip("Dismiss (Esc)")
+        close_button.clicked.connect(self.close)
+        header.addWidget(close_button)
         outer.addLayout(header)
 
-        self.tabs = QTabWidget(self)
+        self.voice_status = QLabel()
+        self.voice_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.voice_status.setWordWrap(True)
+        self.voice_status.setObjectName("voiceStatus")
+        self.voice_status.hide()
+        outer.addWidget(self.voice_status)
+
+        self.pages = QStackedWidget()
+        self.pages.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self._page_ids: dict[QWidget, int] = {}
         memory = PersonalMemory()
         self.chat = ChatPanel(self, memory=memory, open_tool=self.open_tool)
-        self.tabs.addTab(self.chat, "Assistant")
         self.converter = ImageConverterPanel(self)
-        self.tabs.addTab(self.converter, "Converter")
         self.pdf_converter = PdfConverterPanel(self)
-        self.tabs.addTab(self.pdf_converter, "PDF")
         self.media = MediaConverterPanel(self)
-        self.tabs.addTab(self.media, "Media")
         self.calendar = CalendarPanel(self)
-        self.tabs.addTab(self.calendar, "Calendar")
         self.automations = automations if automations is not None else AutomationManager(self)
         self.files = FilesPanel(self.automations.index, self, configure=configure_folders)
-        self.tabs.insertTab(self.tabs.indexOf(self.calendar), self.files, "Files")
-        self.tabs.addTab(AutomationsPanel(self.automations, self), "Automations")
-        self.tabs.addTab(PrivacySettings(self.chat, memory), "Privacy")
         self.cloud = CloudSettings(self)
-        self.tabs.addTab(self.cloud, "Integrations")
-        self.tabs.addTab(self._appearance_settings(), "Settings")
+        for name, panel in (
+            ("Assistant", self.chat), ("Converter", self.converter), ("PDF", self.pdf_converter),
+            ("Media", self.media), ("Files", self.files), ("Calendar", self.calendar),
+            ("Automations", AutomationsPanel(self.automations, self)), ("Privacy", PrivacySettings(self.chat, memory)),
+            ("Integrations", self.cloud), ("Settings", self._appearance_settings()),
+        ):
+            self._add_page(name, panel)
+        self.navigation.currentIndexChanged.connect(self.pages.setCurrentIndex)
+        self.pages.currentChanged.connect(self._page_changed)
+        outer.addWidget(self.pages, 1)
+        self.chat.recover_file.connect(self.recover_file)
         self.chat.job_finished.connect(self.job_finished)
         self.converter.job_finished.connect(self.job_finished)
         self.pdf_converter.job_finished.connect(self.job_finished)
@@ -94,26 +128,95 @@ class CommandCenter(QMainWindow):
         self.automations.finished.connect(self.job_finished)
         self.files.job_finished.connect(self.job_finished)
         self.cloud.job_finished.connect(self.job_finished)
-        workspace = QHBoxLayout()
-        workspace.setSpacing(14)
-        self.navigation = QListWidget()
-        self.navigation.setObjectName("sectionNavigation")
-        self.navigation.setAccessibleName("Command center sections")
-        self.navigation.setFixedWidth(146)
-        self.navigation.setSpacing(3)
-        for index in range(self.tabs.count()):
-            self.navigation.addItem(self.tabs.tabText(index))
-        self.tabs.tabBar().hide()
-        self.navigation.currentRowChanged.connect(self.tabs.setCurrentIndex)
-        self.tabs.currentChanged.connect(self.navigation.setCurrentRow)
-        self.navigation.setCurrentRow(self.tabs.currentIndex())
-        workspace.addWidget(self.navigation)
-        workspace.addWidget(self.tabs, 1)
-        outer.addLayout(workspace, 1)
-
         self._install_shortcuts()
         self._theme_ready = False
         self._apply_theme()
+        self._update_expand_button()
+        self.reposition()
+
+    def _add_page(self, name: str, panel: QWidget) -> None:
+        widget = panel
+        if panel is not self.chat:
+            # Longer tools can scroll without forcing the compact panel to grow.
+            scroll = QScrollArea()
+            scroll.setObjectName("toolScroll")
+            scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(panel)
+            for form in panel.findChildren(QFormLayout):
+                form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+            widget = scroll
+        self._page_ids[panel] = self.pages.addWidget(widget)
+        self.navigation.addItem(name)
+
+    def select(self, panel: QWidget) -> None:
+        self.pages.setCurrentIndex(self._page_ids[panel])
+
+    def _page_changed(self, index: int) -> None:
+        self.navigation.setCurrentIndex(index)
+        self.reposition()
+
+    def is_selected(self, panel: QWidget) -> bool:
+        return self.pages.currentIndex() == self._page_ids[panel]
+
+    def present(self, *, activate: bool = True) -> None:
+        if activate and not self.isVisible():
+            focused = QApplication.focusWidget()
+            parent = self.parentWidget()
+            self._focus_before = focused if parent is not None and focused is not None and focused.window() is parent else None
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, not activate)
+        self.reposition()
+        self.show()
+        self.raise_()
+        if activate:
+            self.activateWindow()
+            if self.is_selected(self.chat):
+                self.chat.question.setFocus(Qt.FocusReason.ShortcutFocusReason)
+
+    def reposition(self) -> None:
+        anchor = self.anchor
+        target = QRect(anchor.mapToGlobal(QPoint()), anchor.size()) if anchor is not None else None
+        screen = (QGuiApplication.screenAt(target.center()) if target is not None else None) or self.screen()
+        if screen is None:
+            return
+        if self._layout_screen != screen:
+            if self._layout_screen is not None:
+                self._layout_screen.availableGeometryChanged.disconnect(self.reposition)
+            self._layout_screen = screen
+            screen.availableGeometryChanged.connect(self.reposition)
+        area = screen.availableGeometry()
+        if self.expanded:
+            size = QSize(708, 540)
+        else:
+            size = QSize(424, 316 if self.is_selected(self.chat) else 368)
+        if target is None:
+            size = size.boundedTo(area.size())
+            self.setGeometry(QRect(area.center() - QPoint(size.width() // 2, size.height() // 2), size))
+        else:
+            self.setGeometry(anchored_panel(target, area, size))
+
+    def toggle_expanded(self) -> None:
+        self.expanded = not self.expanded
+        self.chat.set_expanded(self.expanded)
+        self._update_expand_button()
+        self.reposition()
+
+    def _update_expand_button(self) -> None:
+        self.expand_button.setIcon(self.style().standardIcon(
+            QStyle.StandardPixmap.SP_TitleBarNormalButton if self.expanded else QStyle.StandardPixmap.SP_TitleBarMaxButton
+        ))
+        label = "Collapse panel" if self.expanded else "Expand panel"
+        self.expand_button.setToolTip(label)
+        self.expand_button.setAccessibleName(label)
+
+    def show_status(self, message: str) -> None:
+        self.voice_status.setText(message)
+        self.voice_status.setVisible(bool(message))
+
+    def show_result(self, response: str, *, recoverable: bool) -> None:
+        self.select(self.chat)
+        self.show_status("")
+        self.chat.show_orb_result(response, recoverable=recoverable)
 
     def _appearance_settings(self) -> QWidget:
         page = QWidget()
@@ -163,13 +266,16 @@ class CommandCenter(QMainWindow):
         )
         QShortcut(QKeySequence(QKeySequence.StandardKey.New), self).activated.connect(self._new_conversation)
         QShortcut(QKeySequence("Ctrl+."), self).activated.connect(self.cancel_jobs)
+        QShortcut(QKeySequence("Escape"), self).activated.connect(self.close)
 
     def _focus_assistant(self, field: QWidget) -> None:
-        self.tabs.setCurrentWidget(self.chat)
+        self.select(self.chat)
+        if field is self.chat.search:
+            self.chat.show_history()
         field.setFocus(Qt.FocusReason.ShortcutFocusReason)
 
     def _new_conversation(self) -> None:
-        self.tabs.setCurrentWidget(self.chat)
+        self.select(self.chat)
         self.chat.new_button.click()
 
     @property
@@ -191,19 +297,17 @@ class CommandCenter(QMainWindow):
 
     def open_tool(self, tool: str) -> None:
         if tool == "converter":
-            self.show_converter()
+            self.select(self.converter)
         elif tool in ("calendar", "calendar-tomorrow"):
-            self.tabs.setCurrentWidget(self.calendar)
+            self.select(self.calendar)
             if tool == "calendar-tomorrow":
                 self.calendar.days.setCurrentIndex(0)
                 self.calendar.search.clear()
                 self.calendar.refresh()
 
     def show_converter(self) -> None:
-        self.tabs.setCurrentWidget(self.converter)
-        self.show()
-        self.raise_()
-        self.activateWindow()
+        self.select(self.converter)
+        self.present()
 
     def _save_appearance(self, key: str, value: str | bool | int) -> None:
         self.settings.setValue(key, value)
@@ -231,24 +335,23 @@ class CommandCenter(QMainWindow):
         edge = "rgba(255,255,255,42)" if dark else "rgba(44,55,75,35)"
         field = "#2a2e39" if dark else "#ffffff"
         focus = "#a6d0ff" if dark else "#175ca8"
+        accent = "#8fc6ff" if dark else "#175ca8"
+        accent_text = "#111d31" if dark else "#ffffff"
         if self.contrast.isChecked():
             background = panel = field = "#000000" if dark else "#ffffff"
             text = edge = "#ffffff" if dark else "#000000"
             focus = "#ffd45d" if dark else "#1546a2"
+            accent = focus
         self.setStyleSheet(f"""
             QWidget {{ color: {text}; }}
-            QWidget#commandShell {{ background-color: {background}; }}
-            QListWidget#sectionNavigation, QTabWidget::pane {{
-                background: {panel}; border: 1px solid {edge}; border-radius: 18px;
+            QWidget#commandShell {{
+                background: {background}; border: 1px solid {edge}; border-radius: 18px;
             }}
-            QListWidget#sectionNavigation::item {{
-                border: 1px solid transparent; border-radius: 8px; padding: 7px 8px;
+            QScrollArea#toolScroll, QScrollArea#toolScroll > QWidget > QWidget {{
+                background: transparent; border: none;
             }}
-            QListWidget#sectionNavigation::item:selected {{
-                background: {field}; color: {text}; border-color: {focus};
-            }}
-            QLabel#appTitle {{ font-size: 28px; font-weight: 700; }}
-            QLabel#sectionHeading {{ font-size: 20px; font-weight: 600; }}
+            QLabel#appTitle {{ font-size: 18px; font-weight: 700; }}
+            QLabel#sectionHeading {{ font-size: 17px; font-weight: 600; }}
             QLabel#dropArea {{
                 border: 2px dashed {edge}; border-radius: 16px;
                 background: {panel}; padding: 18px;
@@ -258,29 +361,29 @@ class CommandCenter(QMainWindow):
                 border-radius: 9px; padding: 7px; selection-background-color: #255aa0;
                 selection-color: #ffffff;
             }}
-            QPushButton {{
+            QPushButton, QToolButton {{
                 background-color: {field}; border: 1px solid {edge};
-                border-radius: 10px; padding: 9px 14px;
+                border-radius: 8px; padding: 6px 9px;
             }}
             QPushButton:hover {{ border-color: {focus}; }}
-            QPushButton:focus, QLineEdit:focus, QListWidget:focus, QTextBrowser:focus,
+            QPushButton[primaryAction="true"]:enabled {{
+                background: {accent}; color: {accent_text}; font-weight: 600;
+            }}
+            QPushButton:focus, QToolButton:focus, QLineEdit:focus, QListWidget:focus, QTextBrowser:focus,
             QDoubleSpinBox:focus, QSpinBox:focus, QComboBox:focus, QCheckBox:focus {{
                 border: 2px solid {focus};
             }}
             QPushButton:disabled {{ color: #888b92; }}
-            QTabBar::tab {{
-                background: {panel}; padding: 9px 16px;
-                border-radius: 9px; margin-right: 4px;
-            }}
-            QTabBar::tab:selected, QTabBar::tab:focus {{ border: 1px solid {focus}; }}
         """)
         self._theme_ready = True
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self.chat.speech.stop()
-        # Keep background workers alive when users hide the command center.
-        if self.busy:
-            self.hide()
-            event.ignore()
-            return
+        restore_focus = self.isActiveWindow()
         super().closeEvent(event)
+        self.dismissed.emit()
+        parent = self.parentWidget()
+        if restore_focus and self.isEnabled() and parent is not None and parent.isVisible():
+            parent.activateWindow()
+            (self._focus_before or parent).setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self._focus_before = None

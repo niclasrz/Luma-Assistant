@@ -60,7 +60,8 @@ jobs:
       - name: Smoke test packaged command center
         shell: pwsh
         env:
-          QT_QPA_PLATFORM: offscreen
+          QT_QPA_PLATFORM: windows
+          LUMA_SMOKE_SCREENSHOTS: desktop-captures
         run: |
           $exe = (Resolve-Path "dist/LumaAssistant/LumaAssistant.exe").Path
           $report = Join-Path $PWD.Path "desktop-smoke.json"
@@ -81,6 +82,13 @@ jobs:
               Stop-Process -Id $process.Id -Force
             }
           }
+      - name: Upload Windows UI captures
+        uses: actions/upload-artifact@v4
+        with:
+          name: LumaAssistant-Windows-UI
+          path: desktop-captures/
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload Windows preview files
         uses: actions/upload-artifact@v4
         with:
