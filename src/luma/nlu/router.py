@@ -3,6 +3,7 @@ import re
 from rapidfuzz.distance import DamerauLevenshtein
 
 from luma.actions.calculator import calculate
+from luma.actions.math_requests import is_calculation_request
 from luma.core.command import Command, Intent
 from luma.weather.recognition import weather_period
 
@@ -34,10 +35,10 @@ def route_command(text: str) -> Command:
 
     # Normalize only for case-insensitive prefix matching.
     lowered = cleaned.lower()
-    tool_request = lowered.strip(" .!?")
+    tool_request = lowered.rstrip(" .!?")
     for invocation in ("hey luma, ", "hey luma ", "luma, ", "luma "):
         if tool_request.startswith(invocation):
-            tool_request = tool_request[len(invocation):].strip(" .!?")
+            tool_request = tool_request[len(invocation):].lstrip()
             break
     if tool_request in {"open converter", "open the converter", "öffne converter", "öffne konverter", "konverter öffnen"}:
         return Command(intent=Intent.OPEN_CONVERTER, target=None)
@@ -116,6 +117,9 @@ def route_command(text: str) -> Command:
             and calculate(expression) is not None
         ):
             return Command(intent=Intent.CALCULATE, target=expression)
+
+    if is_calculation_request(tool_request):
+        return Command(Intent.CALCULATE, tool_request)
 
     if re.fullmatch(
         r"(?:the )?(?:(?:newest|latest|oldest) .+\.\w+|.+(?: file|\.\w+) from (?:today|yesterday))",

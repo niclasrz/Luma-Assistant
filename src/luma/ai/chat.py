@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable, Sequence
 from contextlib import closing, nullcontext
 
-from luma.actions.calculator import calculate
+from luma.actions.math_requests import answer_calculation
 from luma.ai.backend import ChatBackend, ChatMessage
 from luma.ai.config import AIConfig
 from luma.ai.local_session import local_models
@@ -22,7 +22,6 @@ _SYSTEM_PROMPT = (
     "language. Say when you are unsure. Do not invent sources or current facts. You cannot access the web, "
     "accounts, or desktop actions in this chat mode. Never claim to have done so."
 )
-_ARITHMETIC = re.compile(r"(?:what is |was ist )?([\d.+*/()\- ]{1,200})[?=]?", re.IGNORECASE)
 _SOURCE_REQUEST = re.compile(
     r"(?:what sources support (?:this|that|your) answer|what is (?:the|your) source|"
     r"(?:show|cite) (?:the|your) sources|welche quellen (?:stützen|belegen) (?:diese|deine) antwort|"
@@ -56,16 +55,9 @@ def _conversation_turns(
 
 
 def calculation_reply(question: str) -> str | None:
-    if len(question) > 200:
-        return None
     command = route_command(question)
     if command.intent is Intent.CALCULATE and command.target is not None:
-        result = calculate(command.target)
-        return str(result) if result is not None else "I couldn't calculate that expression."
-    match = _ARITHMETIC.fullmatch(question)
-    if match is not None and any(operator in match[1] for operator in ("+", "-", "*", "/")):
-        result = calculate(match[1])
-        return str(result) if result is not None else "I couldn't calculate that expression."
+        return answer_calculation(command.target, context=question).text
     return None
 
 

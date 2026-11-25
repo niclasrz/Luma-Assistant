@@ -6,8 +6,8 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from luma.actions.calculator import calculate
 from luma.actions.files import open_file_error
+from luma.actions.math_requests import answer_calculation
 from luma.ai.service import get_interpreter
 from luma.core.command import Intent, file_selection_command
 from luma.core.execution import ActionRegistry, ActionRequest, ActionResult
@@ -97,10 +97,10 @@ def _calculate(request: ActionRequest) -> ActionResult:
     target = request.command.target
     if not target:
         return ActionResult("Calculation failed.", False, "calculation_failed")
-    result = calculate(target)
-    if result is None:
-        return ActionResult("Calculation failed.", False, "calculation_failed")
-    return ActionResult(f"Result: {result}", True)
+    result = answer_calculation(target, context=request.input_text)
+    if not result.success:
+        return ActionResult(result.text, False, "calculation_failed")
+    return ActionResult(f"Result: {result.text}", True)
 
 
 def _weather(request: ActionRequest) -> ActionResult:
@@ -163,21 +163,6 @@ def process_command(
             command = get_interpreter().interpret(input_text)
         except Exception as error:
             logging.getLogger(__name__).debug("AI fallback failed", exc_info=True)
-            ai_error = f"{type(error).__name__}: {error}"
-
-    if (
-        command.intent is Intent.CALCULATE
-        and command.target
-        and calculate(command.target) is None
-        and not ai_used
-    ):
-        ai_used = True
-        try:
-            candidate = get_interpreter().interpret(input_text)
-            if candidate.intent is Intent.CALCULATE and candidate.target:
-                command = candidate
-        except Exception as error:
-            logging.getLogger(__name__).debug("AI calculation fallback failed", exc_info=True)
             ai_error = f"{type(error).__name__}: {error}"
 
     result = _dispatch(

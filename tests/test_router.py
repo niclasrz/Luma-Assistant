@@ -146,7 +146,7 @@ def test_calculator_keyword_variations(text, expression):
 @pytest.mark.parametrize(
     "text",
     ["calclate wetter morgen", "rehne datei.pdf", "calclate 5 / 0",
-     "calclate 2 ** 4", "calculatex wetter", "calculate.pdf 2 + 3",
+     "calclate 2 << 4", "calculatex wetter", "calculate.pdf 2 + 3",
      "hello 2 + 3", "calclate", "berechne kurz"],
 )
 def test_fuzzy_calculator_does_not_claim_unrelated_or_invalid_commands(text):
