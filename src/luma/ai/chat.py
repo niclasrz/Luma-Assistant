@@ -55,7 +55,7 @@ def _conversation_turns(
     return turns
 
 
-def _calculation(question: str) -> str | None:
+def calculation_reply(question: str) -> str | None:
     if len(question) > 200:
         return None
     command = route_command(question)
@@ -88,7 +88,7 @@ def local_chat_reply(
         raise ValueError(f"Provide a question of at most {MAX_MESSAGE_LENGTH:,} characters.")
     if stop_requested is not None and stop_requested():
         raise InterruptedError("Local response cancelled.")
-    if (calculation := _calculation(question)) is not None:
+    if (calculation := calculation_reply(question)) is not None:
         return calculation
     if _SOURCE_REQUEST.fullmatch(question.rstrip(" .?!")):
         previous = next((message for message in reversed(history) if message.role == "assistant"), None)

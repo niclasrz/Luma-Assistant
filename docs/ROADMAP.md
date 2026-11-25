@@ -33,6 +33,7 @@ Luma Assistant is being developed as a free, local-first desktop assistant for m
 - **M5** has on-demand English and German playback of saved chat replies using installed desktop voices. Hands-free follow-ups and physical microphone acceptance on both platforms remain open.
 - **M6 and M7** have static image export with optional size and resolution controls, PDF page-to-PNG export, multi-page PDFs from static images, and audio and video conversion using an installed FFmpeg. Image previews, wider codec coverage, additional PDF operations and office conversion remain open.
 - **M8** has configurable conversation retention and opt-in, user-edited local memory. Calendar, file intelligence and history archive import remain open.
+- **M9** has optional OpenAI and Anthropic text requests with native credential storage and per-message approval. Live provider acceptance and scheduled workflows remain open.
 
 ## Milestone 1 acceptance criteria
 

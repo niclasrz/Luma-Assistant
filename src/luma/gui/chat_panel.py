@@ -18,6 +18,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QDesktopServices, QPalette, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -33,10 +34,15 @@ from PySide6.QtWidgets import (
 )
 
 from luma.ai.backend import LocalRuntimeUnavailableError
-from luma.ai.chat import local_chat_reply
+from luma.ai.chat import calculation_reply, local_chat_reply
 from luma.ai.context import ContextLimitError
+from luma.gui.cloud_settings import model_setting
 from luma.gui.model_setup import ModelSetupDialog
 from luma.gui.speech_player import SpeechPlayer
+from luma.integrations.cloud_ai import CloudConfig, CloudError, CloudProvider
+from luma.integrations.cloud_ai import reply as cloud_reply
+from luma.integrations.credentials import CredentialError
+from luma.integrations.http import NetworkError
 from luma.knowledge import Citation, trusted_source_url
 from luma.memory.conversations import MAX_MESSAGE_LENGTH, ConversationStore, Message
 from luma.memory.personal import PersonalMemory
@@ -51,13 +57,14 @@ class LocalChatWorker(QThread):
 
     def __init__(
         self, question: str, history: tuple[Message, ...], parent: QWidget, *,
-        online: bool = False, notes: tuple[str, ...] = (),
+        online: bool = False, notes: tuple[str, ...] = (), cloud: CloudConfig | None = None,
     ) -> None:
         super().__init__(parent)
         self.question = question
         self.history = history
         self.online = online
         self.notes = notes
+        self.cloud = cloud
         self.citation: Citation | None = None
 
     def _set_citation(self, citation: Citation) -> None:
@@ -77,24 +84,33 @@ class LocalChatWorker(QThread):
                 next_update = now + 0.05
 
         try:
-            answer = local_chat_reply(
-                self.question, self.history, on_text=queue_text,
-                on_model_notice=self.model_notice.emit,
-                on_citation=self._set_citation, online=self.online, notes=self.notes,
-                stop_requested=self.isInterruptionRequested,
-            )
+            if self.cloud is None:
+                answer = local_chat_reply(
+                    self.question, self.history, on_text=queue_text,
+                    on_model_notice=self.model_notice.emit,
+                    on_citation=self._set_citation, online=self.online, notes=self.notes,
+                    stop_requested=self.isInterruptionRequested,
+                )
+            else:
+                reply = cloud_reply(self.cloud, self.question, stop_requested=self.isInterruptionRequested)
+                status = f"{self.cloud.provider.label} · {self.cloud.model}"
+                if reply.input_tokens is not None and reply.output_tokens is not None:
+                    status += f" · {reply.input_tokens:,} input / {reply.output_tokens:,} output tokens"
+                self.model_notice.emit(status)
+                answer = reply.text
             if not self.isInterruptionRequested():
                 self.answer_ready.emit(answer)
         except InterruptedError:
             return
-        except (ContextLimitError, LocalRuntimeUnavailableError) as error:
+        except (ContextLimitError, LocalRuntimeUnavailableError, CloudError, CredentialError, NetworkError) as error:
             self.failed.emit(str(error))
         except FileNotFoundError:
             self.failed.emit("Install a local chat model in Model Setup, then try again.")
         except Exception:
-            logging.getLogger(__name__).exception("Local chat failed")
+            logging.getLogger(__name__).error("Chat response failed", exc_info=self.cloud is None)
             if not self.isInterruptionRequested():
                 self.failed.emit(
+                    "Check your provider configuration in Integrations and try again." if self.cloud is not None else
                     "The local model could not answer. Check the installation in Model Setup and try again."
                 )
 
@@ -121,7 +137,7 @@ class ChatPanel(QWidget):
         self._last_reply = ""
 
         layout = QVBoxLayout(self)
-        heading = QLabel("Local Assistant")
+        heading = QLabel("Assistant")
         heading.setObjectName("sectionHeading")
         layout.addWidget(heading)
         options = QHBoxLayout()
@@ -134,6 +150,12 @@ class ChatPanel(QWidget):
         self.online_lookup.setChecked(self.settings.value("online_knowledge_enabled", False, type=bool) is True)
         self.online_lookup.toggled.connect(lambda enabled: self.settings.setValue("online_knowledge_enabled", enabled))
         options.addWidget(self.online_lookup)
+        self.reply_source = QComboBox()
+        self.reply_source.setAccessibleName("Response provider")
+        self.reply_source.addItem("On-device", None)
+        for provider in CloudProvider:
+            self.reply_source.addItem(f"{provider.label} API", provider)
+        options.addWidget(self.reply_source)
         options.addStretch()
         model_button = QPushButton("Model Setup…")
         model_button.clicked.connect(self._show_model_setup)
@@ -367,13 +389,30 @@ class ChatPanel(QWidget):
         if len(text) > MAX_MESSAGE_LENGTH:
             self._error(f"Use at most {MAX_MESSAGE_LENGTH:,} characters per message.")
             return
+        cloud = None
+        provider = self.reply_source.currentData()
+        if isinstance(provider, CloudProvider) and calculation_reply(text) is None:
+            try:
+                cloud = CloudConfig(provider, str(self.settings.value(model_setting(provider), "")))
+            except ValueError:
+                self.status.setText("Save the API key and model ID in Integrations first.")
+                return
+            approved = QMessageBox.question(
+                self, f"Send to {provider.label}?",
+                f"Send this message to {provider.label} using {cloud.model}? Your provider may charge for this request.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if approved != QMessageBox.StandardButton.Yes:
+                return
         try:
             history = ()
-            notes = self.memory.local_context() if self.memory is not None else ()
+            notes = self.memory.local_context() if cloud is None and self.memory is not None else ()
             if self.active_id is None:
                 self.active_id = self.store.create(text[:80], first_message=text).id
             else:
-                history = tuple(self.store.messages(self.active_id, limit=32))
+                if cloud is None:
+                    history = tuple(self.store.messages(self.active_id, limit=32))
                 self.store.append(self.active_id, "user", text)
         except (OSError, sqlite3.Error):
             logging.getLogger(__name__).exception("Could not save the question")
@@ -383,12 +422,15 @@ class ChatPanel(QWidget):
         self.question.clear()
         self._refresh()
         self.speech.stop()
-        worker = LocalChatWorker(text, history, self, online=self.online_lookup.isChecked(), notes=notes)
+        worker = LocalChatWorker(
+            text, history, self, online=self.online_lookup.isChecked(), notes=notes, cloud=cloud,
+        )
         self.worker = worker
         self._update_read_button()
         self._stream_started = False
         self._model_notice = ""
-        self.status.setText("Preparing response…")
+        self.status.setText(f"Waiting for {cloud.provider.label}…" if cloud is not None else "Preparing response…")
+        self.reply_source.setEnabled(False)
         self.send_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.question.setEnabled(False)
@@ -462,6 +504,7 @@ class ChatPanel(QWidget):
         self.send_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
         self.question.setEnabled(True)
+        self.reply_source.setEnabled(True)
         self.new_button.setEnabled(True)
         self.delete_button.setEnabled(True)
         self.search.setEnabled(True)

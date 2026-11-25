@@ -52,6 +52,7 @@ jobs:
             --collect-all ctranslate2 `
             --collect-all sherpa_onnx `
             --collect-all av `
+            --collect-submodules win32ctypes `
             --exclude-module mlx `
             --exclude-module mlx_lm `
             --exclude-module mlx_whisper `

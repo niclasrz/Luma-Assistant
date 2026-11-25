@@ -27,3 +27,9 @@ Online lookup is off by default. Unsupported live topics, including general news
 Cancel keeps the saved question and discards the unfinished reply. Cancellation takes effect between generation steps. A native operation already in progress, such as loading model weights, can take longer to stop. Luma waits for that operation before starting another request or completing shutdown.
 
 Automatic history storage is separate from the original Luma database. No V1 data migration occurs.
+
+## Optional cloud chat
+
+In **Integrations**, choose OpenAI or Anthropic and enter a model ID from your account and your own API key. Luma saves the key in macOS Keychain or Windows Credential Manager. **Test saved configuration** checks access to the model without generating a response.
+
+**Assistant** opens in on-device mode. You can switch providers for a question. Luma asks you to approve that individual message before sending it. The request contains the message you typed and the response instructions. Conversation history, memory notes, and files stay on the device. Responses are saved in local history. The provider can charge for usage, and Luma displays the token counts the provider returns. Check account pricing and data policies before using a provider. [OpenAI API pricing](https://openai.com/api/pricing/) · [Claude API pricing](https://platform.claude.com/docs/en/about-claude/pricing)
