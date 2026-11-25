@@ -1,16 +1,20 @@
 """Convert between image files and PDF pages with local Qt codecs."""
 
 import math
-from collections.abc import Callable, Sequence
-from contextlib import suppress
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 
 from PIL import Image
 from PySide6.QtCore import QRectF, QSize
 from PySide6.QtGui import QImage, QPageSize, QPainter, QPdfWriter
 
 from luma.converter.images import ConversionError, load_static_image, publish_unique
+
+if TYPE_CHECKING:
+    from PySide6.QtPdf import QPdfDocument
 
 MAX_PDF_BYTES = 100_000_000
 MAX_PDF_PAGES = 100
@@ -21,6 +25,35 @@ MAX_TOTAL_PIXELS = 200_000_000
 def _check_cancel(stop_requested: Callable[[], bool] | None) -> None:
     if stop_requested is not None and stop_requested():
         raise InterruptedError("PDF export cancelled.")
+
+
+def validate_source(source: Path) -> int:
+    if source.is_symlink() or not source.is_file() or source.suffix.lower() != ".pdf":
+        raise ConversionError("Choose an existing PDF file.")
+    size = source.stat().st_size
+    if not 0 < size <= MAX_PDF_BYTES:
+        raise ConversionError("Choose a non-empty PDF up to 100 MB.")
+    return size
+
+
+@contextmanager
+def open_pdf(source: Path) -> Iterator["QPdfDocument"]:
+    try:
+        from PySide6.QtPdf import QPdfDocument
+    except ImportError as error:
+        raise ConversionError("The PDF renderer is unavailable in this build.") from error
+    document = QPdfDocument()
+    try:
+        status = document.load(str(source))
+        if status in {QPdfDocument.Error.IncorrectPassword, QPdfDocument.Error.UnsupportedSecurityScheme}:
+            raise ConversionError("Use an unlocked copy of this PDF.")
+        if status != QPdfDocument.Error.None_:
+            raise ConversionError("Luma could not read this PDF.")
+        if not 1 <= document.pageCount() <= MAX_PDF_PAGES:
+            raise ConversionError("Choose a PDF containing 1 to 100 pages.")
+        yield document
+    finally:
+        document.close()
 
 
 def images_to_pdf(
@@ -94,25 +127,9 @@ def export_pdf_pages(
     if not 72 <= dpi <= 240:
         raise ValueError("Choose a resolution from 72 to 240 DPI.")
     _check_cancel(stop_requested)
-    if source.is_symlink() or not source.is_file() or source.suffix.lower() != ".pdf":
-        raise ConversionError("Choose an existing PDF file.")
-    if source.stat().st_size > MAX_PDF_BYTES:
-        raise ConversionError("PDFs up to 100 MB are supported.")
-
-    try:
-        from PySide6.QtPdf import QPdfDocument
-    except ImportError as error:
-        raise ConversionError("The PDF renderer is unavailable in this build.") from error
-    document = QPdfDocument()
-    try:
-        status = document.load(str(source))
-        if status in {QPdfDocument.Error.IncorrectPassword, QPdfDocument.Error.UnsupportedSecurityScheme}:
-            raise ConversionError("Use an unlocked copy of this PDF.")
-        if status != QPdfDocument.Error.None_:
-            raise ConversionError("Luma could not read this PDF.")
+    validate_source(source)
+    with open_pdf(source) as document:
         pages = document.pageCount()
-        if not 1 <= pages <= MAX_PDF_PAGES:
-            raise ConversionError("Export supports PDFs containing 1 to 100 pages.")
         sizes = []
         for page in range(pages):
             points = document.pagePointSize(page)
@@ -140,17 +157,15 @@ def export_pdf_pages(
                     on_page(index + 1, pages)
                 del image
             _check_cancel(stop_requested)
-            return _publish_pages(staged, output_directory, source.stem, stop_requested)
-    finally:
-        document.close()
+            return publish_images(staged, output_directory, f"{source.stem}-pages", stop_requested)
 
 
-def _publish_pages(
+def publish_images(
     staged: list[Path], output_directory: Path, stem: str, stop_requested: Callable[[], bool] | None,
 ) -> tuple[Path, ...]:
     for number in range(1, 10_001):
         suffix = "" if number == 1 else f"-{number}"
-        directory = output_directory / f"{stem}-pages{suffix}"
+        directory = output_directory / f"{stem}{suffix}"
         try:
             directory.mkdir()
         except FileExistsError:

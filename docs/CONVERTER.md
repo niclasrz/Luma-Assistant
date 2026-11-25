@@ -23,6 +23,10 @@ Choose **PDF** from the tool selector to export pages in order to numbered PNG f
 
 To combine up to 100 static images, choose **PDF** as the output format in **Converter**. The file list determines the page order. Each image is fitted proportionally to its own white A4 page at 144 DPI. The longest-edge control can reduce the embedded image resolution further. Use the individual image formats when you need an output-size cap or preserved image metadata.
 
+In **PDF**, choose **Optimize file size** to compress uncompressed streams and PDF objects while keeping original image resolution and searchable text. Luma exports a new copy only when it is smaller. Rewriting a signed document can affect its signature. Install qpdf and add it to your system PATH. [qpdf optimization options](https://qpdf.readthedocs.io/en/stable/cli.html#optimizing-file-size)
+
+Choose **Extract embedded images** to save standalone images and their masks as PNG, ordered by PDF page. This option uses the `pdfimages` utility from Poppler on your system PATH. Both tools accept unlocked PDFs up to 100 pages and 100 MB and stop on cancellation. They are installed separately from Luma. [Poppler project](https://poppler.freedesktop.org/)
+
 ## Audio and video
 
 **Media** uses a separately installed FFmpeg executable. Install FFmpeg for your platform and select **Check FFmpeg**. Luma lists outputs whose encoders and container muxers are present. Depending on your installation, these include WAV, FLAC, MP3, M4A, Opus, H.264 MP4 and VP9 WebM. The input picker lists supported audio and video containers. [FFmpeg downloads](https://ffmpeg.org/download.html)

@@ -1,10 +1,12 @@
-"""Run PDF page exports outside the GUI thread."""
+"""Run PDF conversions outside the GUI thread."""
 
 import logging
+from enum import StrEnum
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
+    QComboBox,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
@@ -19,6 +21,13 @@ from PySide6.QtWidgets import (
 
 from luma.converter.images import ConversionError
 from luma.converter.pdf import export_pdf_pages
+from luma.converter.pdf_tools import extract_pdf_images, optimize_pdf
+
+
+class PdfOperation(StrEnum):
+    PAGES = "pages"
+    IMAGES = "images"
+    OPTIMIZE = "optimize"
 
 
 class PdfExportWorker(QThread):
@@ -26,29 +35,41 @@ class PdfExportWorker(QThread):
     result = Signal(str)
     completed = Signal(bool)
 
-    def __init__(self, source: Path, destination: Path, dpi: int, parent: QWidget) -> None:
+    def __init__(self, source: Path, destination: Path, dpi: int, operation: PdfOperation, parent: QWidget) -> None:
         super().__init__(parent)
         self.source = source
         self.destination = destination
         self.dpi = dpi
+        self.operation = operation
 
     def run(self) -> None:
         try:
-            files = export_pdf_pages(
-                self.source, self.destination, dpi=self.dpi, on_page=self.progress.emit,
-                stop_requested=self.isInterruptionRequested,
-            )
-            self.result.emit(f"Exported {len(files)} pages to {files[0].parent}")
+            if self.operation == PdfOperation.OPTIMIZE:
+                path, before, after = optimize_pdf(
+                    self.source, self.destination, stop_requested=self.isInterruptionRequested,
+                )
+                self.result.emit(f"Saved {path}\n{before:,} → {after:,} bytes")
+            elif self.operation == PdfOperation.IMAGES:
+                images = extract_pdf_images(
+                    self.source, self.destination, stop_requested=self.isInterruptionRequested,
+                )
+                self.result.emit(f"Extracted {len(images)} images to {images[0].parent}")
+            else:
+                files = export_pdf_pages(
+                    self.source, self.destination, dpi=self.dpi, on_page=self.progress.emit,
+                    stop_requested=self.isInterruptionRequested,
+                )
+                self.result.emit(f"Exported {len(files)} pages to {files[0].parent}")
         except InterruptedError:
-            self.result.emit("PDF export cancelled.")
+            self.result.emit("PDF operation cancelled.")
             return
         except ConversionError as error:
             self.result.emit(str(error))
         except OSError:
             self.result.emit("Check the export folder and available storage.")
         except Exception:
-            logging.getLogger(__name__).exception("PDF export failed")
-            self.result.emit("PDF export failed. Try a smaller PDF or another output folder.")
+            logging.getLogger(__name__).exception("PDF operation failed")
+            self.result.emit("The PDF operation failed. Try a smaller PDF or another output folder.")
         else:
             self.completed.emit(True)
             return
@@ -63,10 +84,13 @@ class PdfConverterPanel(QWidget):
         super().__init__(parent)
         self.worker: PdfExportWorker | None = None
         layout = QVBoxLayout(self)
-        note = QLabel("Export each PDF page as a PNG in a new folder. The PDF stays intact.")
-        note.setWordWrap(True)
-        layout.addWidget(note)
         form = QFormLayout()
+        self.operation = QComboBox()
+        self.operation.addItem("Pages to PNG", PdfOperation.PAGES)
+        self.operation.addItem("Extract embedded images", PdfOperation.IMAGES)
+        self.operation.addItem("Optimize file size", PdfOperation.OPTIMIZE)
+        self.operation.setAccessibleName("PDF operation")
+        form.addRow("Operation", self.operation)
         self.source = QLineEdit()
         self.source.setAccessibleName("PDF file to export")
         self.folder = QLineEdit(str(Path.home() / "Downloads"))
@@ -87,6 +111,9 @@ class PdfConverterPanel(QWidget):
         self.dpi.setAccessibleName("PDF export DPI")
         form.addRow("Resolution (DPI)", self.dpi)
         layout.addLayout(form)
+        self.note = QLabel()
+        self.note.setWordWrap(True)
+        layout.addWidget(self.note)
         buttons = QHBoxLayout()
         self.export = QPushButton("Export pages")
         self.export.clicked.connect(self._start)
@@ -105,6 +132,8 @@ class PdfConverterPanel(QWidget):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         layout.addStretch()
+        self.operation.currentIndexChanged.connect(self._refresh_operation)
+        self._refresh_operation()
 
     @property
     def busy(self) -> bool:
@@ -120,6 +149,19 @@ class PdfConverterPanel(QWidget):
         if path:
             self.folder.setText(path)
 
+    def _refresh_operation(self) -> None:
+        operation = PdfOperation(self.operation.currentData())
+        self.dpi.setEnabled(operation == PdfOperation.PAGES)
+        label, note = {
+            PdfOperation.PAGES: ("Export pages", "Render each page to a PNG."),
+            PdfOperation.IMAGES: ("Extract images", "Save embedded images and masks as PNG. Requires pdfimages."),
+            PdfOperation.OPTIMIZE: (
+                "Optimize PDF", "Save a smaller copy with searchable text and original image resolution. Requires qpdf.",
+            ),
+        }[operation]
+        self.export.setText(label)
+        self.note.setText(note)
+
     def _start(self) -> None:
         if self.busy:
             return
@@ -127,9 +169,11 @@ class PdfConverterPanel(QWidget):
             self.status.setText("Choose a PDF file and an export folder.")
             return
         worker = PdfExportWorker(
-            Path(self.source.text()).expanduser(), Path(self.folder.text()).expanduser(), self.dpi.value(), self,
+            Path(self.source.text()).expanduser(), Path(self.folder.text()).expanduser(), self.dpi.value(),
+            PdfOperation(self.operation.currentData()), self,
         )
         self.worker = worker
+        self.operation.setEnabled(False)
         self.export.setEnabled(False)
         self.stop.setEnabled(True)
         self.status.setText("Opening PDF…")
@@ -150,10 +194,11 @@ class PdfConverterPanel(QWidget):
         if self.worker is not None and self.stop.isEnabled():
             self.worker.requestInterruption()
             self.stop.setEnabled(False)
-            self.status.setText("Stopping after the current page…")
+            self.status.setText("Stopping the PDF operation…")
 
     def _finished(self) -> None:
         self.worker = None
+        self.operation.setEnabled(True)
         self.export.setEnabled(True)
         self.stop.setEnabled(False)
         self.progress.hide()

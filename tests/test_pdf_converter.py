@@ -3,8 +3,12 @@ from PIL import Image
 from PySide6.QtCore import QMarginsF, QSizeF
 from PySide6.QtGui import QColor, QPageLayout, QPageSize, QPainter, QPdfWriter
 
+from luma.converter import pdf_tools
+from luma.converter.executables import installed_executable
 from luma.converter.images import ConversionError
 from luma.converter.pdf import export_pdf_pages, images_to_pdf
+from luma.documents import read_document
+from scripts.release.smoke_pdf import write_searchable_pdf
 
 
 @pytest.fixture
@@ -98,3 +102,55 @@ def test_cancelled_image_combination_leaves_existing_pdf_in_place(app, tmp_path)
         images_to_pdf([source, source], tmp_path, on_page=stop_after_first, stop_requested=lambda: cancelled)
     assert set(tmp_path.iterdir()) == {source, previous}
     assert previous.read_bytes() == b"previous export"
+
+
+def test_optimize_pdf_keeps_searchable_text_and_original(app, tmp_path):
+    if installed_executable("qpdf") is None:
+        pytest.skip("qpdf is unavailable")
+    source = tmp_path / "@searchable.pdf"
+    write_searchable_pdf(source, tuple(f"Sample page {number}" for number in range(1, 41)))
+    original = source.read_bytes()
+    result, before, after = pdf_tools.optimize_pdf(source, tmp_path / "exports")
+    assert before == len(original)
+    assert 0 < after == result.stat().st_size < before
+    assert read_document(source) == read_document(result)
+    assert source.read_bytes() == original
+
+
+def test_extract_embedded_images_in_page_order(app, tmp_path):
+    if installed_executable("pdfimages") is None:
+        pytest.skip("pdfimages is unavailable")
+    inputs = [tmp_path / "red.png", tmp_path / "blue.png"]
+    for path, color in zip(inputs, ("red", "blue"), strict=True):
+        Image.new("RGB", (21, 13), color).save(path)
+    original = images_to_pdf(inputs, tmp_path)
+    snapshot = original.read_bytes()
+    outputs = pdf_tools.extract_pdf_images(original, tmp_path)
+    assert len(outputs) == 2
+    for output, channel in zip(outputs, (0, 2), strict=True):
+        with Image.open(output) as extracted:
+            assert extracted.size == (21, 13)
+            pixel = extracted.convert("RGB").getpixel((10, 6))
+            assert isinstance(pixel, tuple) and pixel[channel] > 245
+    assert original.read_bytes() == snapshot
+
+
+def test_embedded_image_dimensions_are_bounded_before_extraction(tmp_path):
+    report = tmp_path / "info.txt"
+    report.write_text(
+        "page num type width height color comp bpc enc interp object ID x-ppi y-ppi size ratio\n"
+        "-------------------------------------------------------------------------------\n"
+        "1 0 image 20001 20001 rgb 3 8 image no 7 0 72 72 1K 1%\n",
+        encoding="ascii",
+    )
+    with pytest.raises(ConversionError, match="supported dimensions"):
+        pdf_tools._image_count(report, 1)
+
+
+def test_pdf_tools_report_missing_executables_and_do_not_export(app, sample_pdf, tmp_path, monkeypatch):
+    monkeypatch.setattr(pdf_tools, "installed_executable", lambda _name: None)
+    with pytest.raises(ConversionError, match="Install qpdf"):
+        pdf_tools.optimize_pdf(sample_pdf, tmp_path)
+    with pytest.raises(ConversionError, match="Install pdfimages"):
+        pdf_tools.extract_pdf_images(sample_pdf, tmp_path)
+    assert list(tmp_path.iterdir()) == [sample_pdf]

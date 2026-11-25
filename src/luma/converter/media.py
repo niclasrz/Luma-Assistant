@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from luma.converter.executables import installed_executable
 from luma.converter.images import ConversionError, publish_unique
 
 INPUT_FORMATS = {
@@ -59,17 +60,10 @@ class MediaResult:
 
 
 def ffmpeg_path() -> Path:
-    name = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
-    directories = os.get_exec_path()
-    if sys.platform == "darwin":
-        directories += ["/opt/homebrew/bin", "/usr/local/bin"]
-    for entry in directories:
-        directory = Path(entry)
-        if directory.is_absolute():
-            executable = directory / name
-            if executable.is_file() and os.access(executable, os.X_OK):
-                return executable.resolve()
-    raise ConversionError("Install FFmpeg and add it to PATH to convert audio or video.")
+    executable = installed_executable("ffmpeg")
+    if executable is None:
+        raise ConversionError("Install FFmpeg and add it to PATH to convert audio or video.")
+    return executable
 
 
 def _environment() -> dict[str, str]:
