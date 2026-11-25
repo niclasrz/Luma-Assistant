@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from luma.gui.automations import AutomationManager
 from luma.gui.context_menu import LumaContextMenu
 from luma.gui.file_selection import FileSelectionDialog
 from luma.gui.index_manager import IndexManager
@@ -69,6 +70,8 @@ class LumaWindow(QMainWindow):
         self._index_stopped = False
         self.index_status = "Index not configured."
         self.index_manager = IndexManager(database_path(), self)
+        self.automations = AutomationManager(self, index=self.index_manager.db_path)
+        self.automations.finished.connect(self._on_center_job_finished)
         self.index_manager.status.connect(self._on_index_status)
         self.index_manager.stopped.connect(self._on_index_stopped)
         self.window_settings = WindowSettings()
@@ -138,7 +141,7 @@ class LumaWindow(QMainWindow):
             from luma.gui.command_center import CommandCenter
 
             try:
-                self._command_center = CommandCenter(self)
+                self._command_center = CommandCenter(self, automations=self.automations)
             except (OSError, sqlite3.Error):
                 logging.getLogger(__name__).exception("Could not open the command center")
                 QMessageBox.warning(self, "Command Center unavailable", "Luma could not open its local conversation storage.")
@@ -161,6 +164,7 @@ class LumaWindow(QMainWindow):
         if not configured(self.index_manager.db_path):
             self._show_setup()
         if not self._closing:
+            self.automations.start()
             self.index_manager.start()
             self.manager.activate()
 
@@ -488,6 +492,7 @@ class LumaWindow(QMainWindow):
                 QMessageBox.information(self, "Model installation", "Wait for the model download to finish before quitting.")
                 return
         self._closing = True
+        self.automations.shutdown()
         if self._command_center is not None:
             self._command_center.cancel_jobs()
             self._command_center.setEnabled(False)
@@ -510,7 +515,7 @@ class LumaWindow(QMainWindow):
             QTimer.singleShot(0, self.close)
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if (self._shutdown_complete and self._index_stopped and self.file_worker is None
+        if (self._shutdown_complete and self._index_stopped and self.file_worker is None and not self.automations.busy
                 and (self._command_center is None or not self._command_center.busy)):
             if self._command_center is not None:
                 self._command_center.close()

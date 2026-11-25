@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from luma.gui.automations import AutomationManager, AutomationsPanel
 from luma.gui.calendar_panel import CalendarPanel
 from luma.gui.chat_panel import ChatPanel
 from luma.gui.cloud_settings import CloudSettings
@@ -31,7 +32,7 @@ from luma.paths import application_settings
 class CommandCenter(QMainWindow):
     job_finished = Signal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, automations: AutomationManager | None = None) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle("Luma Assistant — Command Center")
         self.settings = application_settings()
@@ -68,6 +69,8 @@ class CommandCenter(QMainWindow):
         self.tabs.addTab(self.media, "Media")
         self.calendar = CalendarPanel(self)
         self.tabs.addTab(self.calendar, "Calendar")
+        self.automations = automations if automations is not None else AutomationManager(self)
+        self.tabs.addTab(AutomationsPanel(self.automations, self), "Automations")
         self.tabs.addTab(PrivacySettings(self.chat, memory), "Privacy")
         self.cloud = CloudSettings(self)
         self.tabs.addTab(self.cloud, "Integrations")
@@ -77,6 +80,7 @@ class CommandCenter(QMainWindow):
         self.pdf_converter.job_finished.connect(self.job_finished)
         self.media.job_finished.connect(self.job_finished)
         self.calendar.job_finished.connect(self.job_finished)
+        self.automations.finished.connect(self.job_finished)
         self.cloud.job_finished.connect(self.job_finished)
         outer.addWidget(self.tabs)
 
@@ -135,7 +139,7 @@ class CommandCenter(QMainWindow):
     @property
     def busy(self) -> bool:
         return any(panel.busy for panel in (
-            self.converter, self.chat, self.pdf_converter, self.media, self.cloud, self.calendar,
+            self.converter, self.chat, self.pdf_converter, self.media, self.cloud, self.calendar, self.automations,
         ))
 
     def cancel_jobs(self) -> None:
@@ -145,6 +149,7 @@ class CommandCenter(QMainWindow):
         self.pdf_converter.cancel()
         self.media.cancel()
         self.calendar.cancel()
+        self.automations.cancel()
 
     def open_tool(self, tool: str) -> None:
         if tool == "converter":

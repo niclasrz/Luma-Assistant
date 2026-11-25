@@ -2,6 +2,7 @@ import contextlib
 import os
 import re
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -113,7 +114,10 @@ def can_open_indexed(path: Path, db_path: Path) -> bool:
     return indexed is not None and _metadata(path) is not None
 
 
-def search_files(filename: str, db_path: Path, score_cutoff: int = 80) -> FileSearch:
+def search_files(
+    filename: str, db_path: Path, score_cutoff: int = 80, *,
+    stop_requested: Callable[[], bool] | None = None,
+) -> FileSearch:
     """Search indexed names and read metadata only for matching candidates."""
     initialize_database(db_path)
     with contextlib.closing(sqlite3.connect(db_path)) as db:
@@ -142,6 +146,8 @@ def search_files(filename: str, db_path: Path, score_cutoff: int = 80) -> FileSe
 
     matches = []
     for _, score, index in process.extract_iter(query, names, scorer=fuzz.WRatio, score_cutoff=score_cutoff):
+        if stop_requested is not None and stop_requested():
+            raise InterruptedError("File search cancelled.")
         name, raw_path = rows[index]
         path = Path(raw_path)
         metadata = _metadata(path)

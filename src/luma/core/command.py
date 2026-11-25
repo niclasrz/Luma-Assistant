@@ -7,6 +7,7 @@ class Intent(Enum):
     OPEN_FILE = "open_file"
     OPEN_CONVERTER = "open_converter"
     OPEN_CALENDAR = "open_calendar"
+    SEARCH_FILES = "search_files"
     CALCULATE = "calculate"
     WEATHER = "weather"
     UNKNOWN = "unknown"
