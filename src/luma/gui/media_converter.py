@@ -34,6 +34,7 @@ class MediaWorker(QThread):
     formats = Signal(object)
     progress = Signal(int)
     result = Signal(str)
+    completed = Signal(bool)
 
     def __init__(
         self, parent: QWidget, request: tuple[Path, Path, MediaOptions] | None = None,
@@ -57,6 +58,7 @@ class MediaWorker(QThread):
             )
         except InterruptedError:
             self.result.emit("Media conversion cancelled.")
+            return
         except ConversionError as error:
             self.result.emit(str(error))
         except OSError:
@@ -64,10 +66,16 @@ class MediaWorker(QThread):
         except Exception:
             logging.getLogger(__name__).exception("Media conversion failed")
             self.result.emit("Could not convert this file.")
+        else:
+            self.completed.emit(True)
+            return
+        if self.request is not None:
+            self.completed.emit(False)
 
 
 class MediaConverterPanel(QWidget):
     job_finished = Signal()
+    task_completed = Signal(bool)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -212,6 +220,7 @@ class MediaConverterPanel(QWidget):
         self.progress.show()
         worker.progress.connect(self._on_progress)
         worker.result.connect(self.status.setText)
+        worker.completed.connect(self.task_completed)
         worker.finished.connect(self._finished)
         worker.finished.connect(worker.deleteLater)
         worker.start()

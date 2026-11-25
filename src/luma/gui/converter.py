@@ -67,6 +67,7 @@ class FileDropLabel(QLabel):
 class ImageConversionWorker(QThread):
     progress = Signal(str)
     file_finished = Signal(int)
+    completed = Signal(bool)
 
     def __init__(
         self,
@@ -95,6 +96,7 @@ class ImageConversionWorker(QThread):
         if self.output_format == "PDF":
             self._run_pdf()
             return
+        successful = 0
         for count, source in enumerate(self.sources, start=1):
             if self.isInterruptionRequested():
                 self.progress.emit("Conversion cancelled.")
@@ -111,6 +113,7 @@ class ImageConversionWorker(QThread):
                     preserve_exif=self.preserve_exif,
                     stop_requested=self.isInterruptionRequested,
                 )
+                successful += 1
                 self.progress.emit(
                     f"{source.name} → {result.output.name} "
                     f"({result.source_bytes / 1_000_000:.2f} → "
@@ -128,6 +131,7 @@ class ImageConversionWorker(QThread):
                 logging.getLogger(__name__).exception("Image conversion failed")
                 self.progress.emit(f"{source.name}: Conversion failed. Try another output format.")
             self.file_finished.emit(count)
+        self.completed.emit(successful == len(self.sources))
 
     def _run_pdf(self) -> None:
         try:
@@ -141,6 +145,7 @@ class ImageConversionWorker(QThread):
             )
         except InterruptedError:
             self.progress.emit("PDF creation cancelled.")
+            return
         except ConversionError as error:
             self.progress.emit(str(error))
         except OSError:
@@ -148,6 +153,10 @@ class ImageConversionWorker(QThread):
         except Exception:
             logging.getLogger(__name__).exception("Could not create PDF from selected images")
             self.progress.emit("Could not create the PDF. Try a smaller set of images.")
+        else:
+            self.completed.emit(True)
+            return
+        self.completed.emit(False)
 
 
 class ImagePreviewWorker(QThread):
@@ -177,6 +186,7 @@ class ImageConverterPanel(QWidget):
     """Drop, configure, and export images without uploading any content."""
 
     job_finished = Signal()
+    task_completed = Signal(bool)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -453,6 +463,7 @@ class ImageConverterPanel(QWidget):
         self.progress_bar.setVisible(True)
         worker.progress.connect(self._log)
         worker.file_finished.connect(self.progress_bar.setValue)
+        worker.completed.connect(self.task_completed)
         worker.finished.connect(self._worker_finished)
         worker.finished.connect(worker.deleteLater)
         worker.start()

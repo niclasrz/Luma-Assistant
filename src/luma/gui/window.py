@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 
 from luma.gui.automations import AutomationManager
 from luma.gui.context_menu import LumaContextMenu
+from luma.gui.feedback import Cue, InteractionFeedback
 from luma.gui.file_selection import FileSelectionDialog
 from luma.gui.index_manager import IndexManager
 from luma.gui.model_setup import ModelSetupDialog
@@ -76,6 +77,9 @@ class LumaWindow(QMainWindow):
         self.index_manager.status.connect(self._on_index_status)
         self.index_manager.stopped.connect(self._on_index_stopped)
         self.window_settings = WindowSettings()
+        self.feedback = InteractionFeedback(self.window_settings.settings, self)
+        self.feedback.shutdown_finished.connect(self._on_center_job_finished)
+        self.automations.task_completed.connect(self._on_task_completed)
         preferences = self.window_settings.load()
         self.response_seconds = preferences.response_seconds
         self.manager = WorkerManager(
@@ -154,12 +158,16 @@ class LumaWindow(QMainWindow):
             try:
                 self._command_center = CommandCenter(
                     self, anchor=self.orb, automations=self.automations, configure_folders=self._show_setup,
+                    feedback=self.feedback,
                 )
             except (OSError, sqlite3.Error):
                 logging.getLogger(__name__).exception("Could not open the command center")
                 return None
             self._command_center.job_finished.connect(self._on_center_job_finished)
             self._command_center.chat.speech.active_changed.connect(self._on_speech_output_active)
+            self._command_center.chat.response_completed.connect(self._on_chat_completed)
+            for panel in (self._command_center.converter, self._command_center.pdf_converter, self._command_center.media):
+                panel.task_completed.connect(self._on_task_completed)
             self._command_center.dismissed.connect(self._dismiss_response)
             self._command_center.recover_file.connect(self._recover_file)
         return self._command_center
@@ -176,6 +184,7 @@ class LumaWindow(QMainWindow):
     def _start_services(self):
         if self._closing:
             return
+        self.feedback.play(Cue.STARTUP)
         if not configured(self.index_manager.db_path):
             self._show_setup()
         if not self._closing:
@@ -316,11 +325,16 @@ class LumaWindow(QMainWindow):
         layout.addWidget(self.status_label, alignment=Qt.AlignmentFlag.AlignCenter)
 
     def _start_voice(self) -> None:
+        if self._closing:
+            return
+        self.feedback.stop()
+        self.feedback.haptic_click()
         self.manager.start_voice()
         if self._command_center is not None:
             self._command_center.chat.speech.stop()
 
     def _on_speech_output_active(self, active: bool) -> None:
+        self.feedback.speech_active(active)
         if not self._closing:
             self.manager.set_speech_output_active(active)
 
@@ -362,6 +376,7 @@ class LumaWindow(QMainWindow):
         self.manager.tool_requested.connect(self._on_tool_requested)
         self.manager.file_opened.connect(self._remember_file_search)
         self.manager.selection_ready.connect(self._on_file_selection_voice)
+        self.manager.wake_detected.connect(self._on_wake_detected)
         self.manager.listening_started.connect(self._on_listening_started)
         self.manager.processing_started.connect(self._on_processing_started)
         self.manager.transcript_ready.connect(self._on_transcript_ready)
@@ -413,6 +428,10 @@ class LumaWindow(QMainWindow):
             self.raise_()
         self.window_settings.save_always_on_top(enabled)
 
+    def _on_wake_detected(self) -> None:
+        self.feedback.stop()
+        self.feedback.play(Cue.WAKE)
+
     def _on_listening_started(self) -> None:
         self._file_recovery = None
         self._tool_requested_for_voice = False
@@ -421,10 +440,13 @@ class LumaWindow(QMainWindow):
             self._file_dialog.status.setText("Listening for your selection…")
         self._dismiss_response()
         self.orb.set_state(OrbState.LISTENING)
+        self.feedback.capture_active(True)
+        self.feedback.play(Cue.LISTENING)
         if self._command_center is not None and self._command_center.isVisible():
             self._command_center.show_status("Listening…")
 
     def _on_processing_started(self) -> None:
+        self.feedback.capture_active(False)
         self.orb.set_state(OrbState.PROCESSING)
         self.show_status("Transcribing...")
 
@@ -432,6 +454,12 @@ class LumaWindow(QMainWindow):
         self.show_status("Processing command...")
 
     def _on_result_ready(self, result: str) -> None:
+        self._display_result(result)
+        if not self._closing:
+            self.feedback.play(Cue.RESPONSE)
+
+    def _display_result(self, result: str) -> None:
+        self.feedback.capture_active(False)
         self._last_response = result
         self.context_menu.set_result_available(True)
         self.orb.set_state(OrbState.RESPONDING)
@@ -443,15 +471,26 @@ class LumaWindow(QMainWindow):
         self._restart_response_timer()
 
     def _on_voice_error(self, error: str) -> None:
+        self.feedback.capture_active(False)
+        self.feedback.play(Cue.ERROR)
         if self._file_dialog is not None:
             self._file_dialog.listen.setEnabled(True)
             self._file_dialog.status.setText(error)
             self._return_to_idle()
             return
-        self._on_result_ready(error)
+        self._display_result(error)
 
     def _on_wake_word_error(self, error: str) -> None:
-        self._on_result_ready(error)
+        self._display_result(error)
+        self.feedback.play(Cue.ERROR)
+
+    def _on_chat_completed(self, success: bool) -> None:
+        if not self._closing:
+            self.feedback.play(Cue.RESPONSE if success else Cue.ERROR)
+
+    def _on_task_completed(self, success: bool) -> None:
+        if not self._closing:
+            self.feedback.play(Cue.TASK if success else Cue.ERROR)
 
     def _show_last_result(self, automatic=False) -> None:
         if self._last_response is None:
@@ -492,6 +531,7 @@ class LumaWindow(QMainWindow):
             self._return_to_idle()
 
     def _return_to_idle(self) -> None:
+        self.feedback.capture_active(False)
         self.orb.set_state(OrbState.IDLE)
         self.hide_status()
 
@@ -515,6 +555,7 @@ class LumaWindow(QMainWindow):
             self._index_dialog.close()
         self.index_manager.shutdown()
         self.manager.request_shutdown()
+        self.feedback.begin_shutdown()
 
     def _on_shutdown_finished(self) -> None:
         self._shutdown_complete = True
@@ -527,6 +568,7 @@ class LumaWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if (self._shutdown_complete and self._index_stopped and self.file_worker is None and not self.automations.busy
+                and not self.feedback.shutting_down
                 and (self._command_center is None or not self._command_center.busy)):
             if self._command_center is not None:
                 self._command_center.close()

@@ -47,6 +47,7 @@ from luma.gui.calendar_panel import CalendarPanel
 from luma.gui.chat_panel import ChatPanel
 from luma.gui.cloud_settings import CloudSettings
 from luma.gui.converter import ImageConverterPanel
+from luma.gui.feedback import Cue, InteractionFeedback
 from luma.gui.files_panel import FilesPanel
 from luma.gui.macos_glass import MacGlass, system_display_options
 from luma.gui.media_converter import MediaConverterPanel
@@ -66,12 +67,14 @@ class CommandCenter(QMainWindow):
     def __init__(
         self, parent: QWidget | None = None, *, automations: AutomationManager | None = None,
         configure_folders: Callable[[], None] | None = None, anchor: QWidget | None = None,
+        feedback: InteractionFeedback | None = None,
     ) -> None:
         super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setWindowTitle("Luma Assistant")
         self.setAccessibleName("Luma Assistant panel")
         self.settings = application_settings()
+        self.feedback = feedback
         self.anchor = anchor
         self._layout_screen: QScreen | None = None
         self._focus_before: QWidget | None = None
@@ -290,9 +293,38 @@ class CommandCenter(QMainWindow):
             lambda _index: self.settings.setValue("speech/language", speech_language.currentData())
         )
         form.addRow("Read-aloud language", speech_language)
+        if self.feedback is not None:
+            self._add_feedback_settings(form, self.feedback)
         layout.addLayout(form)
         layout.addStretch()
         return page
+
+    def _add_feedback_settings(self, form: QFormLayout, feedback: InteractionFeedback) -> None:
+        def save(key: str, value: int | bool) -> None:
+            feedback.settings.setValue(f"feedback/{key}", value)
+            feedback.settings_changed()
+
+        for key, label, default in (
+            ("sounds", "Interaction sounds", True), ("quiet", "Quiet mode", False),
+            ("mic_cues", "Wake and listening sounds", False), ("haptics", "Trackpad feedback", False),
+        ):
+            option = QCheckBox(label)
+            option.setChecked(feedback.enabled(key, default))
+            option.toggled.connect(lambda checked, setting=key: save(setting, checked))
+            if key == "haptics":
+                option.setEnabled(QGuiApplication.platformName() == "cocoa")
+                option.setToolTip("Available with a compatible Mac trackpad.")
+            form.addRow(option)
+        volume = QSlider(Qt.Orientation.Horizontal)
+        volume.setAccessibleName("Interaction sound volume")
+        volume.setRange(0, 100)
+        volume.setValue(feedback.volume)
+        volume.valueChanged.connect(lambda level: save("volume", level))
+        form.addRow("Sound volume", volume)
+        preview = QToolButton()
+        preview.setText("Preview sound")
+        preview.clicked.connect(lambda: feedback.play(Cue.RESPONSE))
+        form.addRow(preview)
 
     def _install_shortcuts(self) -> None:
         QShortcut(QKeySequence(QKeySequence.StandardKey.Find), self).activated.connect(

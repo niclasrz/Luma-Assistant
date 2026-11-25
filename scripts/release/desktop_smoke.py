@@ -10,10 +10,11 @@ from tempfile import TemporaryDirectory
 
 def desktop_smoke(output: str) -> None:
     from PIL import Image
-    from PySide6.QtCore import QPoint, QSettings, QTimer
+    from PySide6.QtCore import QPoint, QSettings, QTimer, QUrl
     from PySide6.QtGui import QColor, QImage, QPainter
+    from PySide6.QtMultimedia import QMediaDevices, QSoundEffect
     from PySide6.QtTextToSpeech import QTextToSpeech
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QSlider
     from smoke_pdf import SAMPLE_PAGES, write_searchable_pdf
 
     from luma import paths
@@ -21,6 +22,7 @@ def desktop_smoke(output: str) -> None:
     from luma.converter.images import convert_image
     from luma.core.command import Intent
     from luma.gui import window as desktop
+    from luma.gui.feedback import Cue, write_tone
     from luma.search.catalog import save_folders
 
     app = QApplication([])
@@ -31,6 +33,9 @@ def desktop_smoke(output: str) -> None:
         QSettings.setDefaultFormat(QSettings.Format.IniFormat)
         QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(root))
         QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.SystemScope, str(root / "system"))
+        settings = paths.application_settings()
+        settings.setValue("feedback/sounds", False)
+        settings.sync()
         save_folders(paths.database_path(), [], mode="custom")
 
         window = desktop.LumaWindow()
@@ -60,6 +65,30 @@ def desktop_smoke(output: str) -> None:
                 raise RuntimeError("Could not save the desktop screenshot")
 
         center_used_native_glass = center.surface.native
+        tone = root / "smoke-tone.wav"
+        write_tone(tone, Cue.RESPONSE)
+        audio_output = not QMediaDevices.defaultAudioOutput().isNull()
+        audio_preview = None
+        if audio_output:
+            player = QSoundEffect(app)
+            player.setVolume(0)
+            player.setSource(QUrl.fromLocalFile(str(tone)))
+            audio_deadline = time.monotonic() + 2
+            while player.status() == QSoundEffect.Status.Loading and time.monotonic() < audio_deadline:
+                app.processEvents()
+                time.sleep(0.01)
+            if player.status() == QSoundEffect.Status.Ready:
+                player.play()
+                app.processEvents()
+            audio_preview = player.isPlaying()
+            player.stop()
+            player.setSource(QUrl())
+            player.deleteLater()
+        feedback_available = (
+            tone.read_bytes().startswith(b"RIFF")
+            and any(slider.accessibleName() == "Interaction sound volume" for slider in center.findChildren(QSlider))
+            and (not audio_output or audio_preview is True)
+        )
         capture("01-assistant")
         # A live-data question exercises the offline chat path and SQLite
         # without installing a model or making a network request.
@@ -103,6 +132,18 @@ def desktop_smoke(output: str) -> None:
 
         conversation_id = center.chat.active_id
         messages = center.chat.store.messages(conversation_id) if conversation_id is not None else []
+        chat_detail = {
+            "initial_online_lookup": initial_online_lookup,
+            "stored_roles": [message.role for message in messages],
+            "transcript": center.chat.transcript.toPlainText(),
+            "completed": not center.chat.busy,
+        }
+        center.chat.new_button.click()
+        center.chat.question.setText("Solve 2x + 5 = 17")
+        center.chat.send_button.click()
+        wait_for_jobs()
+        calculation_id = center.chat.active_id
+        calculated = center.chat.store.messages(calculation_id) if calculation_id is not None else []
         converted = root / "exports" / "sample-converted.png"
         image_ok = False
         if converted.is_file():
@@ -151,6 +192,8 @@ def desktop_smoke(output: str) -> None:
             ),
             "cloud_disabled_by_default": center.chat.reply_source.currentText() == "On-device",
             "calendar_disconnected_by_default": not center.calendar.connected,
+            "local_calculation": len(calculated) == 2 and calculated[-1].content == "x = 6",
+            "interaction_feedback": feedback_available,
             "heif_codec_checked": tuple(heif_roundtrips) == heif_formats and (sys.platform != "darwin" or "HEIC" in heif_formats),
             "compact_orb_panel": 380 <= center.width() <= 460
             and center.chat.reading.currentWidget() is center.chat.result_card
@@ -159,12 +202,6 @@ def desktop_smoke(output: str) -> None:
         engines = QTextToSpeech.availableEngines()
         native_speech = {"darwin": "darwin", "win32": "sapi"}.get(sys.platform)
         results["speech_plugin_available"] = native_speech in engines
-        chat_detail = {
-            "initial_online_lookup": initial_online_lookup,
-            "stored_roles": [message.role for message in messages],
-            "transcript": center.chat.transcript.toPlainText(),
-            "completed": not center.chat.busy,
-        }
         QTimer.singleShot(0, window._quit_luma)
         QTimer.singleShot(10000, lambda: app.exit(2))
         code = app.exec()
@@ -172,7 +209,8 @@ def desktop_smoke(output: str) -> None:
 
         diagnostics = {
             **results, "speech_engines": engines, "native_glass": center_used_native_glass,
-            "heif_roundtrips": heif_roundtrips,
+            "heif_roundtrips": heif_roundtrips, "audio_output_available": audio_output,
+            "audio_preview_playback": audio_preview,
         }
         if not results["conversation_roundtrip"]:
             diagnostics["chat_detail"] = chat_detail

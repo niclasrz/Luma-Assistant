@@ -61,6 +61,12 @@ python scripts/release/release.py dmg --local
 
 The app declares macOS 26.2 as its minimum. Launch `dist/LumaAssistant.app` from Finder and click the orb to test its microphone permission. The app requests access before opening the audio stream and can quit while the prompt is pending. Source launches can inherit a different macOS permission identity. Developer ID signing and notarization are required for public distribution.
 
+## Interaction feedback
+
+In the Luma panel, open **Settings** to adjust interaction sounds, preview the volume, or turn on **Quiet mode**. Startup, shutdown, responses and finished jobs have short tones. Playback uses the system audio output and skips regular cues during spoken replies and command capture.
+
+Wake and listening tones are a separate option because the microphone can pick up speaker audio. Optional trackpad feedback on macOS uses the system performer and depends on the input device. [Qt sound effects](https://doc.qt.io/qt-6/qsoundeffect.html) [AppKit haptic feedback](https://developer.apple.com/documentation/appkit/nshapticfeedbackmanager/defaultperformer)
+
 ## Storage
 
 Development builds store their database, models, and command logs in the `Luma-Assistant` directory under the operating system's generic application-data directory. On macOS that is `~/Library/Application Support/Luma-Assistant`. Qt preferences have a separate application identity. Install any needed models through Model Setup for this application.

@@ -24,6 +24,7 @@ from luma.converter.pdf import export_pdf_pages
 class PdfExportWorker(QThread):
     progress = Signal(int, int)
     result = Signal(str)
+    completed = Signal(bool)
 
     def __init__(self, source: Path, destination: Path, dpi: int, parent: QWidget) -> None:
         super().__init__(parent)
@@ -40,6 +41,7 @@ class PdfExportWorker(QThread):
             self.result.emit(f"Exported {len(files)} pages to {files[0].parent}")
         except InterruptedError:
             self.result.emit("PDF export cancelled.")
+            return
         except ConversionError as error:
             self.result.emit(str(error))
         except OSError:
@@ -47,10 +49,15 @@ class PdfExportWorker(QThread):
         except Exception:
             logging.getLogger(__name__).exception("PDF export failed")
             self.result.emit("PDF export failed. Try a smaller PDF or another output folder.")
+        else:
+            self.completed.emit(True)
+            return
+        self.completed.emit(False)
 
 
 class PdfConverterPanel(QWidget):
     job_finished = Signal()
+    task_completed = Signal(bool)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -129,6 +136,7 @@ class PdfConverterPanel(QWidget):
         self.progress.setRange(0, 0)
         self.progress.show()
         worker.result.connect(self.status.setText)
+        worker.completed.connect(self.task_completed)
         worker.progress.connect(self._on_progress)
         worker.finished.connect(self._finished)
         worker.finished.connect(worker.deleteLater)

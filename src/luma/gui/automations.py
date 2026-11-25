@@ -41,6 +41,7 @@ _SCHEDULE_LABELS = ("Once", "Hourly", "Every 24 hours", "Every seven days")
 
 class AutomationWorker(QThread):
     status = Signal(str)
+    completed = Signal(bool)
 
     def __init__(self, path: Path, index: Path, workflow_id: str | None, parent: QObject) -> None:
         super().__init__(parent)
@@ -56,15 +57,19 @@ class AutomationWorker(QThread):
                 if self.workflow_id is not None:
                     self.status.emit("The workflow is expired, revoked or still running.")
                 return
-            execute(store, run, self.index, self.isInterruptionRequested)
+            outcome = execute(store, run, self.index, self.isInterruptionRequested)
             self.status.emit(f"Run recorded for {run.workflow.name}.")
+            if outcome != "cancelled":
+                self.completed.emit(outcome == "completed")
         except (ValueError, OSError, sqlite3.Error):
             self.status.emit("Could not run the workflow. Check its definition and local storage.")
+            self.completed.emit(False)
 
 
 class AutomationManager(QObject):
     status = Signal(str)
     finished = Signal()
+    task_completed = Signal(bool)
 
     def __init__(self, parent: QObject | None = None, *, index: Path | None = None) -> None:
         super().__init__(parent)
@@ -95,6 +100,7 @@ class AutomationManager(QObject):
         worker = AutomationWorker(self.path, self.index, workflow_id, self)
         self.worker = worker
         worker.status.connect(self.status)
+        worker.completed.connect(self.task_completed)
         worker.finished.connect(self._finished)
         worker.finished.connect(worker.deleteLater)
         worker.start()

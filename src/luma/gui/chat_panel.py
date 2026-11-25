@@ -132,6 +132,7 @@ class ChatPanel(QWidget):
     """A deliberately small chat surface; no hidden cloud requests."""
 
     job_finished = Signal()
+    response_completed = Signal(bool)
     recover_file = Signal()
 
     def __init__(
@@ -593,12 +594,14 @@ class ChatPanel(QWidget):
             self._error("The answer could not be saved to the conversation.")
             return
         self._show_messages()
+        self.response_completed.emit(True)
 
     def _error(self, message: str) -> None:
         if not self._cancel_requested:
             if self._stream_started:
                 self._show_messages()
             self._append_text(f"Error: {message}")
+            self.response_completed.emit(False)
 
     def cancel(self) -> None:
         if self.worker is not None and self.cancel_button.isEnabled() and not self._cancel_requested:

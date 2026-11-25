@@ -210,7 +210,7 @@ class AutomationStore:
 
 def execute(
     store: AutomationStore, run: Run, index: Path, stop_requested: Callable[[], bool],
-) -> None:
+) -> str:
     def check_permission() -> None:
         if stop_requested():
             raise InterruptedError("Workflow cancelled.")
@@ -244,12 +244,16 @@ def execute(
             outputs.append(result.text)
             if not result.success:
                 store.finish(run, "failed", "\n".join(outputs))
-                return
+                return "failed"
     except InterruptedError:
         store.finish(run, "cancelled", "Workflow cancelled.")
+        return "cancelled"
     except AutomationError as error:
         store.finish(run, "blocked", str(error))
+        return "blocked"
     except (OSError, sqlite3.Error):
         store.finish(run, "failed", "Could not read the local index or workflow storage.")
+        return "failed"
     else:
         store.finish(run, "completed", "\n".join(outputs))
+        return "completed"

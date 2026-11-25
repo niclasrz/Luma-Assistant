@@ -20,6 +20,7 @@ class WorkerManager(QObject):
     file_opened = Signal(object, object)
     tool_requested = Signal(str)
     selection_ready = Signal(object, str)
+    wake_detected = Signal()
     listening_started = Signal()
     processing_started = Signal()
     transcript_ready = Signal(str)
@@ -279,6 +280,7 @@ class WorkerManager(QObject):
             return
         if self.sender() is not self.wake_word_worker:
             return
+        self.wake_detected.emit()
         self.listening_started.emit()
 
     @Slot(object)
