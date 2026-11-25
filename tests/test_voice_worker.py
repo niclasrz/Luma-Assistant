@@ -79,6 +79,25 @@ def test_selection_worker_returns_context_and_never_routes_general_commands(monk
     assert selected == [(context, "Open Laser.pdf")]
 
 
+@pytest.mark.parametrize("language", ["en", "de"])
+def test_explicit_transcription_language_uses_a_single_pass(monkeypatch, language):
+    calls = []
+    monkeypatch.setattr(voice_module, "record_audio", lambda **kwargs: object())
+
+    def transcribe(audio, language=None):
+        calls.append(language)
+        return "Wie ist es draussen"
+
+    monkeypatch.setattr(voice_module, "transcribe_audio", transcribe)
+    monkeypatch.setattr(voice_module, "process_command", lambda text, **kwargs: text)
+    worker = voice_module.VoiceWorker(language=language)
+    result = []
+    worker.result_ready.connect(result.append)
+    worker.run()
+    assert calls == [language]
+    assert result == ["Wie ist es draussen"]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="MLX Whisper test")
 def test_whisper_rejects_non_text_transcript(tmp_path, monkeypatch):
     from luma.audio import speech_to_text

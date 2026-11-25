@@ -449,7 +449,7 @@ def test_wake_handoff_waits_for_stream_owner_and_shutdown(app, monkeypatch):
         error_occurred = Signal(str)
         finished = Signal()
 
-        def __init__(self, microphone_name, selection_context, audio, push_to_talk=False):
+        def __init__(self, microphone_name, selection_context, audio, push_to_talk=False, language=None):
             super().__init__()
             self.audio = audio
             self.selection_context: object | None = selection_context

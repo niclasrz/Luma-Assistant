@@ -8,6 +8,7 @@ if sys.platform != "win32":
 from luma.models import WHISPER, installed_model
 
 MODEL = WHISPER
+TRANSCRIPTION_LANGUAGE_KEY = "speech/input_language"
 
 ALLOWED_LANGUAGES = {
     "en",

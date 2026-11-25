@@ -40,12 +40,13 @@ class VoiceWorker(QThread):
     def __init__(
         self, microphone_name: str | None = None, *,
         selection_context: object | None = None, audio: np.ndarray | None = None,
-        push_to_talk: bool = False,
+        push_to_talk: bool = False, language: str | None = None,
     ) -> None:
         super().__init__()
         self.microphone_name = microphone_name
         self.selection_context = selection_context
         self.audio = audio
+        self.language = language
         self._released = Event() if push_to_talk else None
 
     def finish_recording(self) -> None:
@@ -63,12 +64,15 @@ class VoiceWorker(QThread):
                 return
             self.processing_started.emit()
 
-            used_german = False
-            try:
-                transcript = transcribe_audio(audio)
-            except ValueError:
-                used_german = True
-                transcript = transcribe_audio(audio, language="de")
+            used_german = self.language == "de"
+            if self.language is not None:
+                transcript = transcribe_audio(audio, language=self.language)
+            else:
+                try:
+                    transcript = transcribe_audio(audio)
+                except ValueError:
+                    used_german = True
+                    transcript = transcribe_audio(audio, language="de")
 
             if self.isInterruptionRequested():
                 return
@@ -82,7 +86,7 @@ class VoiceWorker(QThread):
                 self.selection_ready.emit(self.selection_context, transcript)
                 return
 
-            if (not used_german and route_command(transcript).intent is Intent.UNKNOWN
+            if (self.language is None and not used_german and route_command(transcript).intent is Intent.UNKNOWN
                     and _german_hint(transcript)):
                 # A second transcription pass is an optional improvement.
                 # An error on the second pass must not discard a valid first result.

@@ -9,8 +9,10 @@ from __future__ import annotations
 from PySide6.QtCore import QObject, Qt, Signal, Slot
 
 from luma.audio.permissions import microphone_permission
+from luma.audio.speech_to_text import TRANSCRIPTION_LANGUAGE_KEY
 from luma.gui.voice_worker import VoiceWorker
 from luma.gui.wake_word_worker import WakeWordWorker
+from luma.paths import application_settings
 
 
 class WorkerManager(QObject):
@@ -175,9 +177,11 @@ class WorkerManager(QObject):
 
         self._pending_voice_start = False
         wake_capture = self._wake_audio is not None
+        language = application_settings().value(TRANSCRIPTION_LANGUAGE_KEY)
         worker = VoiceWorker(
             microphone_name=self.microphone_name, selection_context=self.selection_context,
             audio=self._wake_audio, push_to_talk=self._pending_push_to_talk,
+            language=language if isinstance(language, str) and language in {"de", "en"} else None,
         )
         self._wake_audio = None
         self._pending_push_to_talk = False

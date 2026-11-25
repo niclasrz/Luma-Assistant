@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from luma.audio.speech_to_text import TRANSCRIPTION_LANGUAGE_KEY
 from luma.gui.automations import AutomationManager, AutomationsPanel
 from luma.gui.calendar_panel import CalendarPanel
 from luma.gui.chat_panel import ChatPanel
@@ -287,6 +288,16 @@ class CommandCenter(QMainWindow):
         self.surface_opacity.setValue(opacity if isinstance(opacity, int) else 80)
         self.surface_opacity.valueChanged.connect(self._save_opacity)
         form.addRow("Panel opacity", self.surface_opacity)
+        transcription_language = QComboBox()
+        transcription_language.setAccessibleName("Transcription language")
+        for name, code in (("Automatic", ""), ("English", "en"), ("Deutsch", "de")):
+            transcription_language.addItem(name, code)
+        available_language = transcription_language.findData(self.settings.value(TRANSCRIPTION_LANGUAGE_KEY, ""))
+        transcription_language.setCurrentIndex(max(0, available_language))
+        transcription_language.currentIndexChanged.connect(
+            lambda _index: self.settings.setValue(TRANSCRIPTION_LANGUAGE_KEY, transcription_language.currentData())
+        )
+        form.addRow("Transcription language", transcription_language)
         speech_language = QComboBox()
         speech_language.setAccessibleName("Read-aloud language")
         for name, locale in (("System", ""), ("English", "en_US"), ("Deutsch", "de_DE")):

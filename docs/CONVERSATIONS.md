@@ -22,7 +22,7 @@ Open the panel from Luma's menu or press **Command–Shift–Space** on macOS or
 
 In **Settings**, choose a color theme, adjust panel opacity, or turn on **Reduce transparency**, **Reduce panel motion**, or **High contrast**. macOS uses system blur behind the panel and honors the system's accessibility display options when the panel opens. Windows uses a Qt-painted surface.
 
-Use **Read aloud** to play the last saved answer through an installed system voice. Choose English, German or the system language in **Settings**. Wake-word detection pauses during playback. [Qt platform speech engines](https://doc.qt.io/qt-6/qttexttospeech-engines.html)
+Use **Read aloud** to play the last saved answer through an installed system voice. In **Settings**, choose the read-aloud voice language separately from the transcription language. Transcription can detect English or German automatically or use your selected language for the next recording. Wake-word detection pauses during playback. [Qt platform speech engines](https://doc.qt.io/qt-6/qttexttospeech-engines.html)
 
 For a local voice command, press and hold **Hold to talk**, or focus it and hold **Space**. Start speaking when Luma shows that it is listening, then release to transcribe. A click on the orb still listens until silence. Starting a voice command stops read-aloud playback. Use **Command–.** on macOS or **Ctrl–.** on Windows to cancel. On first use, grant microphone access in the system prompt, then hold the button again.
 
