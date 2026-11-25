@@ -29,7 +29,7 @@ Luma Assistant is being developed as a free, local-first desktop assistant for m
 
 ## Development checkpoint
 
-- **M3 and M4** have an orb-connected desktop panel with compact and expanded layouts, keyboard navigation, macOS native blur and a Qt material fallback, local streaming chat, model profiles, chat model storage selection and removal, history search and export, and opt-in citations from selected sources. Physical multi-monitor and screen-reader acceptance, broad live retrieval, and 8 GB acceptance remain open.
+- **M3 and M4** have an orb-connected desktop panel with compact and expanded layouts, keyboard navigation, macOS native blur and a Qt material fallback, local streaming chat, model profiles, chat model storage selection and removal, history search and export, and opt-in citations for population, currency, Python releases and Swiss federal press releases. Physical multi-monitor and screen-reader acceptance, broader live retrieval, and 8 GB acceptance remain open.
 - **M5** has push-to-talk and cancellation in the panel, as well as on-demand English and German playback of saved chat replies using installed desktop voices. Hands-free follow-ups and physical microphone acceptance on both platforms remain open.
 - Chat and voice share a local calculator for fractions, powers, percentages, roots, trigonometry, linear equations, rectangular area, perimeter and volume, and length, area and volume unit conversions. Append “show steps” or “mit Rechenweg” for the calculation steps.
 - **M6 and M7** have image previews, static raster export with optional size and resolution controls, safe SVG import, HEIC and HEIF conversion with available local codecs, PDF page-to-PNG and image-to-PDF conversion, PDF and DOCX text extraction, PDF optimization and embedded-image extraction with local utilities, and audio and video conversion with installed FFmpeg. Animated-image conversion and layout-preserving office conversion remain open.
@@ -44,4 +44,6 @@ Luma Assistant is being developed as a free, local-first desktop assistant for m
 - Record startup time, idle CPU and memory, and speech-to-response latency with the test hardware and conditions. Validate the 8 GB target on actual 8 GB hardware.
 - Keep the development status and attribution accurate. Exclude local agent instructions, credentials, user data, model caches, and generated outputs from Git.
 
-Close M1 before starting M2. Hardware-dependent microphone and model setup checks on both operating systems are required before public release readiness.
+Hardware-dependent microphone and model setup checks on both operating systems remain part of release acceptance.
+
+See [Private preview and release checks](RELEASE_READINESS.md) for signing, licensing and public-release prerequisites.

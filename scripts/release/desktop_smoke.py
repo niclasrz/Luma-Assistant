@@ -19,10 +19,13 @@ def desktop_smoke(output: str) -> None:
 
     from luma import paths
     from luma.automations import AutomationStore, Step
+    from luma.converter.executables import installed_executable
     from luma.converter.images import convert_image
     from luma.core.command import Intent
+    from luma.documents import read_document
     from luma.gui import window as desktop
     from luma.gui.feedback import Cue, write_tone
+    from luma.gui.pdf_converter import PdfOperation
     from luma.memory.conversations import ConversationStore
     from luma.search.catalog import save_folders
 
@@ -169,6 +172,26 @@ def desktop_smoke(output: str) -> None:
         if combined.is_file():
             with combined.open("rb") as document:
                 combined_ok = document.read(5) == b"%PDF-"
+        pdf_tools: dict[str, bool] = {}
+        if installed_executable("qpdf") is not None:
+            searchable = root / "searchable.pdf"
+            write_searchable_pdf(searchable, tuple(f"Searchable page {number}" for number in range(1, 41)))
+            center.pdf_converter.source.setText(str(searchable))
+            center.pdf_converter.operation.setCurrentIndex(center.pdf_converter.operation.findData(PdfOperation.OPTIMIZE))
+            center.pdf_converter.export.click()
+            wait_for_jobs()
+            optimized = root / "exports" / "searchable-converted.pdf"
+            pdf_tools["qpdf"] = (
+                optimized.is_file() and optimized.stat().st_size < searchable.stat().st_size
+                and read_document(optimized) == read_document(searchable)
+            )
+        if combined_ok and installed_executable("pdfimages") is not None:
+            center.pdf_converter.source.setText(str(combined))
+            center.pdf_converter.operation.setCurrentIndex(center.pdf_converter.operation.findData(PdfOperation.IMAGES))
+            center.pdf_converter.export.click()
+            wait_for_jobs()
+            embedded = root / "exports" / "images-converted-images"
+            pdf_tools["pdfimages"] = len(list(embedded.glob("*.png"))) == 1
         heif_formats = tuple(name for name in ("HEIC", "HEIF") if center.converter.format.findText(name) >= 0)
         heif_roundtrips = []
         for name in heif_formats:
@@ -193,6 +216,7 @@ def desktop_smoke(output: str) -> None:
             and calculation_id is not None and restored.messages(calculation_id)[-1].content == "x = 6",
             "conversion": image_ok and source.read_bytes() == original,
             "pdf_export": pdf_ok,
+            "installed_pdf_tools": all(pdf_tools.values()),
             "image_to_pdf": combined_ok,
             "pdf_text": "\n\n".join(SAMPLE_PAGES) in center.files.preview.toPlainText(),
             "scheduled_calculation": any(
@@ -217,7 +241,7 @@ def desktop_smoke(output: str) -> None:
 
         diagnostics = {
             **results, "speech_engines": engines, "native_glass": center_used_native_glass,
-            "heif_roundtrips": heif_roundtrips, "audio_output_available": audio_output,
+            "heif_roundtrips": heif_roundtrips, "pdf_tools_exercised": pdf_tools, "audio_output_available": audio_output,
             "audio_preview_playback": audio_preview,
         }
         if not results["conversation_roundtrip"]:
