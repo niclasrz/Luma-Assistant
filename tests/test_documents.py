@@ -4,7 +4,6 @@ from types import SimpleNamespace
 from zipfile import ZipFile
 
 import pytest
-from PySide6.QtGui import QPainter, QPdfWriter
 
 from luma.ai import document_summary
 from luma.ai.backend import ChatMessage
@@ -12,6 +11,7 @@ from luma.ai.config import AIConfig
 from luma.documents import DocumentError, DocumentText, read_document
 from luma.gui.files_panel import FilesWorker
 from luma.search import catalog
+from scripts.release.smoke_pdf import SAMPLE_PAGES, write_searchable_pdf
 
 
 def test_read_docx_body_in_order_without_reading_external_relationships(tmp_path):
@@ -29,15 +29,15 @@ def test_read_docx_body_in_order_without_reading_external_relationships(tmp_path
 
 def test_pdf_text_extraction_has_searchable_text_and_page_order(app, tmp_path):
     source = tmp_path / "document.pdf"
-    writer = QPdfWriter(str(source))
-    painter = QPainter(writer)
-    painter.drawText(140, 140, "Sample first page")
-    assert writer.newPage()
-    painter.drawText(140, 140, "Sample second page")
-    painter.end()
-    del painter, writer
-    text = read_document(source).text
-    assert 0 <= text.index("Sample first page") < text.index("Sample second page")
+    write_searchable_pdf(source)
+    assert read_document(source) == DocumentText("\n\n".join(SAMPLE_PAGES), False)
+
+
+def test_pdf_without_searchable_text_reports_ocr_requirement(app, tmp_path):
+    source = tmp_path / "blank.pdf"
+    write_searchable_pdf(source, ("",))
+    with pytest.raises(DocumentError, match="no extractable text"):
+        read_document(source)
 
 
 def test_choose_document_limits_and_revoked_index_access(app, tmp_path, monkeypatch):

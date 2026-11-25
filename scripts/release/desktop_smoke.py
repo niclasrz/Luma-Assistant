@@ -10,9 +10,9 @@ from tempfile import TemporaryDirectory
 def desktop_smoke(output: str) -> None:
     from PIL import Image
     from PySide6.QtCore import QSettings, QTimer
-    from PySide6.QtGui import QPainter, QPdfWriter
     from PySide6.QtTextToSpeech import QTextToSpeech
     from PySide6.QtWidgets import QApplication
+    from smoke_pdf import SAMPLE_PAGES, write_searchable_pdf
 
     from luma import paths
     from luma.automations import AutomationStore, Step
@@ -53,11 +53,7 @@ def desktop_smoke(output: str) -> None:
         center.converter.convert_button.click()
 
         pdf = root / "sample.pdf"
-        writer = QPdfWriter(str(pdf))
-        painter = QPainter(writer)
-        painter.drawText(100, 100, "Luma smoke test")
-        painter.end()
-        del painter, writer
+        write_searchable_pdf(pdf)
         center.pdf_converter.source.setText(str(pdf))
         center.pdf_converter.folder.setText(str(root / "exports"))
         center.pdf_converter.dpi.setValue(72)
@@ -109,7 +105,7 @@ def desktop_smoke(output: str) -> None:
             "conversion": image_ok and source.read_bytes() == original,
             "pdf_export": pdf_ok,
             "image_to_pdf": combined_ok,
-            "pdf_text": "Luma smoke test" in center.files.preview.toPlainText(),
+            "pdf_text": "\n\n".join(SAMPLE_PAGES) in center.files.preview.toPlainText(),
             "scheduled_calculation": any(
                 run.status == "completed" and "8 + 4 = 12" in run.detail for run in schedules.history(workflow)
             ),
