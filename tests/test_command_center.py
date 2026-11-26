@@ -62,6 +62,7 @@ def test_native_material_is_released_for_opaque_mode_and_panel_hide(app, monkeyp
             self.detached = True
 
     monkeypatch.setattr(CommandCenter, "_attach_backdrop", lambda widget: Backdrop(dark=widget._dark))
+    monkeypatch.setattr(command_center, "system_display_options", DisplayOptions)
     center = CommandCenter()
     try:
         center.present()

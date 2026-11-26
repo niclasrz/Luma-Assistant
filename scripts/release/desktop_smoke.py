@@ -304,6 +304,11 @@ def desktop_smoke(output: str) -> None:
         closed = not center.isVisible() and not center.surface.native
         window._show_command_center()
         reopened = center.isVisible() and center.material_backend == material_backend
+        source_heif = os.environ.get("LUMA_SMOKE_SOURCE_HEIF")
+        if source_heif is None:
+            heif_availability_matches = sys.platform != "darwin" or "HEIC" in heif_formats
+        else:
+            heif_availability_matches = ",".join(heif_formats) == source_heif
         results = {
             "geist_font_available": geist_available,
             "offline_preferences_isolated": not initial_online_lookup
@@ -324,7 +329,7 @@ def desktop_smoke(output: str) -> None:
             "calendar_disconnected_by_default": not center.calendar.connected,
             "local_calculation": len(calculated) == 2 and calculated[-1].content == "x = 6",
             "interaction_feedback": feedback_available,
-            "heif_codec_checked": tuple(heif_roundtrips) == heif_formats and (sys.platform != "darwin" or "HEIC" in heif_formats),
+            "heif_codec_checked": tuple(heif_roundtrips) == heif_formats and heif_availability_matches,
             "compact_orb_panel": compact and closed and reopened and empty_assistant and long_response,
             "compact_controls_fit": assistant_controls_fit and calendar_controls_fit and converter_controls_fit,
             "accessible_material_switching": reduced_transparency and high_contrast,
@@ -341,7 +346,8 @@ def desktop_smoke(output: str) -> None:
             **results, "native_glass": material_backend == "NSGlassEffectView",
             "material_backend": material_backend,
             "windows_backdrop_reacts_to_background": windows_backdrop_reacts,
-            "heif_roundtrips": heif_roundtrips, "pdf_tools_exercised": pdf_tools, "audio_output_available": audio_output,
+            "heif_formats": heif_formats, "heif_roundtrips": heif_roundtrips, "source_heif_formats": source_heif,
+            "pdf_tools_exercised": pdf_tools, "audio_output_available": audio_output,
             "audio_preview_playback": audio_preview,
         }
         if not results["conversation_roundtrip"]:
