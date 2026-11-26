@@ -35,7 +35,7 @@ def test_appearance_controls_persist_in_the_command_center(app, tmp_path, monkey
 
 def test_system_reduced_transparency_and_increased_contrast_are_respected(app, monkeypatch):
     from luma.gui import command_center
-    from luma.gui.macos_glass import DisplayOptions
+    from luma.gui.display_options import DisplayOptions
 
     monkeypatch.setattr(command_center, "system_display_options", lambda: DisplayOptions(True, True, True))
     center = CommandCenter()
@@ -47,6 +47,48 @@ def test_system_reduced_transparency_and_increased_contrast_are_respected(app, m
         assert center.surface.colors.text == "#000000"
     finally:
         center.close()
+
+
+def test_native_material_is_released_for_opaque_mode_and_panel_hide(app, monkeypatch):
+    from luma.gui import command_center
+
+    opened = []
+
+    class Backdrop:
+        backend = "NSGlassEffectView"
+
+        def __init__(self, *, dark: bool) -> None:
+            self.dark = dark
+            self.detached = False
+            opened.append(self)
+
+        def set_dark(self, dark: bool) -> None:
+            self.dark = dark
+
+        def detach(self) -> None:
+            assert not self.detached
+            self.detached = True
+
+    monkeypatch.setattr(command_center.MacGlass, "attach", lambda _widget, _radius, *, dark: Backdrop(dark=dark))
+    center = CommandCenter()
+    try:
+        center.present()
+        first = opened[-1]
+        assert center.material_backend == "NSGlassEffectView"
+        center.theme.setCurrentText("Dark")
+        assert first.dark
+        center.opaque.setChecked(True)
+        assert first.detached and center.material_backend == "Qt opaque"
+        center.opaque.setChecked(False)
+        second = opened[-1]
+        assert second is not first and second.dark
+        center.close()
+        assert second.detached and not center.surface.native
+        center.present()
+        assert len(opened) == 3 and center.material_backend == "NSGlassEffectView"
+    finally:
+        center.close()
+    assert opened[-1].detached
 
 
 def test_command_center_contains_integrated_converter(app):

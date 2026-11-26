@@ -67,8 +67,15 @@ def desktop_smoke(output: str) -> None:
                 painter.end()
             if not canvas.save(str(folder / f"{name}.png")):
                 raise RuntimeError("Could not save the desktop screenshot")
+            if app.platformName() == "windows" and os.environ.get("GITHUB_ACTIONS") == "true":
+                screen = center.screen()
+                if screen is not None and screen.geometry().contains(bounds):
+                    origin = bounds.topLeft() - screen.geometry().topLeft()
+                    desktop = screen.grabWindow(0, origin.x(), origin.y(), bounds.width(), bounds.height())
+                    if not desktop.isNull():
+                        desktop.save(str(folder / f"{name}-composited.png"))
 
-        center_used_native_glass = center.surface.native
+        material_backend = center.material_backend
         tone = root / "smoke-tone.wav"
         write_tone(tone, Cue.RESPONSE)
         audio_output = not QMediaDevices.defaultAudioOutput().isNull()
@@ -207,6 +214,21 @@ def desktop_smoke(output: str) -> None:
                     heif_roundtrips.append(name)
         window._on_result_ready("Result: 26750")
         capture("03-response")
+        compact = (
+            380 <= center.width() <= 460
+            and center.chat.reading.currentWidget() is center.chat.result_card
+            and center.chat.orb_result.toPlainText() == "26,750"
+        )
+        center.opaque.setChecked(True)
+        reduced_transparency = center.material_backend == "Qt opaque" and not center.surface.native
+        center.opaque.setChecked(False)
+        center.contrast.setChecked(True)
+        high_contrast = center.material_backend == "Qt opaque" and not center.surface.native
+        center.contrast.setChecked(False)
+        center.close()
+        closed = not center.isVisible() and not center.surface.native
+        window._show_command_center()
+        reopened = center.isVisible() and center.material_backend == material_backend
         results = {
             "offline_preferences_isolated": not initial_online_lookup
             and Path(center.chat.settings.fileName()).is_relative_to(root),
@@ -227,9 +249,11 @@ def desktop_smoke(output: str) -> None:
             "local_calculation": len(calculated) == 2 and calculated[-1].content == "x = 6",
             "interaction_feedback": feedback_available,
             "heif_codec_checked": tuple(heif_roundtrips) == heif_formats and (sys.platform != "darwin" or "HEIC" in heif_formats),
-            "compact_orb_panel": 380 <= center.width() <= 460
-            and center.chat.reading.currentWidget() is center.chat.result_card
-            and center.chat.orb_result.toPlainText() == "26,750",
+            "compact_orb_panel": compact and closed and reopened,
+            "accessible_material_switching": reduced_transparency and high_contrast,
+            "expected_native_material": sys.platform != "darwin"
+            or center._display_options.high_contrast or center._display_options.reduce_transparency
+            or material_backend == "NSGlassEffectView",
         }
         engines = QTextToSpeech.availableEngines()
         native_speech = {"darwin": "darwin", "win32": "sapi"}.get(sys.platform)
@@ -240,7 +264,8 @@ def desktop_smoke(output: str) -> None:
         results["shutdown"] = code == 0 and window._shutdown_complete and not center.busy
 
         diagnostics = {
-            **results, "speech_engines": engines, "native_glass": center_used_native_glass,
+            **results, "speech_engines": engines, "native_glass": material_backend == "NSGlassEffectView",
+            "material_backend": material_backend,
             "heif_roundtrips": heif_roundtrips, "pdf_tools_exercised": pdf_tools, "audio_output_available": audio_output,
             "audio_preview_playback": audio_preview,
         }

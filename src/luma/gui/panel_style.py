@@ -14,6 +14,8 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QWidget
 
+PANEL_CORNER_RADIUS = 20
+
 
 @dataclass(frozen=True)
 class PanelColors:
@@ -114,12 +116,16 @@ class PanelSurface(QWidget):
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
             painter.fillRect(event.rect(), QColor(0, 0, 0, 0))
             surface = QPainterPath()
-            surface.addRoundedRect(bounds, 20, 20)
+            surface.addRoundedRect(bounds, PANEL_CORNER_RADIUS, PANEL_CORNER_RADIUS)
+            if self.native:
+                # A small tint retains the opacity control while leaving the system material visible.
+                tint = QColor(self.colors.top)
+                tint.setAlpha(round((self.opacity - 35) * 0.55))
+                painter.fillPath(surface, tint)
+                return
             gradient = QLinearGradient(bounds.topLeft(), bounds.bottomLeft())
             fill_top, fill_bottom = QColor(self.colors.top), QColor(self.colors.bottom)
-            alpha = 255 if self.opaque else (
-                round(40 + self.opacity * 1.25) if self.native else round(206 + self.opacity * 0.49)
-            )
+            alpha = 255 if self.opaque else min(255, round(206 + self.opacity * 0.49))
             fill_top.setAlpha(alpha)
             fill_bottom.setAlpha(min(255, alpha + 8))
             gradient.setColorAt(0, fill_top)
