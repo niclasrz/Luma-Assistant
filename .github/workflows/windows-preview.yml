@@ -35,7 +35,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           PYTHONFAULTHANDLER: "1"
         run: |
-          python -m pytest --basetemp="$env:USERPROFILE\Documents\LumaAssistantPytest" -q
+          python -m pytest --basetemp="$env:USERPROFILE\Documents\LumaAssistantPytest" -q -s
       - name: Install PyInstaller
         run: python -m pip install "pyinstaller>=6.12,<7"
       - name: Package unsigned Luma.exe
