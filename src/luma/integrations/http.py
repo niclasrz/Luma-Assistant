@@ -4,8 +4,6 @@ import json
 import time
 from collections.abc import Callable
 
-import httpx
-
 MAX_RESPONSE_BYTES = 2_000_000
 _TIMEOUT = 10.0
 
@@ -33,6 +31,8 @@ def request_object(
     check_cancel(stop_requested)
     if not url.startswith("https://"):
         raise ValueError("Integration requests require HTTPS.")
+    import httpx
+
     headers = {"Accept-Encoding": "identity", **(headers or {})}
     deadline = time.monotonic() + _TIMEOUT
     try:

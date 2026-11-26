@@ -11,7 +11,7 @@ from luma.actions.math_requests import answer_calculation
 from luma.actions.schedules import Confirm, run_schedule
 from luma.ai.service import get_interpreter
 from luma.core.command import Intent, file_selection_command
-from luma.core.execution import ActionRegistry, ActionRequest, ActionResult
+from luma.core.execution import ActionRegistry, ActionRequest, ActionResult, Capability
 from luma.location.provider import LocationError
 from luma.nlu.router import route_command
 from luma.paths import database_path
@@ -48,9 +48,11 @@ def get_weather_service() -> WeatherService:
     if sys.platform == "win32":
         from luma.location.windows import WindowsLocationProvider
         location_provider = WindowsLocationProvider()
-    else:
+    elif sys.platform == "darwin":
         from luma.location.macos import MacOSLocationProvider
         location_provider = MacOSLocationProvider()
+    else:
+        raise LocationError("Location is unavailable on this platform.")
     return WeatherService(
         location_provider=location_provider,
         weather_provider=OpenMeteoProvider(),
@@ -125,21 +127,29 @@ def _open_tool(tool: str, title: str, on_tool_opened: Callable[[str], None] | No
     return ActionResult(f"Opened Luma {title}.", True)
 
 
-def _dispatch(
-    request: ActionRequest,
+def _command_registry(
     on_file_opened: Callable[[FileSearch, Path], None] | None,
     on_tool_opened: Callable[[str], None] | None,
-) -> ActionResult:
+) -> ActionRegistry:
     # A per-call registry keeps GUI callbacks isolated between requests.
     registry = ActionRegistry()
-    registry.register(Intent.OPEN_FILE, lambda item: _open_indexed_file(item, on_file_opened))
-    registry.register(Intent.CALCULATE, _calculate)
-    registry.register(Intent.WEATHER, _weather)
-    registry.register(Intent.OPEN_CONVERTER, lambda item: _open_tool("converter", "Converter", on_tool_opened))
-    registry.register(Intent.OPEN_CALENDAR, lambda item: _open_tool(
-        "calendar-tomorrow" if item.command.target == "tomorrow" else "calendar", "Calendar", on_tool_opened,
-    ))
-    return registry.dispatch(request)
+    registry.register(
+        Capability(Intent.OPEN_FILE, "Open indexed file"),
+        lambda item: _open_indexed_file(item, on_file_opened),
+    )
+    registry.register(Capability(Intent.CALCULATE, "Calculate"), _calculate)
+    registry.register(Capability(Intent.WEATHER, "Weather"), _weather)
+    registry.register(
+        Capability(Intent.OPEN_CONVERTER, "Open Converter"),
+        lambda item: _open_tool("converter", "Converter", on_tool_opened),
+    )
+    registry.register(
+        Capability(Intent.OPEN_CALENDAR, "Open Calendar"),
+        lambda item: _open_tool(
+            "calendar-tomorrow" if item.command.target == "tomorrow" else "calendar", "Calendar", on_tool_opened,
+        ),
+    )
+    return registry
 
 
 def process_command(
@@ -185,13 +195,13 @@ def process_command(
             logging.getLogger(__name__).debug("AI fallback failed", exc_info=True)
             ai_error = f"{type(error).__name__}: {error}"
 
-    result = _dispatch(
+    registry = _command_registry(on_file_opened, on_tool_opened)
+    result = registry.dispatch(
         ActionRequest(command=command, input_text=input_text, source=source, stop_requested=stop_requested),
-        on_file_opened,
-        on_tool_opened,
     )
 
     if result.log:
+        capability = registry.capability(command.intent)
         log_command(
             input_text=input_text,
             intent=command.intent.name,
@@ -202,6 +212,7 @@ def process_command(
             source=source,
             ai_used=ai_used,
             ai_error=ai_error,
+            log_input=capability is not None and capability.log_input,
         )
     if on_outcome is not None:
         on_outcome(result.success)

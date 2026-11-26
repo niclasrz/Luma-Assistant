@@ -1,13 +1,16 @@
+from __future__ import annotations
+
 from collections import deque
 from collections.abc import Callable
-
-import numpy as np
-import sherpa_onnx
-import sounddevice as sd
+from typing import TYPE_CHECKING
 
 from luma.audio.microphone import record_from_stream
 from luma.models import WAKE_FILES, wake_directory
 from luma.paths import resource_path
+
+if TYPE_CHECKING:
+    import numpy as np
+    import sherpa_onnx
 
 KEYWORDS_FILE = resource_path("audio", "keywords.txt")
 
@@ -16,6 +19,8 @@ def create_keyword_spotter() -> sherpa_onnx.KeywordSpotter:
     """Create the keyword spotter used for wake-word detection."""
 
     model_dir = wake_directory()
+    import sherpa_onnx
+
     tokens, encoder, decoder, joiner = (str(model_dir / filename) for filename in WAKE_FILES)
     return sherpa_onnx.KeywordSpotter(
         tokens=tokens,
@@ -41,6 +46,8 @@ def listen_for_wake_word(
     """Listen until the wake word is detected or listening is interrupted."""
 
     spotter = create_keyword_spotter()
+    import sounddevice as sd
+
     sherpa_stream = spotter.create_stream()
 
     sample_rate = 16000

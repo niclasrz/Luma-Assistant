@@ -36,18 +36,30 @@ class ActionResult:
 ActionHandler = Callable[[ActionRequest], ActionResult]
 
 
+@dataclass(frozen=True, slots=True)
+class Capability:
+    intent: Intent
+    title: str
+    log_input: bool = False
+
+
 class ActionRegistry:
     """Dispatch only explicitly registered intents; never arbitrary OS calls."""
 
     def __init__(self) -> None:
-        self._handlers: dict[Intent, ActionHandler] = {}
+        self._actions: dict[Intent, tuple[Capability, ActionHandler]] = {}
 
-    def register(self, intent: Intent, handler: ActionHandler) -> None:
+    def register(self, capability: Capability, handler: ActionHandler) -> None:
+        intent = capability.intent
         if not isinstance(intent, Intent) or intent is Intent.UNKNOWN:
             raise ValueError("Only explicit supported intents may be registered.")
-        if intent in self._handlers:
+        if intent in self._actions:
             raise ValueError(f"Capability already registered: {intent.value}")
-        self._handlers[intent] = handler
+        self._actions[intent] = capability, handler
+
+    def capability(self, intent: Intent) -> Capability | None:
+        action = self._actions.get(intent)
+        return action[0] if action is not None else None
 
     def dispatch(
         self,
@@ -59,7 +71,8 @@ class ActionRegistry:
         if allowed_intents is not None and intent not in allowed_intents:
             return ActionResult("Permission denied.", False, "permission_denied")
         request.check_cancel()
-        handler = self._handlers.get(intent)
-        if handler is None:
+        action = self._actions.get(intent)
+        if action is None:
             return ActionResult("Unknown command.", False, "unknown_command")
+        _, handler = action
         return handler(request)

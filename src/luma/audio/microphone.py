@@ -3,11 +3,12 @@ from collections import deque
 from collections.abc import Callable, Iterable
 
 import numpy as np
-import sounddevice as sd
 
 
 def get_input_devices() -> list[str]:
     """Return the names of available audio input devices."""
+    import sounddevice as sd
+
     devices = sd.query_devices()
     input_devices: list[str] = []
 
@@ -38,6 +39,8 @@ def record_audio(
         raise InterruptedError("Audio recording interrupted.")
     if finish_requested and finish_requested():
         raise TimeoutError("No speech detected.")
+    import sounddevice as sd
+
     with sd.InputStream(
         device=device_name or None, samplerate=sample_rate,
         channels=1, dtype="float32", blocksize=block_size,

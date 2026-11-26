@@ -23,9 +23,13 @@ jobs:
       - name: Install Luma and test tools
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[dev]" "PySide6==6.11.2"
-      - name: Compile Python modules
-        run: python -m compileall -q src
+          python -m pip install -e ".[dev]"
+      - name: Check dependencies and source
+        run: |
+          python -m pip check
+          python -m compileall -q src
+          python -m ruff check .
+          python -m pyright
       - name: Prepare allowed test workspace
         shell: pwsh
         run: |

@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 def inference(output: str) -> None:
-    import mlx_whisper
+    import mlx_whisper  # pyright: ignore[reportMissingImports]
     import numpy as np
 
     from luma.ai.chat import local_chat_reply

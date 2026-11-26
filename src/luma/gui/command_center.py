@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import (
     QEvent,
@@ -52,17 +53,19 @@ from luma.gui.converter import ImageConverterPanel
 from luma.gui.display_options import system_display_options, watch_display_options
 from luma.gui.feedback import Cue, InteractionFeedback
 from luma.gui.files_panel import FilesPanel
-from luma.gui.macos_glass import MacGlass
 from luma.gui.media_converter import MediaConverterPanel
 from luma.gui.model_setup import ModelSetupDialog
 from luma.gui.panel_position import anchored_panel
 from luma.gui.panel_style import PANEL_CORNER_RADIUS, PanelColors, PanelSurface
 from luma.gui.pdf_converter import PdfConverterPanel
 from luma.gui.privacy_settings import PrivacySettings
-from luma.gui.windows_backdrop import WindowsBackdrop, windows_backdrop_flags
 from luma.knowledge import Citation
 from luma.memory.personal import PersonalMemory
 from luma.paths import application_settings
+
+if TYPE_CHECKING:
+    from luma.gui.macos_glass import MacGlass
+    from luma.gui.windows_backdrop import WindowsBackdrop
 
 
 class ResizeGrip(QSizeGrip):
@@ -120,7 +123,11 @@ class CommandCenter(QMainWindow):
         configure_folders: Callable[[], None] | None = None, anchor: QWidget | None = None,
         feedback: InteractionFeedback | None = None,
     ) -> None:
-        windows_flags = windows_backdrop_flags()
+        windows_flags = None
+        if QGuiApplication.platformName() == "windows":
+            from luma.gui.windows_backdrop import windows_backdrop_flags
+
+            windows_flags = windows_backdrop_flags()
         flags = windows_flags or Qt.WindowType.FramelessWindowHint
         super().__init__(parent, Qt.WindowType.Tool | flags)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -469,12 +476,21 @@ class CommandCenter(QMainWindow):
             if self._backdrop is not None:
                 self._backdrop.set_dark(self._dark)
             else:
-                self._backdrop = (
-                    MacGlass.attach(self, PANEL_CORNER_RADIUS, dark=self._dark)
-                    or WindowsBackdrop.attach(self, dark=self._dark)
-                )
+                self._backdrop = self._attach_backdrop()
         self.surface.native = self._backdrop is not None
         self.surface.update()
+
+    def _attach_backdrop(self) -> MacGlass | WindowsBackdrop | None:
+        platform = QGuiApplication.platformName()
+        if platform == "cocoa":
+            from luma.gui.macos_glass import MacGlass
+
+            return MacGlass.attach(self, PANEL_CORNER_RADIUS, dark=self._dark)
+        if platform == "windows":
+            from luma.gui.windows_backdrop import WindowsBackdrop
+
+            return WindowsBackdrop.attach(self, dark=self._dark)
+        return None
 
     @property
     def material_backend(self) -> str:

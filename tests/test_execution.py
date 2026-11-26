@@ -1,34 +1,38 @@
 """Dispatch and authorization regressions for the M2 execution engine."""
 
+import json
 import sqlite3
 
 import pytest
 
 from luma.core.command import Command, Intent
-from luma.core.execution import ActionRegistry, ActionRequest, ActionResult
+from luma.core.execution import ActionRegistry, ActionRequest, ActionResult, Capability
 
 
 def test_explicit_registry_executes_allowlisted_capability():
     registry = ActionRegistry()
-    registry.register(Intent.CALCULATE, lambda request: ActionResult("Result: 10", True))
+    capability = Capability(Intent.CALCULATE, "Calculate")
+    registry.register(capability, lambda request: ActionResult("Result: 10", True))
     request = ActionRequest(Command(Intent.CALCULATE, "5 + 5"), "calculate 5 + 5")
+    assert registry.capability(Intent.CALCULATE) is capability
     assert registry.dispatch(request) == ActionResult("Result: 10", True)
 
 
 def test_registry_rejects_duplicate_and_unknown_registration():
     registry = ActionRegistry()
     handler = lambda request: ActionResult("ok", True)
-    registry.register(Intent.CALCULATE, handler)
+    capability = Capability(Intent.CALCULATE, "Calculate")
+    registry.register(capability, handler)
     with pytest.raises(ValueError):
-        registry.register(Intent.CALCULATE, handler)
+        registry.register(capability, handler)
     with pytest.raises(ValueError):
-        registry.register(Intent.UNKNOWN, handler)
+        registry.register(Capability(Intent.UNKNOWN, "Unknown"), handler)
 
 
 def test_explicit_scope_blocks_execution_before_side_effects():
     called = []
     registry = ActionRegistry()
-    registry.register(Intent.OPEN_FILE, lambda request: called.append(request) or ActionResult("opened", True))
+    registry.register(Capability(Intent.OPEN_FILE, "Open file"), lambda request: called.append(request) or ActionResult("opened", True))
     request = ActionRequest(Command(Intent.OPEN_FILE, "secret.pdf"), "open secret.pdf")
     result = registry.dispatch(request, allowed_intents=frozenset({Intent.CALCULATE}))
     assert result.error_code == "permission_denied"
@@ -69,6 +73,22 @@ def test_deterministic_calculator_uses_registered_handler(monkeypatch):
         lambda: (_ for _ in ()).throw(AssertionError("AI should not load")),
     )
     assert controller.process_command("calculate 50 * 535") == "Result: 26750"
+
+
+def test_command_log_keeps_diagnostics_without_user_content(monkeypatch):
+    from luma.core import controller
+    from luma.services.logger import log_path
+
+    def unavailable():
+        raise RuntimeError("private error details")
+
+    monkeypatch.setattr(controller, "get_interpreter", unavailable)
+    assert controller.process_command("private phrase") == "Unknown command."
+    assert controller.process_command("calculate 50 * 535") == "Result: 26750"
+    failed, succeeded = map(json.loads, log_path().read_text(encoding="utf-8").splitlines())
+    assert failed["ai_used"] and failed["error"] == "unknown_command"
+    assert succeeded["intent"] == "CALCULATE" and succeeded["success"]
+    assert all(entry[key] is None for entry in (failed, succeeded) for key in ("input_text", "target", "ai_error"))
 
 
 def test_voice_cancellation_during_interpretation_skips_dispatch(monkeypatch):

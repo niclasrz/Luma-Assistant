@@ -8,9 +8,6 @@ from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from huggingface_hub import snapshot_download
-from tqdm.auto import tqdm
-
 from luma.ai.model_catalog import PROFILES, QUALITY
 from luma.paths import data_directory, model_cache_directory, resource_path
 
@@ -69,6 +66,8 @@ def model_complete(directory: Path, repo: str) -> bool:
 def installed_model(repo: str) -> Path:
     if repo not in REVISIONS:
         raise ValueError(f"Unsupported model: {repo}")
+    from huggingface_hub import snapshot_download
+
     try:
         directory = Path(snapshot_download(
             repo, revision=REVISIONS[repo], cache_dir=model_cache_directory(chat=repo in _CHAT_MODELS), local_files_only=True,
@@ -120,6 +119,9 @@ def install_model(name: str, progress: Callable[[str], None]) -> None:
             else:
                 extracted.rename(destination)
         return
+
+    from huggingface_hub import snapshot_download
+    from tqdm.auto import tqdm
 
     class DownloadProgress(tqdm):
         def update(self, n=1):

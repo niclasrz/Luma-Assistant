@@ -11,7 +11,7 @@ from pathlib import Path
 
 from luma.actions.calculator import calculate
 from luma.core.command import Command, Intent
-from luma.core.execution import ActionRegistry, ActionRequest, ActionResult
+from luma.core.execution import ActionRegistry, ActionRequest, ActionResult, Capability
 from luma.paths import data_directory
 from luma.search.catalog import configured
 from luma.search.matcher import search_files
@@ -255,9 +255,12 @@ def execute(
         return ActionResult(f"Found {len(results.matches)} matches. {paths}".strip(), True)
 
     registry = ActionRegistry()
-    registry.register(Intent.CALCULATE, calculate_step)
-    registry.register(Intent.SEARCH_FILES, search_step)
-    registry.register(Intent.REMINDER, lambda item: ActionResult(f"Reminder: {item.command.target}", True))
+    registry.register(Capability(Intent.CALCULATE, "Calculate"), calculate_step)
+    registry.register(Capability(Intent.SEARCH_FILES, "Search indexed files"), search_step)
+    registry.register(
+        Capability(Intent.REMINDER, "Reminder"),
+        lambda item: ActionResult(f"Reminder: {item.command.target}", True),
+    )
     outputs = []
     try:
         for step in run.workflow.steps:

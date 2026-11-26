@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 
 def smoke(output: str) -> None:
-    import mlx.core as mx
+    import mlx.core as mx  # pyright: ignore[reportMissingImports]
     import sherpa_onnx
     import sounddevice
     from PySide6.QtCore import QSettings, QStandardPaths, QTimer

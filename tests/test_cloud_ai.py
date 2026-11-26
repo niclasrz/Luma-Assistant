@@ -35,7 +35,7 @@ def test_cloud_request_contains_only_the_confirmed_message(monkeypatch, provider
         return httpx.Response(200, json=body)
 
     client = httpx.Client
-    monkeypatch.setattr(http.httpx, "Client", lambda **kwargs: client(transport=httpx.MockTransport(handler), **kwargs))
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: client(transport=httpx.MockTransport(handler), **kwargs))
     monkeypatch.setattr(cloud_ai, "read_secret", lambda slot: "fixture_only_key")
     config = CloudConfig(provider, "fixture-chat")
     assert cloud_ai.reply(config, "Capital of Germany?") == CloudReply("Berlin", 12, 3)
@@ -61,7 +61,7 @@ def test_provider_redirect_is_rejected_before_reusing_authorization(monkeypatch)
         return httpx.Response(302, headers={"Location": "https://example.invalid/model"})
 
     client = httpx.Client
-    monkeypatch.setattr(http.httpx, "Client", lambda **kwargs: client(transport=httpx.MockTransport(handler), **kwargs))
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: client(transport=httpx.MockTransport(handler), **kwargs))
     with pytest.raises(http.HttpError) as error:
         http.request_object("GET", "https://provider.invalid/test", headers={"Authorization": "Bearer test"})
     assert error.value.status == 302

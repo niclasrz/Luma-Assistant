@@ -61,7 +61,7 @@ def test_native_material_is_released_for_opaque_mode_and_panel_hide(app, monkeyp
             assert not self.detached
             self.detached = True
 
-    monkeypatch.setattr(command_center.MacGlass, "attach", lambda _widget, _radius, *, dark: Backdrop(dark=dark))
+    monkeypatch.setattr(CommandCenter, "_attach_backdrop", lambda widget: Backdrop(dark=widget._dark))
     center = CommandCenter()
     try:
         center.present()

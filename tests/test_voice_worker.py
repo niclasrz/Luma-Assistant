@@ -100,10 +100,12 @@ def test_explicit_transcription_language_uses_a_single_pass(monkeypatch, languag
 
 @pytest.mark.skipif(sys.platform == "win32", reason="MLX Whisper test")
 def test_whisper_rejects_non_text_transcript(tmp_path, monkeypatch):
+    import mlx_whisper  # pyright: ignore[reportMissingImports]
+
     from luma.audio import speech_to_text
 
     monkeypatch.setattr(speech_to_text, "installed_model", lambda repo: tmp_path)
-    monkeypatch.setattr(speech_to_text.mlx_whisper, "transcribe", lambda *args, **kwargs: {"text": None})
+    monkeypatch.setattr(mlx_whisper, "transcribe", lambda *args, **kwargs: {"text": None})
     with pytest.raises(ValueError, match="invalid transcript"):
         speech_to_text.transcribe_audio(np.zeros(1, dtype=np.float32))
 

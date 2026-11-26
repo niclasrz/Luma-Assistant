@@ -4,8 +4,6 @@ import hashlib
 from collections.abc import Callable
 from pathlib import Path
 
-from huggingface_hub import hf_hub_download, snapshot_download
-
 from luma.ai.model_catalog import PROFILES, QUALITY
 from luma.models import WAKE_NAME
 from luma.models import install_model as install_wake
@@ -18,6 +16,8 @@ _WHISPER_FILES = ("config.json", "model.bin", "tokenizer.json")
 
 
 def installed_model(name: str) -> Path:
+    from huggingface_hub import hf_hub_download, snapshot_download
+
     cache = model_cache_directory(chat=name in _CHAT_MODELS)
     try:
         if name == WHISPER:
@@ -53,6 +53,8 @@ def install_model(name: str, progress: Callable[[str], None]) -> None:
     else:
         progress("Model already installed.")
         return
+    from huggingface_hub import hf_hub_download, snapshot_download
+
     cache = model_cache_directory(chat=name in _CHAT_MODELS)
     progress(f"Downloading {name}. The initial download requires internet access.")
     if name == WHISPER:

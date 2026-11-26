@@ -45,7 +45,15 @@ python -m ruff check .
 python -m pyright
 ```
 
-Windows GitHub Actions runs the automated suite offscreen, then launches the packaged preview with the native Windows Qt plugin and captures the panel. The workflow tests the separately installed HEIF codec after packaging. Microphone permissions, recording devices, and model downloads still need checks on a physical Windows computer.
+GitHub Actions checks dependencies, Ruff, Pyright, and the test suite on Apple Silicon macOS and Windows x64. Both jobs run the packaged desktop smoke test with their native Qt plugin and capture the panel. Windows also tests the separately installed HEIF codec. PySide6 6.11.2 is pinned because the Windows GUI suite aborted with 6.12.0. Physical microphone, permission, and model checks are tracked in [release readiness](RELEASE_READINESS.md).
+
+## Extending actions
+
+Register typed actions with `ActionRegistry` and a `Capability` description. Registrations and the caller's `allowed_intents` jointly constrain dispatch. Interactive commands and automations supply their own handlers so that automation grants and interactive callbacks keep their existing lifetimes. The AI validator has its own proposal allowlist.
+
+For native permissions, implement `Permission.status()` and `Permission.request()` in the owning platform module. The packaged macOS microphone adapter uses `request_if_needed()` to preserve the immediate decision or asynchronous callback. Keep platform imports at the point of use, as the transcription, wake word, location and backdrop adapters do.
+
+New command log records include intent, outcome, timing and error codes. Raw input, targets and inference exception details are omitted by default. Existing log records are retained.
 
 ## Build a local macOS package
 

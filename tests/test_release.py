@@ -126,7 +126,7 @@ def test_missing_model_never_downloads(
         raise FileNotFoundError()
 
     monkeypatch.setattr(
-        models, "snapshot_download", missing
+        "huggingface_hub.snapshot_download", missing
     )
 
     with pytest.raises(
@@ -156,8 +156,7 @@ def test_partial_model_is_unavailable(
     (tmp_path / "config.json").write_text("{}")
 
     monkeypatch.setattr(
-        models,
-        "snapshot_download",
+        "huggingface_hub.snapshot_download",
         lambda *args, **kwargs: str(tmp_path),
     )
 
@@ -186,7 +185,7 @@ def test_shared_model_cache_is_ignored(
         return str(tmp_path)
 
     monkeypatch.setattr(
-        models, "snapshot_download", cache
+        "huggingface_hub.snapshot_download", cache
     )
 
     with pytest.raises(FileNotFoundError, match="Model Setup"):
@@ -202,20 +201,12 @@ def test_frozen_missing_wake_fails_before_native_initialization(
         sys, "frozen", True, raising=False
     )
 
-    constructor = Mock()
-
-    monkeypatch.setattr(
-        wake.sherpa_onnx,
-        "KeywordSpotter",
-        constructor,
-    )
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", None)
 
     with pytest.raises(
         FileNotFoundError, match="Model Setup"
     ):
         wake.create_keyword_spotter()
-
-    constructor.assert_not_called()
 
 
 def test_wake_model_uses_user_directory(
@@ -323,8 +314,7 @@ def test_npz_whisper_cache_is_supported(
     )
 
     monkeypatch.setattr(
-        models,
-        "snapshot_download",
+        "huggingface_hub.snapshot_download",
         lambda *args, **kwargs: str(tmp_path),
     )
 

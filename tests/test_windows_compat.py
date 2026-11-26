@@ -79,7 +79,7 @@ def test_windows_installer_never_downloads_inference_model(monkeypatch):
         options.append(kwargs)
         raise FileNotFoundError("Not installed")
 
-    monkeypatch.setattr(windows_models, "snapshot_download", missing)
+    monkeypatch.setattr("huggingface_hub.snapshot_download", missing)
     with pytest.raises(FileNotFoundError):
         windows_models.installed_model(windows_models.WHISPER)
     assert options and options[0]["local_files_only"] is True

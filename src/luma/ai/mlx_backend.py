@@ -1,9 +1,9 @@
 from collections.abc import Callable, Generator
 from contextlib import closing
 
-from mlx import core, nn
-from mlx_lm import load, stream_generate
-from mlx_lm.tokenizer_utils import TokenizerWrapper
+from mlx import core, nn  # pyright: ignore[reportMissingImports]
+from mlx_lm import load, stream_generate  # pyright: ignore[reportMissingImports]
+from mlx_lm.tokenizer_utils import TokenizerWrapper  # pyright: ignore[reportMissingImports]
 
 from luma.ai.backend import ChatMessage
 from luma.ai.config import AIConfig

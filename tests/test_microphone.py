@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import sounddevice
 
 from luma.audio import microphone, wake_word
 
@@ -46,7 +47,7 @@ def test_cancellation_releases_selected_microphone(monkeypatch):
     def open_stream(**kwargs):
         options.append(kwargs)
         return stream
-    monkeypatch.setattr(microphone.sd, "InputStream", open_stream)
+    monkeypatch.setattr(sounddevice, "InputStream", open_stream)
     with pytest.raises(InterruptedError):
         microphone.record_audio("USB Mic", stop_requested=lambda: stream.reads >= 2)
     assert stream.closed
@@ -55,7 +56,7 @@ def test_cancellation_releases_selected_microphone(monkeypatch):
 
 def test_hold_records_across_a_pause_and_submits_audio_on_release(monkeypatch):
     stream = AudioStream([0.025] * 8 + [0.001] * 36 + [0.035] * 9)
-    monkeypatch.setattr(microphone.sd, "InputStream", lambda **kwargs: stream)
+    monkeypatch.setattr(sounddevice, "InputStream", lambda **kwargs: stream)
     result = microphone.record_audio(finish_requested=lambda: stream.reads >= 53)
     assert stream.closed and stream.reads == 53
     assert np.isclose(result[0], 0.025)
@@ -66,7 +67,7 @@ def test_hold_release_before_recording_never_opens_the_microphone(monkeypatch):
     def unexpected(**kwargs):
         pytest.fail("The button was released before opening the microphone")
 
-    monkeypatch.setattr(microphone.sd, "InputStream", unexpected)
+    monkeypatch.setattr(sounddevice, "InputStream", unexpected)
     with pytest.raises(TimeoutError, match="No speech"):
         microphone.record_audio(finish_requested=lambda: True)
 
@@ -74,7 +75,7 @@ def test_hold_release_before_recording_never_opens_the_microphone(monkeypatch):
 def test_wake_capture_keeps_one_stream_and_preserves_audio_before_detection(monkeypatch):
     stream = AudioStream([0.025, 0.026, 0.028] + [0.035] * 5)
     opens = []
-    monkeypatch.setattr(wake_word.sd, "InputStream", lambda **kw: (opens.append(kw), stream)[1])
+    monkeypatch.setattr(sounddevice, "InputStream", lambda **kw: (opens.append(kw), stream)[1])
     spotter = SimpleNamespace(
         create_stream=lambda: SimpleNamespace(accept_waveform=lambda *args: None),
         is_ready=lambda _: stream.reads == 3,
