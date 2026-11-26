@@ -10,11 +10,11 @@ from tempfile import TemporaryDirectory
 
 def desktop_smoke(output: str) -> None:
     from PIL import Image
-    from PySide6.QtCore import QPoint, QSettings, QTimer, QUrl
-    from PySide6.QtGui import QColor, QImage, QPainter
+    from PySide6.QtCore import QPoint, QSettings, Qt, QTimer, QUrl
+    from PySide6.QtGui import QColor, QImage, QPainter, QPalette
     from PySide6.QtMultimedia import QMediaDevices, QSoundEffect
     from PySide6.QtTextToSpeech import QTextToSpeech
-    from PySide6.QtWidgets import QApplication, QSlider
+    from PySide6.QtWidgets import QApplication, QSlider, QWidget
     from smoke_pdf import SAMPLE_PAGES, write_searchable_pdf
 
     from luma import paths
@@ -45,10 +45,10 @@ def desktop_smoke(output: str) -> None:
         if center is None or not center.isVisible():
             raise RuntimeError("Could not open the packaged command center")
 
-        def capture(name: str) -> None:
+        def capture(name: str) -> bool | None:
             target = os.environ.get("LUMA_SMOKE_SCREENSHOTS")
             if not target:
-                return
+                return None
             folder = Path(target)
             folder.mkdir(parents=True, exist_ok=True)
             app.processEvents()
@@ -63,13 +63,49 @@ def desktop_smoke(output: str) -> None:
                 painter.end()
             if not canvas.save(str(folder / f"{name}.png")):
                 raise RuntimeError("Could not save the desktop screenshot")
-            if app.platformName() == "windows" and os.environ.get("GITHUB_ACTIONS") == "true":
-                screen = center.screen()
-                if screen is not None and screen.geometry().contains(bounds):
-                    origin = bounds.topLeft() - screen.geometry().topLeft()
+            if app.platformName() != "windows" or os.environ.get("GITHUB_ACTIONS") != "true":
+                return None
+            screen = center.screen()
+            if screen is None or not screen.geometry().contains(bounds):
+                return None
+            backdrop = QWidget(
+                None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowDoesNotAcceptFocus,
+            )
+            backdrop.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+            backdrop.setAutoFillBackground(True)
+            backdrop.setGeometry(bounds)
+            origin = bounds.topLeft() - screen.geometry().topLeft()
+            sample = center.mapToGlobal(QPoint(9, 70)) - bounds.topLeft()
+            samples = []
+            colors = ("#29517a", "#f5ae81") if name == "01-assistant" else ("#29517a",)
+            try:
+                for index, color in enumerate(colors):
+                    fill = QColor(color)
+                    palette = backdrop.palette()
+                    palette.setColor(QPalette.ColorRole.Window, fill)
+                    backdrop.setPalette(palette)
+                    backdrop.show()
+                    backdrop.raise_()
+                    window.raise_()
+                    center.raise_()
+                    app.processEvents()
+                    time.sleep(0.15)
                     desktop = screen.grabWindow(0, origin.x(), origin.y(), bounds.width(), bounds.height())
-                    if not desktop.isNull():
-                        desktop.save(str(folder / f"{name}-composited.png"))
+                    if desktop.isNull():
+                        return None
+                    image = desktop.toImage()
+                    # Both corners should belong to the fixture before we save a desktop capture.
+                    if image.pixelColor(2, 2) != fill or image.pixelColor(image.width() - 3, image.height() - 3) != fill:
+                        return None
+                    ratio = desktop.devicePixelRatio()
+                    samples.append(image.pixelColor(round(sample.x() * ratio), round(sample.y() * ratio)))
+                    suffix = "-warm" if index else ""
+                    desktop.save(str(folder / f"{name}-composited{suffix}.png"))
+                if len(samples) == 2:
+                    return any(abs(a - b) > 5 for a, b in zip(samples[0].getRgb(), samples[1].getRgb()))
+            finally:
+                backdrop.close()
+            return None
 
         material_backend = center.material_backend
         tone = root / "smoke-tone.wav"
@@ -96,7 +132,7 @@ def desktop_smoke(output: str) -> None:
             and any(slider.accessibleName() == "Interaction sound volume" for slider in center.findChildren(QSlider))
             and (not audio_output or audio_preview is True)
         )
-        capture("01-assistant")
+        windows_backdrop_reacts = capture("01-assistant")
         # A live-data question exercises the offline chat path and SQLite
         # without installing a model or making a network request.
         initial_online_lookup = center.chat.online_lookup.isChecked()
@@ -234,6 +270,7 @@ def desktop_smoke(output: str) -> None:
         diagnostics = {
             **results, "speech_engines": engines, "native_glass": material_backend == "NSGlassEffectView",
             "material_backend": material_backend,
+            "windows_backdrop_reacts_to_background": windows_backdrop_reacts,
             "heif_roundtrips": heif_roundtrips, "audio_output_available": audio_output,
             "audio_preview_playback": audio_preview,
         }
