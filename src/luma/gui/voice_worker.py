@@ -9,12 +9,13 @@ from threading import Event
 import numpy as np
 from PySide6.QtCore import QObject, QThread, Signal
 
+from luma.ai.chat import local_chat_reply
 from luma.audio.microphone import record_audio
 from luma.audio.speech_to_text import transcribe_audio
 from luma.core.command import Intent
 from luma.core.controller import process_command
 from luma.nlu.router import route_command
-from luma.paths import database_path
+from luma.paths import application_settings, database_path
 from luma.search.matcher import AmbiguousFiles, can_open_indexed
 
 
@@ -25,6 +26,12 @@ def _strip_wake_prefix(text: str) -> str:
 def _german_hint(text: str) -> bool:
     words = set(text.casefold().split())
     return bool(words & {"bitte", "datei", "wie", "ist", "das", "wetter", "rechne", "öffne", "draussen"})
+
+
+def _is_question(text: str) -> bool:
+    return text.endswith("?") or re.match(
+        r"^(?:what|who|when|where|why|how|which|wer|was|wann|wo|wie|warum|welche[rns]?)\b", text, re.IGNORECASE,
+    ) is not None
 
 
 class VoiceWorker(QThread):
@@ -103,13 +110,19 @@ class VoiceWorker(QThread):
             if self.isInterruptionRequested():
                 return
             self.transcript_ready.emit(transcript)
+            outcome: list[bool] = []
             response = process_command(
                 transcript, source="voice", on_file_opened=self.file_opened.emit,
                 on_tool_opened=self.tool_requested.emit, stop_requested=self.isInterruptionRequested,
+                on_outcome=outcome.append,
             )
+            if outcome == [False] and response == "Unknown command." and _is_question(transcript):
+                online = application_settings().value("online_knowledge_enabled", False, type=bool) is True
+                response = local_chat_reply(transcript, (), online=online, stop_requested=self.isInterruptionRequested)
+                outcome[0] = True
             if self.isInterruptionRequested():
                 return
-            self.result_ready.emit(response)
+            (self.error_occurred if outcome == [False] else self.result_ready).emit(response)
         except AmbiguousFiles as error:
             if not self.isInterruptionRequested():
                 self.files_ready.emit(error.search)

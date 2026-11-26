@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import re
 import sqlite3
 import time
 from collections.abc import Callable
@@ -50,6 +49,7 @@ from luma.core.command import Intent
 from luma.core.controller import process_command
 from luma.gui.cloud_settings import model_setting
 from luma.gui.model_setup import ModelSetupDialog
+from luma.gui.orb_reply import display_number
 from luma.gui.typography import RESULT_PT
 from luma.integrations.cloud_ai import CloudConfig, CloudError, CloudProvider
 from luma.integrations.cloud_ai import reply as cloud_reply
@@ -308,14 +308,12 @@ class ChatPanel(QWidget):
             self.splitter.setSizes([108, 130])
 
     def show_orb_result(self, message: str, *, recoverable: bool) -> None:
-        number = re.fullmatch(r"Result: (-?[0-9]{1,120})(\.[0-9]{1,120})?", message)
+        number = display_number(message)
         font = QFont(self.transcript.font())
         if number is not None:
             font.setPointSize(RESULT_PT)
             font.setWeight(QFont.Weight.DemiBold)
-            whole = number[1]
-            sign = "-" if whole.startswith("-") else ""
-            message = f"{sign}{int(whole.lstrip('-')):,}{number[2] or ''}"
+            message = number
         self.result_heading.setText("Result" if number is not None else "Voice response")
         self.orb_result.setFont(font)
         self.orb_result.setPlainText(message)

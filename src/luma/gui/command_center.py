@@ -19,6 +19,7 @@ from PySide6.QtGui import (
     QKeySequence,
     QMouseEvent,
     QPalette,
+    QResizeEvent,
     QScreen,
     QShortcut,
     QShowEvent,
@@ -208,7 +209,6 @@ class CommandCenter(QMainWindow):
         self.resize_grip = ResizeGrip(self.surface)
         self.resize_grip.setAccessibleName("Resize Luma panel")
         self.resize_grip.finished.connect(self._remember_size)
-        outer.addWidget(self.resize_grip, 0, Qt.AlignmentFlag.AlignRight)
         self.chat.recover_file.connect(self.recover_file)
         self.chat.job_finished.connect(self.job_finished)
         self.converter.job_finished.connect(self.job_finished)
@@ -289,6 +289,14 @@ class CommandCenter(QMainWindow):
         self._preferred_size = self.size()
         self.settings.setValue("command_center_size", self._preferred_size)
         self.reposition()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if hasattr(self, "resize_grip"):
+            grip = self.resize_grip
+            grip.resize(grip.sizeHint())
+            grip.move(self.width() - grip.width() - 3, self.height() - grip.height() - 3)
+            grip.raise_()
 
     def show_status(self, message: str) -> None:
         self.voice_status.setText(message)

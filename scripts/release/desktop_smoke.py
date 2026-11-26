@@ -58,18 +58,19 @@ def desktop_smoke(output: str) -> None:
             folder = Path(target)
             folder.mkdir(parents=True, exist_ok=True)
             app.processEvents()
-            bounds = window.frameGeometry().united(center.frameGeometry()).adjusted(-12, -12, 12, 12)
+            visible_panel = window.reply if window.reply.isVisible() else center
+            bounds = window.frameGeometry().united(visible_panel.frameGeometry()).adjusted(-12, -12, 12, 12)
             canvas = QImage(bounds.size(), QImage.Format.Format_RGB32)
             canvas.fill(QColor("#d4dce8"))
             painter = QPainter(canvas)
             try:
                 painter.drawPixmap(window.mapToGlobal(QPoint()) - bounds.topLeft(), window.grab())
-                painter.drawPixmap(center.mapToGlobal(QPoint()) - bounds.topLeft(), center.grab())
+                painter.drawPixmap(visible_panel.mapToGlobal(QPoint()) - bounds.topLeft(), visible_panel.grab())
             finally:
                 painter.end()
             if not canvas.save(str(folder / f"{name}.png")):
                 raise RuntimeError("Could not save the desktop screenshot")
-            if app.platformName() != "windows" or os.environ.get("GITHUB_ACTIONS") != "true":
+            if visible_panel is not center or app.platformName() != "windows" or os.environ.get("GITHUB_ACTIONS") != "true":
                 return None
             screen = center.screen()
             if screen is None or not screen.geometry().contains(bounds):
@@ -250,13 +251,16 @@ def desktop_smoke(output: str) -> None:
             with Image.open(decoded.output) as image:
                 if image.size == (64, 48) and encoded.read_bytes()[4:8] == b"ftyp":
                     heif_roundtrips.append(name)
+        center.close()
         window._on_result_ready("Result: 26750")
         capture("03-response")
         compact = (
-            380 <= center.width() <= 460
-            and center.chat.reading.currentWidget() is center.chat.result_card
-            and center.chat.orb_result.toPlainText() == "26,750"
+            380 <= center.width() <= 460 and not center.isVisible()
+            and window.reply.isVisible() and window.reply.text.text() == "26,750"
+            and window.reply.frameGeometry().top() > window.orb.mapToGlobal(window.orb.rect().bottomLeft()).y()
         )
+        window._dismiss_response()
+        window._show_command_center()
         display = center._display_options
         center._display_options = DisplayOptions(reduce_transparency=True)
         center._apply_theme()

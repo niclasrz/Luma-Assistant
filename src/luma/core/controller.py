@@ -148,9 +148,12 @@ def process_command(
     on_tool_opened: Callable[[str], None] | None = None,
     *,
     stop_requested: Callable[[], bool] | None = None,
+    on_outcome: Callable[[bool], None] | None = None,
 ) -> str:
     """Preserve the CLI and orb response text, disambiguation, and logging."""
     if input_text is None or not input_text.strip():
+        if on_outcome is not None:
+            on_outcome(False)
         return "Unknown command."
     if stop_requested is not None and stop_requested():
         raise InterruptedError("Action cancelled.")
@@ -162,6 +165,8 @@ def process_command(
 
     if command.intent is Intent.UNKNOWN:
         if file_selection_command(input_text) is not None:
+            if on_outcome is not None:
+                on_outcome(False)
             return "No file selection is active."
         ai_used = True
         try:
@@ -191,4 +196,6 @@ def process_command(
             ai_used=ai_used,
             ai_error=ai_error,
         )
+    if on_outcome is not None:
+        on_outcome(result.success)
     return result.text

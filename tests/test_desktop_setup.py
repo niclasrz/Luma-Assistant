@@ -255,9 +255,9 @@ def test_response_duration_persists_and_resets(response_window: LumaWindow, dura
     assert window.window_settings.load().response_seconds == duration
     response = "Long response\n" + "Details. " * 80
     window._on_result_ready(response)
-    center = window._command_center
-    assert center is not None and center.chat.orb_result.toPlainText() == response
-    assert center.chat.reading.currentWidget() is center.chat.result_card
+    assert window._command_center is None
+    assert window.reply.isVisible() and window.reply.details.isVisible()
+    assert window.reply.frameGeometry().top() > window.orb.mapToGlobal(window.orb.rect().bottomLeft()).y()
     assert window.responding_timer.isActive() == bool(duration)
     if duration:
         assert window.responding_timer.interval() == duration * 1000
@@ -269,10 +269,9 @@ def test_response_duration_persists_and_resets(response_window: LumaWindow, dura
         assert not window.responding_timer.isActive()
     window._on_listening_started()
     assert not window.responding_timer.isActive()
-    assert not center.isVisible()
-    assert center.chat.reading.currentWidget() is center.chat.transcript
+    assert not window.reply.isVisible()
     window._on_result_ready(response)
-    center.close()
+    window.reply.dismissed.emit()
     assert not window.responding_timer.isActive()
     assert not window.status_label.isVisible()
 
@@ -282,17 +281,18 @@ def test_timeout_hides_preview_and_keeps_last_response(response_window: LumaWind
 
     window = response_window
     window._on_result_ready("Full result\n" + "Details. " * 30)
-    center = window._command_center
-    assert center is not None and center.isVisible()
+    assert window._command_center is None and window.reply.isVisible()
     loop = QEventLoop()
     window.responding_timer.timeout.connect(loop.quit)
     window.responding_timer.start(10)
     QTimer.singleShot(1000, loop.quit)
     loop.exec()
     assert not window.status_label.isVisible()
-    assert not center.isVisible()
+    assert not window.reply.isVisible()
+    assert window._command_center is None
     window._show_last_result()
-    assert center.isVisible()
+    center = window._command_center
+    assert center is not None and center.isVisible()
     assert "Full result" in center.chat.orb_result.toPlainText()
 
 
@@ -355,6 +355,8 @@ def test_picker_recovers_alternatives_and_accepts_scoped_follow_up(response_wind
     older = FileMatch(tmp_path / "Archive" / "Laser.pdf", datetime(2026, 11, 9), 100, True)
     window._remember_file_search(FileSearch((opened, newer, older), opened), opened.path)
     window._on_result_ready(f"Opened file: {opened.path}")
+    assert window.reply.details.isVisible()
+    window.reply.details.click()
     center = window._command_center
     assert center is not None and center.chat.recover_button.isVisible()
     center.chat.recover_button.click()

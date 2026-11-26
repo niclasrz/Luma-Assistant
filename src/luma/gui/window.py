@@ -31,11 +31,13 @@ from PySide6.QtWidgets import (
 
 from luma.gui.automations import AutomationManager
 from luma.gui.context_menu import LumaContextMenu
+from luma.gui.display_options import system_display_options
 from luma.gui.feedback import Cue, InteractionFeedback
 from luma.gui.file_selection import FileSelectionDialog
 from luma.gui.index_manager import IndexManager
 from luma.gui.model_setup import ModelSetupDialog
 from luma.gui.orb import OrbState, OrbWidget
+from luma.gui.orb_reply import OrbReply, display_number
 from luma.gui.response_view import ResponseDialog
 from luma.gui.setup import SetupDialog
 from luma.gui.typography import install_typography
@@ -63,7 +65,6 @@ class LumaWindow(QMainWindow):
         self._last_response: str | None = None
         self._index_dialog: ResponseDialog | None = None
         self._command_center: CommandCenter | None = None
-        self._automatic_response_panel = False
         self._tool_requested_for_voice = False
 
         self.file_worker: FileOpenWorker | None = None
@@ -145,7 +146,7 @@ class LumaWindow(QMainWindow):
     def _show_command_center(self) -> None:
         center = self._ensure_command_center()
         if center is not None:
-            self._automatic_response_panel = False
+            self.reply.hide()
             center.present()
         elif not self._closing:
             QMessageBox.warning(self, "Luma panel unavailable", "Luma could not open its local conversation storage.")
@@ -179,8 +180,8 @@ class LumaWindow(QMainWindow):
         if tool in ("converter", "calendar", "calendar-tomorrow") and not self._closing:
             center = self._ensure_command_center()
             if center is not None:
+                self.reply.hide()
                 self._tool_requested_for_voice = True
-                self._automatic_response_panel = False
                 center.open_tool(tool)
                 center.present(activate=False)
 
@@ -326,14 +327,15 @@ class LumaWindow(QMainWindow):
         )
         self.status_label.hide()
         layout.addWidget(self.status_label, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.reply = OrbReply(self, self.orb)
+        self.reply.details_requested.connect(self._show_last_result)
+        self.reply.dismissed.connect(self._dismiss_response)
 
     def _start_voice(self, *, push_to_talk: bool = False) -> None:
         if self._closing:
             return
         self.feedback.stop()
         self.feedback.haptic_click()
-        if push_to_talk:
-            self._automatic_response_panel = False
         self.manager.start_voice(push_to_talk=push_to_talk)
 
     def _configure_timer(self) -> None:
@@ -476,7 +478,16 @@ class LumaWindow(QMainWindow):
             self._tool_requested_for_voice = False
             self.hide_status()
         else:
-            self._show_last_result(automatic=True)
+            self.hide_status()
+            center = self._command_center
+            if center is not None and center.isVisible():
+                preview = display_number(result) or " ".join(result[:180].split())
+                center.show_status(preview + ("…" if len(result) > 180 else ""))
+            else:
+                self.reply.present(
+                    result, mode=str(self.window_settings.settings.value("command_center_theme", "System")),
+                    high_contrast=system_display_options().high_contrast, recoverable=self._file_recovery is not None,
+                )
         self._restart_response_timer()
 
     def _on_voice_error(self, error: str) -> None:
@@ -501,20 +512,17 @@ class LumaWindow(QMainWindow):
         if not self._closing:
             self.feedback.play(Cue.TASK if success else Cue.ERROR)
 
-    def _show_last_result(self, automatic=False) -> None:
+    def _show_last_result(self) -> None:
         if self._last_response is None:
             return
         center = self._ensure_command_center()
         if center is None:
             self.show_status(self._last_response)
             return
-        self._automatic_response_panel = automatic and (self._automatic_response_panel or not center.isVisible())
-        if not automatic:
-            self.responding_timer.stop()
-            self._return_to_idle()
-        self.hide_status()
+        self.responding_timer.stop()
+        self._return_to_idle()
         center.show_result(self._last_response, recoverable=self._file_recovery is not None)
-        center.present(activate=not automatic)
+        center.present()
 
     def _restart_response_timer(self):
         self.responding_timer.stop()
@@ -532,9 +540,7 @@ class LumaWindow(QMainWindow):
         center = self._command_center
         if center is not None:
             center.chat.clear_orb_result()
-            if self._automatic_response_panel and not center.chat.busy:
-                center.hide()
-        self._automatic_response_panel = False
+        self.reply.hide()
         self.hide_status()
         if self.orb.state is OrbState.RESPONDING:
             self._return_to_idle()
@@ -542,6 +548,7 @@ class LumaWindow(QMainWindow):
     def _return_to_idle(self) -> None:
         self.feedback.capture_active(False)
         self.orb.set_state(OrbState.IDLE)
+        self.reply.hide()
         self.hide_status()
 
     def _quit_luma(self) -> None:
@@ -591,6 +598,8 @@ class LumaWindow(QMainWindow):
         super().moveEvent(event)
         if self._command_center is not None and self._command_center.isVisible():
             self._command_center.reposition()
+        if hasattr(self, "reply") and self.reply.isVisible():
+            self.reply.reposition()
 
 
 def main() -> None:
