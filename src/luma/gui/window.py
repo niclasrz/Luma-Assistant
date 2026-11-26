@@ -84,6 +84,7 @@ class LumaWindow(QMainWindow):
         self.feedback = InteractionFeedback(self.window_settings.settings, self)
         self.feedback.shutdown_finished.connect(self._on_center_job_finished)
         self.automations.task_completed.connect(self._on_task_completed)
+        self.automations.reminder.connect(self._show_reminder)
         preferences = self.window_settings.load()
         self.response_seconds = preferences.response_seconds
         self.manager = WorkerManager(
@@ -516,6 +517,14 @@ class LumaWindow(QMainWindow):
     def _on_task_completed(self, success: bool) -> None:
         if not self._closing:
             self.feedback.play(Cue.TASK if success else Cue.ERROR)
+
+    def _show_reminder(self, message: str) -> None:
+        if self._closing:
+            return
+        if self.orb.state in {OrbState.LISTENING, OrbState.PROCESSING}:
+            QTimer.singleShot(1000, self, lambda: self._show_reminder(message))
+        else:
+            self._display_result(message)
 
     def _show_last_result(self) -> None:
         if self._last_response is None:

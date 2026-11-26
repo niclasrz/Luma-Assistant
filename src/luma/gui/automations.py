@@ -30,18 +30,20 @@ from luma.automations import (
     AutomationStore,
     Step,
     Workflow,
+    automation_path,
     execute,
 )
 from luma.core.command import Intent
-from luma.paths import data_directory, database_path
+from luma.paths import database_path
 
-_STEP_LABELS = {Intent.CALCULATE: "Calculate", Intent.SEARCH_FILES: "Search indexed files"}
+_STEP_LABELS = {Intent.CALCULATE: "Calculate", Intent.SEARCH_FILES: "Search indexed files", Intent.REMINDER: "Reminder"}
 _SCHEDULE_LABELS = ("Once", "Hourly", "Every 24 hours", "Every seven days")
 
 
 class AutomationWorker(QThread):
     status = Signal(str)
     completed = Signal(bool)
+    reminder = Signal(str)
 
     def __init__(self, path: Path, index: Path, workflow_id: str | None, parent: QObject) -> None:
         super().__init__(parent)
@@ -59,6 +61,10 @@ class AutomationWorker(QThread):
                 return
             outcome = execute(store, run, self.index, self.isInterruptionRequested)
             self.status.emit(f"Run recorded for {run.workflow.name}.")
+            if outcome == "completed":
+                for step in run.workflow.steps:
+                    if step.intent is Intent.REMINDER:
+                        self.reminder.emit(f"Reminder: {step.target}")
             if outcome != "cancelled":
                 self.completed.emit(outcome == "completed")
         except (ValueError, OSError, sqlite3.Error):
@@ -70,10 +76,11 @@ class AutomationManager(QObject):
     status = Signal(str)
     finished = Signal()
     task_completed = Signal(bool)
+    reminder = Signal(str)
 
     def __init__(self, parent: QObject | None = None, *, index: Path | None = None) -> None:
         super().__init__(parent)
-        self.path = data_directory() / "automations.sqlite3"
+        self.path = automation_path()
         self.index = index if index is not None else database_path()
         self.worker: AutomationWorker | None = None
         self.closing = False
@@ -101,6 +108,7 @@ class AutomationManager(QObject):
         self.worker = worker
         worker.status.connect(self.status)
         worker.completed.connect(self.task_completed)
+        worker.reminder.connect(self.reminder)
         worker.finished.connect(self._finished)
         worker.finished.connect(worker.deleteLater)
         worker.start()

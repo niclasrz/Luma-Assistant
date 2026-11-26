@@ -6,6 +6,7 @@ from PySide6.QtCore import QEventLoop, QTimer
 
 from luma.automations import AutomationError, AutomationStore, Step, execute
 from luma.core.command import Intent
+from luma.core.controller import process_command
 from luma.gui.automations import AutomationManager
 from luma.search import catalog
 
@@ -84,3 +85,55 @@ def test_background_manager_runs_saved_workflow_without_command_center(app):
     assert record.detail == "10 / 2 = 5.0"
     manager.shutdown()
     assert not manager.timer.isActive()
+
+
+def test_reminder_command_previews_before_approval_and_preserves_history(app):
+    manager = AutomationManager()
+    request = "Luma, remind me tomorrow at 5 PM to Review my documents."
+    assert "review and confirm" in process_command(request, source="voice")
+    assert not manager.path.exists()
+    assert process_command(request, confirm_schedule=lambda _: False) == "Reminder discarded."
+    assert not manager.path.exists()
+    previews = []
+    assert "Reminder set" in process_command(request, confirm_schedule=lambda text: previews.append(text) or True)
+    assert "17:00" in previews[0] and "Review my documents" in previews[0]
+    assert "Next run" in process_command("Show my scheduled tasks.")
+    assert "No recorded execution" in process_command("Inspect scheduled task review my documents")
+    assert "review and confirm" in process_command("Cancel my reminder", source="voice")
+    assert "Disabled 1" in process_command("Cancel my reminder", confirm_schedule=lambda _: True)
+    assert "Disabled" in process_command("Show my scheduled tasks")
+    assert "No scheduled tasks ran today" in process_command("Show what Luma executed today")
+
+
+def test_bulk_disable_preserves_all_grants_when_a_preview_becomes_stale(app):
+    manager = AutomationManager()
+    store = AutomationStore(manager.path)
+    first = approve(store, (Step(Intent.CALCULATE, "1 + 1"),))
+    second = approve(store, (Step(Intent.CALCULATE, "2 + 2"),))
+
+    def confirm(_summary):
+        approve(store, (Step(Intent.CALCULATE, "4 + 4"),), workflow_id=max(first, second))
+        return True
+
+    assert "changed during confirmation" in process_command("Disable all scheduled tasks", confirm_schedule=confirm)
+    assert all(item.grant for item in store.workflows())
+    assert "Disabled 2" in process_command("Disable all scheduled tasks", confirm_schedule=lambda _: True)
+    assert all(not item.grant for item in store.workflows())
+
+
+def test_due_reminder_emits_text_and_preserves_run_history(app):
+    manager = AutomationManager()
+    store = AutomationStore(manager.path)
+    identifier = approve(store, (Step(Intent.REMINDER, "Review my documents"),))
+    messages = []
+    manager.reminder.connect(messages.append)
+    loop = QEventLoop()
+    manager.finished.connect(loop.quit)
+    QTimer.singleShot(3000, loop.quit)
+    manager.start()
+    loop.exec()
+    manager.shutdown()
+    assert not manager.busy
+    assert messages == ["Reminder: Review my documents"]
+    assert store.history(identifier)[0].status == "completed"
+    assert "Local workflow · completed" in process_command("Show what Luma executed today")

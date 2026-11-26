@@ -281,6 +281,7 @@ class ChatPanel(QWidget):
         self.question = QLineEdit()
         self.question.setPlaceholderText("Ask Luma…")
         self.question.setAccessibleName("Chat message")
+        self.question.setToolTip("Ask a question or type ‘show my scheduled tasks’ to manage local schedules.")
         self.question.returnPressed.connect(self._send)
         input_row.addWidget(self.question)
         self.send_button = QPushButton("Send")
@@ -311,14 +312,16 @@ class ChatPanel(QWidget):
         if visible:
             self.splitter.setSizes([108, 130])
 
-    def show_orb_result(self, message: str, *, recoverable: bool, citation: Citation | None = None) -> None:
+    def show_orb_result(
+        self, message: str, *, recoverable: bool, citation: Citation | None = None, heading: str = "Voice response",
+    ) -> None:
         number = display_number(message)
         font = QFont(self.transcript.font())
         if number is not None:
             font.setPointSize(RESULT_PT)
             font.setWeight(QFont.Weight.DemiBold)
             message = number
-        self.result_heading.setText("Result" if number is not None else "Voice response")
+        self.result_heading.setText("Result" if number is not None else heading)
         self.orb_result.setFont(font)
         self.orb_result.setPlainText(message)
         self.recover_button.setVisible(recoverable)
@@ -469,7 +472,14 @@ class ChatPanel(QWidget):
         if len(text) > MAX_MESSAGE_LENGTH:
             self._error(f"Use at most {MAX_MESSAGE_LENGTH:,} characters per message.")
             return
-        if self.open_tool is not None and route_command(text).intent in (Intent.OPEN_CONVERTER, Intent.OPEN_CALENDAR):
+        intent = route_command(text).intent
+        if intent is Intent.SCHEDULE:
+            result = process_command(text, confirm_schedule=self._confirm_schedule)
+            self.show_orb_result(result, recoverable=False, heading="Scheduled tasks")
+            self.status.clear()
+            self.question.clear()
+            return
+        if self.open_tool is not None and intent in (Intent.OPEN_CONVERTER, Intent.OPEN_CALENDAR):
             self.status.setText(process_command(text, on_tool_opened=self.open_tool))
             self.question.clear()
             return
@@ -530,6 +540,15 @@ class ChatPanel(QWidget):
         worker.finished.connect(self._finished)
         worker.finished.connect(worker.deleteLater)
         worker.start()
+
+    def _confirm_schedule(self, summary: str) -> bool:
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("Confirm schedule change")
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(summary)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        dialog.setDefaultButton(QMessageBox.StandardButton.No)
+        return dialog.exec() == QMessageBox.StandardButton.Yes
 
     def _show_model_notice(self, notice: str) -> None:
         if not self._cancel_requested:

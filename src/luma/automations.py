@@ -12,11 +12,12 @@ from pathlib import Path
 from luma.actions.calculator import calculate
 from luma.core.command import Command, Intent
 from luma.core.execution import ActionRegistry, ActionRequest, ActionResult
+from luma.paths import data_directory
 from luma.search.catalog import configured
 from luma.search.matcher import search_files
 
 CADENCES = (0, 3600, 86400, 604800)
-_CAPABILITIES = frozenset({Intent.CALCULATE, Intent.SEARCH_FILES})
+_CAPABILITIES = frozenset({Intent.CALCULATE, Intent.SEARCH_FILES, Intent.REMINDER})
 MAX_SCHEDULES = 50
 
 
@@ -54,6 +55,10 @@ class RunRecord:
     detail: str
 
 
+def automation_path() -> Path:
+    return data_directory() / "automations.sqlite3"
+
+
 def _validate_steps(steps: tuple[Step, ...]) -> None:
     if not 1 <= len(steps) <= 3:
         raise AutomationError("Choose one to three steps.")
@@ -61,7 +66,7 @@ def _validate_steps(steps: tuple[Step, ...]) -> None:
         if step.intent not in _CAPABILITIES:
             raise AutomationError("This tool is unavailable to scheduled workflows.")
         if not isinstance(step.target, str) or not step.target.strip() or len(step.target) > 160 or "\x00" in step.target:
-            raise AutomationError("Enter a valid expression or filename query for each step.")
+            raise AutomationError("Use 1 to 160 characters for each workflow step.")
         if step.intent is Intent.CALCULATE and calculate(step.target) is None:
             raise AutomationError("Enter a valid calculator expression.")
 
@@ -140,6 +145,17 @@ class AutomationStore:
         with closing(self._connect()) as conn, conn:
             conn.execute("UPDATE workflows SET grant='', next_run=NULL WHERE id=?", (workflow_id,))
 
+    def revoke_reviewed(self, workflows: tuple[Workflow, ...]) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for workflow in workflows:
+                cursor = conn.execute(
+                    "UPDATE workflows SET grant='', next_run=NULL WHERE id=? AND grant=? AND grant<>''",
+                    (workflow.id, workflow.grant),
+                )
+                if cursor.rowcount != 1:
+                    raise AutomationError("A schedule changed during confirmation. Review the current schedules and try again.")
+
     def delete(self, workflow_id: str) -> None:
         with closing(self._connect()) as conn, conn:
             conn.execute("DELETE FROM workflows WHERE id=?", (workflow_id,))
@@ -207,6 +223,14 @@ class AutomationStore:
                 (workflow_id,),
             ))
 
+    def recent_activity(self, since: int) -> tuple[tuple[str, RunRecord], ...]:
+        with closing(self._connect()) as conn:
+            return tuple((name, RunRecord(started, status, detail)) for name, started, status, detail in conn.execute(
+                "SELECT w.name, r.started, r.status, r.detail FROM workflow_runs r "
+                "JOIN workflows w ON w.id=r.workflow_id WHERE r.started>=? ORDER BY r.id DESC LIMIT 20",
+                (since,),
+            ))
+
 
 def execute(
     store: AutomationStore, run: Run, index: Path, stop_requested: Callable[[], bool],
@@ -233,6 +257,7 @@ def execute(
     registry = ActionRegistry()
     registry.register(Intent.CALCULATE, calculate_step)
     registry.register(Intent.SEARCH_FILES, search_step)
+    registry.register(Intent.REMINDER, lambda item: ActionResult(f"Reminder: {item.command.target}", True))
     outputs = []
     try:
         for step in run.workflow.steps:

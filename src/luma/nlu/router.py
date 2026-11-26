@@ -4,6 +4,7 @@ from rapidfuzz.distance import DamerauLevenshtein
 
 from luma.actions.calculator import calculate
 from luma.actions.math_requests import is_calculation_request
+from luma.actions.schedules import parse_schedule
 from luma.core.command import Command, Intent
 from luma.weather.recognition import weather_period
 
@@ -50,6 +51,8 @@ def route_command(text: str) -> Command:
         "welche termine habe ich morgen", "zeige meine termine morgen",
     }:
         return Command(Intent.OPEN_CALENDAR, "tomorrow")
+    if parse_schedule(cleaned) is not None:
+        return Command(Intent.SCHEDULE, cleaned)
 
     # Recognize both English and German file-opening commands.
     for prefix in OPEN_PREFIXES:

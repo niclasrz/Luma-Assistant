@@ -8,6 +8,7 @@ from pathlib import Path
 
 from luma.actions.files import open_file_error
 from luma.actions.math_requests import answer_calculation
+from luma.actions.schedules import Confirm, run_schedule
 from luma.ai.service import get_interpreter
 from luma.core.command import Intent, file_selection_command
 from luma.core.execution import ActionRegistry, ActionRequest, ActionResult
@@ -149,6 +150,7 @@ def process_command(
     *,
     stop_requested: Callable[[], bool] | None = None,
     on_outcome: Callable[[bool], None] | None = None,
+    confirm_schedule: Confirm | None = None,
 ) -> str:
     """Preserve the CLI and orb response text, disambiguation, and logging."""
     if input_text is None or not input_text.strip():
@@ -160,6 +162,11 @@ def process_command(
 
     start_time = time.perf_counter()
     command = route_command(input_text)
+    if command.intent is Intent.SCHEDULE:
+        result = run_schedule(input_text, confirm_schedule)
+        if on_outcome is not None:
+            on_outcome(result.success)
+        return result.text
     ai_used = False
     ai_error: str | None = None
 
