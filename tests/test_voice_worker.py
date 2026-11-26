@@ -106,3 +106,23 @@ def test_whisper_rejects_non_text_transcript(tmp_path, monkeypatch):
     monkeypatch.setattr(speech_to_text.mlx_whisper, "transcribe", lambda *args, **kwargs: {"text": None})
     with pytest.raises(ValueError, match="invalid transcript"):
         speech_to_text.transcribe_audio(np.zeros(1, dtype=np.float32))
+
+
+def test_voice_uses_the_opt_in_public_lookup_before_model_interpretation(monkeypatch):
+    from luma.gui import voice_worker
+    from luma.knowledge import Citation, KnowledgeAnswer
+
+    source = Citation("NASA", "https://www.nasa.gov/technology/example/")
+    monkeypatch.setattr(voice_worker, "transcribe_audio", lambda *args, **kwargs: "Latest technology news")
+    monkeypatch.setattr(voice_worker, "record_audio", lambda **kwargs: object())
+    monkeypatch.setattr(voice_worker, "current_answer", lambda *args, **kwargs: KnowledgeAnswer("A sourced fact.", source))
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("A matched source should bypass command inference")
+
+    monkeypatch.setattr(voice_worker, "process_command", unexpected)
+    worker = voice_worker.VoiceWorker()
+    replies = []
+    worker.result_ready.connect(replies.append)
+    worker.run()
+    assert replies == ["A sourced fact."] and worker.citation == source

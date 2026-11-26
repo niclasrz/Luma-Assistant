@@ -2,8 +2,8 @@
 
 import re
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QGuiApplication, QPalette
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 from luma.gui.panel_position import anchored_panel
 from luma.gui.panel_style import PanelColors, PanelSurface
 from luma.gui.typography import RESULT_PT
+from luma.knowledge import Citation, trusted_source_url
 
 
 def display_number(message: str) -> str | None:
@@ -58,11 +59,25 @@ class OrbReply(PanelSurface):
         self.details = QToolButton()
         self.details.setText("Details")
         self.details.clicked.connect(self.details_requested)
-        layout.addWidget(self.details, alignment=Qt.AlignmentFlag.AlignLeft)
+        actions = QHBoxLayout()
+        actions.addWidget(self.details)
+        self.source = QToolButton()
+        self.source.clicked.connect(self._open_source)
+        actions.addWidget(self.source)
+        actions.addStretch()
+        layout.addLayout(actions)
+        self._source: Citation | None = None
         self._full_text = ""
         self._recoverable = False
 
-    def present(self, message: str, *, mode: str, high_contrast: bool, recoverable: bool = False) -> None:
+    def _open_source(self) -> None:
+        if self._source is not None:
+            QDesktopServices.openUrl(QUrl(self._source.url))
+
+    def present(
+        self, message: str, *, mode: str, high_contrast: bool,
+        recoverable: bool = False, citation: Citation | None = None,
+    ) -> None:
         dark = mode == "Dark" or (
             mode == "System" and QApplication.palette().color(QPalette.ColorRole.Window).lightness() < 128
         )
@@ -76,6 +91,10 @@ class OrbReply(PanelSurface):
         self.text.setFont(font)
         self._full_text = number or message.strip()
         self._recoverable = recoverable
+        self._source = citation if citation is not None and trusted_source_url(citation.url) else None
+        self.source.setText("Source")
+        self.source.setToolTip(self._source.title if self._source is not None else "")
+        self.source.setVisible(self._source is not None)
         self.show()
         self.reposition()
         self.raise_()

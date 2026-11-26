@@ -44,6 +44,7 @@ from luma.gui.typography import install_typography
 from luma.gui.voice_worker import FileOpenWorker
 from luma.gui.window_settings import RESPONSE_DURATIONS, WindowSettings
 from luma.gui.worker_manager import WorkerManager
+from luma.knowledge import Citation
 from luma.paths import APPLICATION_NAME, database_path, resource_path
 from luma.search.catalog import configured
 from luma.search.matcher import FileSearch
@@ -63,6 +64,7 @@ class LumaWindow(QMainWindow):
         self._closing = False
         self._shutdown_complete = False
         self._last_response: str | None = None
+        self._last_citation: Citation | None = None
         self._index_dialog: ResponseDialog | None = None
         self._command_center: CommandCenter | None = None
         self._tool_requested_for_voice = False
@@ -455,7 +457,8 @@ class LumaWindow(QMainWindow):
         self.show_status("Processing command...")
 
     def _on_result_ready(self, result: str) -> None:
-        self._display_result(result)
+        source = self.manager.result_citation if self.sender() is self.manager else None
+        self._display_result(result, citation=source)
         if not self._closing:
             self.feedback.play(Cue.RESPONSE)
 
@@ -469,9 +472,10 @@ class LumaWindow(QMainWindow):
         elif self._command_center is not None and self._command_center.isVisible():
             self._command_center.show_status("Voice cancelled.")
 
-    def _display_result(self, result: str) -> None:
+    def _display_result(self, result: str, *, citation: Citation | None = None) -> None:
         self.feedback.capture_active(False)
         self._last_response = result
+        self._last_citation = citation
         self.context_menu.set_result_available(True)
         self.orb.set_state(OrbState.RESPONDING)
         if self._tool_requested_for_voice:
@@ -487,6 +491,7 @@ class LumaWindow(QMainWindow):
                 self.reply.present(
                     result, mode=str(self.window_settings.settings.value("command_center_theme", "System")),
                     high_contrast=system_display_options().high_contrast, recoverable=self._file_recovery is not None,
+                    citation=citation,
                 )
         self._restart_response_timer()
 
@@ -521,7 +526,7 @@ class LumaWindow(QMainWindow):
             return
         self.responding_timer.stop()
         self._return_to_idle()
-        center.show_result(self._last_response, recoverable=self._file_recovery is not None)
+        center.show_result(self._last_response, recoverable=self._file_recovery is not None, citation=self._last_citation)
         center.present()
 
     def _restart_response_timer(self):

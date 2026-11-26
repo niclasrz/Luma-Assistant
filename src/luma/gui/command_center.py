@@ -60,6 +60,7 @@ from luma.gui.panel_style import PANEL_CORNER_RADIUS, PanelColors, PanelSurface
 from luma.gui.pdf_converter import PdfConverterPanel
 from luma.gui.privacy_settings import PrivacySettings
 from luma.gui.windows_backdrop import WindowsBackdrop, windows_backdrop_flags
+from luma.knowledge import Citation
 from luma.memory.personal import PersonalMemory
 from luma.paths import application_settings
 
@@ -302,10 +303,10 @@ class CommandCenter(QMainWindow):
         self.voice_status.setText(message)
         self.voice_status.setVisible(bool(message))
 
-    def show_result(self, response: str, *, recoverable: bool) -> None:
+    def show_result(self, response: str, *, recoverable: bool, citation: Citation | None = None) -> None:
         self.select(self.chat)
         self.show_status("")
-        self.chat.show_orb_result(response, recoverable=recoverable)
+        self.chat.show_orb_result(response, recoverable=recoverable, citation=citation)
 
     def _appearance_settings(self) -> QWidget:
         page = QWidget()

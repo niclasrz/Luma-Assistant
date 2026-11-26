@@ -14,6 +14,7 @@ from luma.audio.microphone import record_audio
 from luma.audio.speech_to_text import transcribe_audio
 from luma.core.command import Intent
 from luma.core.controller import process_command
+from luma.knowledge import Citation, current_answer
 from luma.nlu.router import route_command
 from luma.paths import application_settings, database_path
 from luma.search.matcher import AmbiguousFiles, can_open_indexed
@@ -30,7 +31,8 @@ def _german_hint(text: str) -> bool:
 
 def _is_question(text: str) -> bool:
     return text.endswith("?") or re.match(
-        r"^(?:what|who|when|where|why|how|which|wer|was|wann|wo|wie|warum|welche[rns]?)\b", text, re.IGNORECASE,
+        r"^(?:what|who|when|where|why|how|which|give me|tell me|wer|was|wann|wo|wie|warum|welche[rns]?)\b",
+        text, re.IGNORECASE,
     ) is not None
 
 
@@ -54,11 +56,15 @@ class VoiceWorker(QThread):
         self.selection_context = selection_context
         self.audio = audio
         self.language = language
+        self.citation: Citation | None = None
         self._released = Event() if push_to_talk else None
 
     def finish_recording(self) -> None:
         if self._released is not None:
             self._released.set()
+
+    def _remember_source(self, citation: Citation) -> None:
+        self.citation = citation
 
     def run(self) -> None:
         try:
@@ -87,7 +93,7 @@ class VoiceWorker(QThread):
             if self.audio is not None:
                 transcript = _strip_wake_prefix(transcript)
                 if not transcript or transcript.casefold().rstrip(".!?") == "luma":
-                    self.result_ready.emit("No command detected after the wake word.")
+                    self.error_occurred.emit("No command detected after the wake word.")
                     return
             if self.selection_context is not None:
                 self.selection_ready.emit(self.selection_context, transcript)
@@ -111,14 +117,24 @@ class VoiceWorker(QThread):
                 return
             self.transcript_ready.emit(transcript)
             outcome: list[bool] = []
+            online = application_settings().value("online_knowledge_enabled", False, type=bool) is True
+            if route_command(transcript).intent is Intent.UNKNOWN:
+                lookup = current_answer(transcript, enabled=online, stop_requested=self.isInterruptionRequested)
+                if lookup is not None:
+                    if not self.isInterruptionRequested():
+                        self.citation = lookup.citation
+                        self.result_ready.emit(lookup.text)
+                    return
             response = process_command(
                 transcript, source="voice", on_file_opened=self.file_opened.emit,
                 on_tool_opened=self.tool_requested.emit, stop_requested=self.isInterruptionRequested,
                 on_outcome=outcome.append,
             )
             if outcome == [False] and response == "Unknown command." and _is_question(transcript):
-                online = application_settings().value("online_knowledge_enabled", False, type=bool) is True
-                response = local_chat_reply(transcript, (), online=online, stop_requested=self.isInterruptionRequested)
+                response = local_chat_reply(
+                    transcript, (), online=online, stop_requested=self.isInterruptionRequested,
+                    on_citation=self._remember_source,
+                )
                 outcome[0] = True
             if self.isInterruptionRequested():
                 return

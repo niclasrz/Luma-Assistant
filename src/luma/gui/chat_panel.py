@@ -263,6 +263,10 @@ class ChatPanel(QWidget):
         self.recover_button = QPushButton("Choose another file…")
         self.recover_button.clicked.connect(self.recover_file)
         result_layout.addWidget(self.recover_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.result_source = QPushButton("Source")
+        self.result_source.clicked.connect(self._open_result_source)
+        self._result_citation: Citation | None = None
+        result_layout.addWidget(self.result_source, alignment=Qt.AlignmentFlag.AlignLeft)
         self.reading.addWidget(self.result_card)
         right_layout.addWidget(self.reading, 1)
         self.splitter.addWidget(right)
@@ -307,7 +311,7 @@ class ChatPanel(QWidget):
         if visible:
             self.splitter.setSizes([108, 130])
 
-    def show_orb_result(self, message: str, *, recoverable: bool) -> None:
+    def show_orb_result(self, message: str, *, recoverable: bool, citation: Citation | None = None) -> None:
         number = display_number(message)
         font = QFont(self.transcript.font())
         if number is not None:
@@ -318,7 +322,14 @@ class ChatPanel(QWidget):
         self.orb_result.setFont(font)
         self.orb_result.setPlainText(message)
         self.recover_button.setVisible(recoverable)
+        self._result_citation = citation if citation is not None and trusted_source_url(citation.url) else None
+        self.result_source.setVisible(self._result_citation is not None)
+        self.result_source.setToolTip(self._result_citation.title if self._result_citation is not None else "")
         self.reading.setCurrentWidget(self.result_card)
+
+    def _open_result_source(self) -> None:
+        if self._result_citation is not None:
+            self._open_citation(QUrl(self._result_citation.url))
 
     def clear_orb_result(self) -> None:
         self.reading.setCurrentWidget(self.transcript)

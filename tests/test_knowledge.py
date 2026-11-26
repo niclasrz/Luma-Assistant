@@ -230,3 +230,26 @@ def test_federal_news_rejects_conflicting_records(monkeypatch):
     monkeypatch.setattr(knowledge, "_download", respond)
     result = current_answer("Swiss federal news", enabled=True)
     assert result and "conflicting" in result.text and result.citation is None
+
+
+def test_nasa_feed_filters_dates_deduplicates_and_accepts_only_the_publisher():
+    from datetime import UTC, datetime
+
+    from luma.knowledge import _technology_update, trusted_source_url
+
+    content = b"""<rss version="2.0"><channel>
+      <item><title>Current NASA article</title><link>https://www.nasa.gov/technology/example/</link>
+        <pubDate>Thu, 26 Nov 2026 09:00:00 +0000</pubDate></item>
+      <item><title>Duplicate older title</title><link>https://www.nasa.gov/technology/example/</link>
+        <pubDate>Wed, 25 Nov 2026 09:00:00 +0000</pubDate></item>
+      <item><title>Newer untrusted article</title><link>https://untrusted.example/technology/other/</link>
+        <pubDate>Thu, 26 Nov 2026 10:00:00 +0000</pubDate></item>
+      <item><title>Undated article</title><link>https://science.nasa.gov/technology/missing/</link></item>
+    </channel></rss>"""
+    now = datetime(2026, 11, 26, 11, 0, tzinfo=UTC)
+    answer = _technology_update(content, now=now, today=True, german=False)
+    assert answer.citation is not None and trusted_source_url(answer.citation.url)
+    assert answer.citation.url == "https://www.nasa.gov/technology/example/"
+    assert "Current NASA article" in answer.text and "Retrieved 2026-11-26 11:00 UTC" in answer.text
+    stale = _technology_update(content, now=now.replace(day=28), today=True, german=False)
+    assert stale.citation is None and "no qualifying update" in stale.text

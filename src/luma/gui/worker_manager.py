@@ -12,6 +12,7 @@ from luma.audio.permissions import microphone_permission
 from luma.audio.speech_to_text import TRANSCRIPTION_LANGUAGE_KEY
 from luma.gui.voice_worker import VoiceWorker
 from luma.gui.wake_word_worker import WakeWordWorker
+from luma.knowledge import Citation
 from luma.paths import application_settings
 
 
@@ -42,6 +43,7 @@ class WorkerManager(QObject):
         super().__init__(parent)
         self.voice_worker: VoiceWorker | None = None
         self.wake_word_worker: WakeWordWorker | None = None
+        self.result_citation: Citation | None = None
         self.microphone_name = microphone_name
         self.wake_word_enabled = wake_word_enabled
         self._shutting_down = False
@@ -282,6 +284,7 @@ class WorkerManager(QObject):
     @Slot(str)
     def _on_result_ready(self, result: str) -> None:
         if self._receiving_voice_result():
+            self.result_citation = getattr(self.voice_worker, "citation", None)
             self.result_ready.emit(result)
 
     @Slot(str)
@@ -322,7 +325,7 @@ class WorkerManager(QObject):
     @Slot()
     def _on_wake_command_timeout(self):
         if self.sender() is self.wake_word_worker and not self._shutting_down and not self._wake_stopping:
-            self.result_ready.emit("No command detected after the wake word.")
+            self.wake_word_error.emit("No command detected after the wake word.")
 
     @Slot(str)
     def _on_wake_error(self, error: str) -> None:

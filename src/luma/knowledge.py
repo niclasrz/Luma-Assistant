@@ -7,8 +7,9 @@ import time
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from urllib.parse import urlencode, urlsplit
 from xml.etree import ElementTree
@@ -19,6 +20,8 @@ ECB_SOURCE = (
     "https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html"
 )
 FEDERAL_NEWS = "https://www.newsd.admin.ch/v1/search"
+NASA_TECHNOLOGY = "https://www.nasa.gov/technology/feed/"
+_NASA_ARTICLE = re.compile(r"https://(?:www|science)\.nasa\.gov/(?:[a-z0-9-]+/){2,8}")
 _FEDERAL_ARTICLE = re.compile(r"https://www\.admin\.ch/(?:en|de)/newnsb/[a-zA-Z0-9_-]{8,80}")
 _FEDERAL_ID = re.compile(r"[a-zA-Z0-9_-]{8,80}")
 _POPULATION_INDICATOR = "SP.POP.TOTL"
@@ -66,6 +69,10 @@ _NEWS_REQUEST = re.compile(
     re.IGNORECASE,
 )
 _TODAY = re.compile(r"\b(?:today|heute|heutige[nr]?)\b", re.IGNORECASE)
+_TECH_NEWS = re.compile(
+    r"\b(?:technology news|tech news|nasa technology|technologie[- ]nachrichten|techniknachrichten)\b",
+    re.IGNORECASE,
+)
 
 CancelCheck = Callable[[], bool] | None
 
@@ -101,6 +108,7 @@ def trusted_source_url(url: str) -> bool:
         or url in {_population_link(country) for country in _COUNTRIES}
         or url.startswith(python_origin) and _PYTHON_LINK.fullmatch(url[len(python_origin):]) is not None
         or _FEDERAL_ARTICLE.fullmatch(url) is not None
+        or _NASA_ARTICLE.fullmatch(url) is not None
     )
 
 
@@ -323,6 +331,44 @@ def _federal_news(today: bool, german: bool, stop_requested: CancelCheck) -> Kno
     return KnowledgeAnswer(text, Citation(source, f"https://www.admin.ch/{language}/newnsb/{identifier}"))
 
 
+def _technology_update(content: bytes, *, now: datetime, today: bool, german: bool) -> KnowledgeAnswer:
+    if b"<!DOCTYPE" in content:
+        raise SourceDataError("Expected a public RSS feed")
+    root = ElementTree.fromstring(content)
+    if root.tag != "rss" or root.find("channel") is None:
+        raise SourceDataError("Expected a public RSS feed")
+    available: dict[str, tuple[datetime, str]] = {}
+    for item in root.findall("./channel/item")[:60]:
+        url = item.findtext("link", "").strip()
+        title = " ".join(item.findtext("title", "").split())
+        date_text = item.findtext("pubDate", "").strip()
+        if len(url) > 512 or len(date_text) > 60 or not _NASA_ARTICLE.fullmatch(url) or not title:
+            continue
+        try:
+            published = parsedate_to_datetime(date_text)
+        except (ValueError, OverflowError):
+            continue
+        if published.tzinfo is None or not now - timedelta(days=7) <= published <= now:
+            continue
+        if today and published.astimezone(now.tzinfo).date() != now.date():
+            continue
+        if url not in available or published > available[url][0]:
+            available[url] = (published, title[:190])
+    if not available:
+        return KnowledgeAnswer(
+            "Im Technologie-Feed der NASA gibt es im abgefragten Zeitraum keine passende Meldung."
+            if german else "NASA's Technology feed has no qualifying update for the requested period."
+        )
+    url, (published, title) = max(available.items(), key=lambda item: item[1][0])
+    posted = published.astimezone(now.tzinfo).strftime("%Y-%m-%d %H:%M %Z")
+    retrieved = now.strftime("%Y-%m-%d %H:%M %Z")
+    text = (
+        f"NASA-Technologie-Feed\n\n{title}\nVeröffentlicht {posted}. Abgerufen {retrieved}."
+        if german else f"NASA Technology feed\n\n{title}\nPublished {posted}. Retrieved {retrieved}."
+    )
+    return KnowledgeAnswer(text, Citation("NASA", url))
+
+
 def current_answer(question: str, *, enabled: bool, stop_requested: CancelCheck = None) -> KnowledgeAnswer | None:
     german = _GERMAN.search(question) is not None
     population = _POPULATION.search(question) is not None
@@ -330,7 +376,8 @@ def current_answer(question: str, *, enabled: bool, stop_requested: CancelCheck 
     pair = _PAIR.search(question)
     exchange = _EXCHANGE.search(question) is not None and (current or pair is not None)
     news = _FEDERAL_REQUEST.search(question) or _NEWS_REQUEST.fullmatch(question.strip().rstrip("?.!"))
-    if not (population or exchange or current or news):
+    technology = _TECH_NEWS.search(question)
+    if not (population or exchange or current or news or technology):
         return None
     if not enabled:
         return KnowledgeAnswer(
@@ -338,6 +385,11 @@ def current_answer(question: str, *, enabled: bool, stop_requested: CancelCheck 
             if german else "I cannot verify current information offline. Enable online lookup for supported topics."
         )
     try:
+        if technology:
+            return _technology_update(
+                _download(NASA_TECHNOLOGY, stop_requested), now=datetime.now().astimezone(),
+                today=_TODAY.search(question) is not None, german=german,
+            )
         if news:
             return _federal_news(_TODAY.search(question) is not None, german, stop_requested)
         if population:
