@@ -14,6 +14,8 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QWidget
 
+from luma.gui.typography import HEADING_PT, TITLE_PT
+
 PANEL_CORNER_RADIUS = 20
 
 
@@ -64,8 +66,8 @@ class PanelColors:
             QScrollArea#toolScroll, QScrollArea#toolScroll > QWidget > QWidget {{
                 background: transparent; border: none;
             }}
-            QLabel#appTitle {{ font-size: 18px; font-weight: 700; }}
-            QLabel#sectionHeading {{ font-size: 16px; font-weight: 600; }}
+            QLabel#appTitle {{ font-size: {TITLE_PT}pt; font-weight: 700; }}
+            QLabel#sectionHeading {{ font-size: {HEADING_PT}pt; font-weight: 600; }}
             QLabel#voiceStatus {{ color: {self.secondary}; }}
             QLabel#dropArea {{
                 border: 1px dashed {self.border}; border-radius: 12px; background: {self.field};
@@ -106,7 +108,6 @@ class PanelSurface(QWidget):
         self.colors = PanelColors.for_theme(False, False)
         self.native = False
         self.opaque = False
-        self.opacity = 80
 
     def paintEvent(self, event: QPaintEvent) -> None:
         bounds = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
@@ -118,14 +119,13 @@ class PanelSurface(QWidget):
             surface = QPainterPath()
             surface.addRoundedRect(bounds, PANEL_CORNER_RADIUS, PANEL_CORNER_RADIUS)
             if self.native:
-                # A small tint retains the opacity control while leaving the system material visible.
                 tint = QColor(self.colors.top)
-                tint.setAlpha(round((self.opacity - 35) * 0.55))
+                tint.setAlpha(16)
                 painter.fillPath(surface, tint)
                 return
             gradient = QLinearGradient(bounds.topLeft(), bounds.bottomLeft())
             fill_top, fill_bottom = QColor(self.colors.top), QColor(self.colors.bottom)
-            alpha = 255 if self.opaque else min(255, round(206 + self.opacity * 0.49))
+            alpha = 255 if self.opaque else 245
             fill_top.setAlpha(alpha)
             fill_bottom.setAlpha(min(255, alpha + 8))
             gradient.setColorAt(0, fill_top)

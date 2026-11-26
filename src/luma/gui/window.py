@@ -38,6 +38,7 @@ from luma.gui.model_setup import ModelSetupDialog
 from luma.gui.orb import OrbState, OrbWidget
 from luma.gui.response_view import ResponseDialog
 from luma.gui.setup import SetupDialog
+from luma.gui.typography import install_typography
 from luma.gui.voice_worker import FileOpenWorker
 from luma.gui.window_settings import RESPONSE_DURATIONS, WindowSettings
 from luma.gui.worker_manager import WorkerManager
@@ -316,7 +317,7 @@ class LumaWindow(QMainWindow):
         self.status_label = QLabel()
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        font = QFont("Helvetica Neue")
+        font = QFont(QApplication.font())
         font.setPointSizeF(12.0)
         font.setWeight(QFont.Weight.Normal)
         self.status_label.setFont(font)
@@ -594,6 +595,7 @@ class LumaWindow(QMainWindow):
 
 def main() -> None:
     app = QApplication(sys.argv)
+    install_typography(app)
     app.setApplicationName(APPLICATION_NAME)
     app.setApplicationVersion("0.1.0")
     icon_path = resource_path("assets", "luma_icon.png")

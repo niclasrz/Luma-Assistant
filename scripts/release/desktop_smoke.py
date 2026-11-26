@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 def desktop_smoke(output: str) -> None:
     from PIL import Image
     from PySide6.QtCore import QPoint, QSettings, Qt, QTimer, QUrl
-    from PySide6.QtGui import QColor, QImage, QPainter, QPalette
+    from PySide6.QtGui import QColor, QFontInfo, QImage, QPainter, QPalette
     from PySide6.QtMultimedia import QMediaDevices, QSoundEffect
     from PySide6.QtWidgets import QApplication, QSlider, QWidget
     from smoke_pdf import SAMPLE_PAGES, write_searchable_pdf
@@ -26,10 +26,12 @@ def desktop_smoke(output: str) -> None:
     from luma.gui.display_options import DisplayOptions
     from luma.gui.feedback import Cue, write_tone
     from luma.gui.pdf_converter import PdfOperation
+    from luma.gui.typography import install_typography
     from luma.memory.conversations import ConversationStore
     from luma.search.catalog import save_folders
 
     app = QApplication([])
+    geist_available = install_typography(app) and QFontInfo(app.font()).family() == "Geist"
     app.setApplicationName(paths.APPLICATION_NAME)
     with TemporaryDirectory(prefix="luma-desktop-smoke-") as temporary:
         root = Path(temporary)
@@ -269,6 +271,7 @@ def desktop_smoke(output: str) -> None:
         window._show_command_center()
         reopened = center.isVisible() and center.material_backend == material_backend
         results = {
+            "geist_font_available": geist_available,
             "offline_preferences_isolated": not initial_online_lookup
             and Path(center.chat.settings.fileName()).is_relative_to(root),
             "conversation_roundtrip": [message.role for message in messages] == ["user", "assistant"]

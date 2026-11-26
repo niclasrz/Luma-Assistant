@@ -42,7 +42,7 @@ dev = [
 where = ["src"]
 
 [tool.setuptools.package-data]
-luma = ["assets/luma_icon.png", "audio/keywords.txt"]
+luma = ["assets/luma_icon.png", "assets/geist/*.ttf", "assets/geist/OFL.txt", "audio/keywords.txt"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

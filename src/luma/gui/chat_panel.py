@@ -50,6 +50,7 @@ from luma.core.command import Intent
 from luma.core.controller import process_command
 from luma.gui.cloud_settings import model_setting
 from luma.gui.model_setup import ModelSetupDialog
+from luma.gui.typography import RESULT_PT
 from luma.integrations.cloud_ai import CloudConfig, CloudError, CloudProvider
 from luma.integrations.cloud_ai import reply as cloud_reply
 from luma.integrations.credentials import CredentialError
@@ -310,7 +311,7 @@ class ChatPanel(QWidget):
         number = re.fullmatch(r"Result: (-?[0-9]{1,120})(\.[0-9]{1,120})?", message)
         font = QFont(self.transcript.font())
         if number is not None:
-            font.setPointSize(26)
+            font.setPointSize(RESULT_PT)
             font.setWeight(QFont.Weight.DemiBold)
             whole = number[1]
             sign = "-" if whole.startswith("-") else ""

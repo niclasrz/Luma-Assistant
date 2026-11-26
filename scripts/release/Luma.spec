@@ -7,6 +7,7 @@ root = Path(SPECPATH).parents[1]
 identity = os.environ.get("LUMA_SIGNING_IDENTITY")
 datas = [
     (str(root / "src/luma/assets/luma_icon.png"), "luma/assets"),
+    (str(root / "src/luma/assets/geist"), "luma/assets/geist"),
     (str(root / "src/luma/audio/keywords.txt"), "luma/audio"),
 ]
 binaries = []

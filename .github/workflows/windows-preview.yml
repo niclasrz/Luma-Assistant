@@ -45,6 +45,7 @@ jobs:
             --icon src/luma/assets/luma_icon.ico `
             --version-file scripts/release/windows-version.txt `
             --add-data "src/luma/assets/luma_icon.png;luma/assets" `
+            --add-data "src/luma/assets/geist;luma/assets/geist" `
             --add-data "src/luma/audio/keywords.txt;luma/audio" `
             --hidden-import luma.audio.windows_stt `
             --hidden-import luma.windows_models `
