@@ -34,6 +34,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
           PYTHONFAULTHANDLER: "1"
+          QT_FORCE_STDERR_LOGGING: "1"
         run: |
           python -m pytest --basetemp="$env:USERPROFILE\Documents\LumaAssistantPytest" -q -s
       - name: Install PyInstaller
