@@ -2,16 +2,27 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QEvent, QSettings
 from PySide6.QtWidgets import QApplication
 
 from luma import paths
 
 
 @pytest.fixture(scope="session")
-def app() -> QApplication:
+def app() -> Iterator[QApplication]:
     instance = QApplication.instance()
-    return instance if isinstance(instance, QApplication) else QApplication([])
+    if isinstance(instance, QApplication):
+        yield instance
+        return
+    owned = QApplication([])
+    try:
+        yield owned
+    finally:
+        # Finish destroying Qt objects while the interpreter and PySide bindings are active.
+        owned.closeAllWindows()
+        owned.processEvents()
+        owned.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        owned.shutdown()
 
 
 @pytest.fixture(autouse=True)
