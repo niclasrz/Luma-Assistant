@@ -21,6 +21,8 @@ ECB_SOURCE = (
 )
 FEDERAL_NEWS = "https://www.newsd.admin.ch/v1/search"
 NASA_TECHNOLOGY = "https://www.nasa.gov/technology/feed/"
+_SWISS_CIVICS_EN = "https://www.aboutswitzerland.eda.admin.ch/en/political-system"
+_SWISS_CIVICS_DE = "https://www.aboutswitzerland.eda.admin.ch/de/politisches-system"
 _NASA_ARTICLE = re.compile(r"https://(?:www|science)\.nasa\.gov/(?:[a-z0-9-]+/){2,8}")
 _FEDERAL_ARTICLE = re.compile(r"https://www\.admin\.ch/(?:en|de)/newnsb/[a-zA-Z0-9_-]{8,80}")
 _FEDERAL_ID = re.compile(r"[a-zA-Z0-9_-]{8,80}")
@@ -73,6 +75,12 @@ _TECH_NEWS = re.compile(
     r"\b(?:technology news|tech news|nasa technology|technologie[- ]nachrichten|techniknachrichten)\b",
     re.IGNORECASE,
 )
+_SWISS_CAPITAL_EN = re.compile(
+    r"(?:what(?:'s| is) (?:the )?)?(?:capital(?: city)?|federal city) of switzerland", re.IGNORECASE,
+)
+_SWISS_CAPITAL_DE = re.compile(
+    r"(?:(?:was|welche stadt) ist (?:die )?|wie heißt die )?(?:hauptstadt|bundesstadt) der schweiz", re.IGNORECASE,
+)
 
 CancelCheck = Callable[[], bool] | None
 
@@ -105,6 +113,7 @@ def trusted_source_url(url: str) -> bool:
     python_origin = "https://www.python.org"
     return (
         url == ECB_SOURCE
+        or url in {_SWISS_CIVICS_EN, _SWISS_CIVICS_DE}
         or url in {_population_link(country) for country in _COUNTRIES}
         or url.startswith(python_origin) and _PYTHON_LINK.fullmatch(url[len(python_origin):]) is not None
         or _FEDERAL_ARTICLE.fullmatch(url) is not None
@@ -370,6 +379,22 @@ def _technology_update(content: bytes, *, now: datetime, today: bool, german: bo
 
 
 def current_answer(question: str, *, enabled: bool, stop_requested: CancelCheck = None) -> KnowledgeAnswer | None:
+    statement, concise = re.subn(
+        r"[?!]\s*(?:answer with only the city name|nenne nur die stadt)[.!]?\s*$", "", question, flags=re.IGNORECASE,
+    )
+    statement = statement.strip().rstrip(".!?").replace("’", "'")
+    if _SWISS_CAPITAL_EN.fullmatch(statement):
+        _check_cancel(stop_requested)
+        return KnowledgeAnswer(
+            "Bern" if concise else "Bern is Switzerland’s federal city and serves as its de facto capital.",
+            Citation("Swiss Federal Department of Foreign Affairs", _SWISS_CIVICS_EN),
+        )
+    if _SWISS_CAPITAL_DE.fullmatch(statement):
+        _check_cancel(stop_requested)
+        return KnowledgeAnswer(
+            "Bern" if concise else "Bern ist die Bundesstadt der Schweiz und erfüllt die Funktion der Hauptstadt.",
+            Citation("Eidgenössisches Departement für auswärtige Angelegenheiten", _SWISS_CIVICS_DE),
+        )
     german = _GERMAN.search(question) is not None
     population = _POPULATION.search(question) is not None
     current = _CURRENT.search(question) is not None

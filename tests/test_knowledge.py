@@ -253,3 +253,14 @@ def test_nasa_feed_filters_dates_deduplicates_and_accepts_only_the_publisher():
     assert "Current NASA article" in answer.text and "Retrieved 2026-11-26 11:00 UTC" in answer.text
     stale = _technology_update(content, now=now.replace(day=28), today=True, german=False)
     assert stale.citation is None and "no qualifying update" in stale.text
+
+
+def test_swiss_federal_city_is_answered_offline_with_an_official_source(monkeypatch):
+    def unexpected(*_):
+        raise AssertionError("An offline reference should not request the network")
+
+    monkeypatch.setattr(knowledge, "_download", unexpected)
+    for question in ("What’s the capital of Switzerland?", "Was ist die Hauptstadt der Schweiz? Nenne nur die Stadt."):
+        result = knowledge.current_answer(question, enabled=False)
+        assert result is not None and result.text.startswith("Bern")
+        assert result.citation is not None and knowledge.trusted_source_url(result.citation.url)
