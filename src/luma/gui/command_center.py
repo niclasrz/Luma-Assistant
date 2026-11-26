@@ -120,7 +120,8 @@ class CommandCenter(QMainWindow):
         configure_folders: Callable[[], None] | None = None, anchor: QWidget | None = None,
         feedback: InteractionFeedback | None = None,
     ) -> None:
-        flags = windows_backdrop_flags() or Qt.WindowType.FramelessWindowHint
+        windows_flags = windows_backdrop_flags()
+        flags = windows_flags or Qt.WindowType.FramelessWindowHint
         super().__init__(parent, Qt.WindowType.Tool | flags)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setWindowTitle("Luma Assistant")
@@ -138,6 +139,10 @@ class CommandCenter(QMainWindow):
         self._dark = False
 
         self.surface = PanelSurface(self)
+        if windows_flags is not None:
+            # The expanded client area reports a title-bar inset even with our custom header.
+            self.setAttribute(Qt.WidgetAttribute.WA_ContentsMarginsRespectsSafeArea, False)
+            self.surface.setAttribute(Qt.WidgetAttribute.WA_ContentsMarginsRespectsSafeArea, False)
         self.surface.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.setCentralWidget(self.surface)
         outer = QVBoxLayout(self.surface)

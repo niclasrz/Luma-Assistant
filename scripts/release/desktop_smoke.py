@@ -115,6 +115,15 @@ def desktop_smoke(output: str) -> None:
             return None
 
         material_backend = center.material_backend
+
+        def controls_fit(*widgets: QWidget) -> bool:
+            app.processEvents()
+            return all(
+                widget.height() >= widget.fontMetrics().height() + 8
+                and widget.visibleRegion().boundingRect().size() == widget.size()
+                for widget in widgets
+            )
+
         tone = root / "smoke-tone.wav"
         write_tone(tone, Cue.RESPONSE)
         audio_output = not QMediaDevices.defaultAudioOutput().isNull()
@@ -142,11 +151,13 @@ def desktop_smoke(output: str) -> None:
         center.theme.setCurrentText("Light")
         windows_backdrop_reacts = capture("01-assistant")
         empty_assistant = center.chat.splitter.isHidden()
+        assistant_controls_fit = controls_fit(center.chat.history_button, center.chat.talk_button, center.chat.question)
         center.theme.setCurrentText("Dark")
         capture("04-dark-assistant")
         center.theme.setCurrentText("Light")
         center.select(center.calendar)
         capture("05-calendar-connection")
+        calendar_controls_fit = controls_fit(center.calendar.connect_button, center.calendar.open_web)
         center.select(center.chat)
         # A live-data question exercises the offline chat path and SQLite
         # without installing a model or making a network request.
@@ -161,6 +172,7 @@ def desktop_smoke(output: str) -> None:
         original = source.read_bytes()
         center.converter.add_files([source])
         capture("02-converter")
+        converter_controls_fit = controls_fit(center.converter.convert_button)
         center.converter.format.setCurrentText("PNG")
         center.converter.folder.setText(str(root / "exports"))
         center.converter.convert_button.click()
@@ -314,6 +326,7 @@ def desktop_smoke(output: str) -> None:
             "interaction_feedback": feedback_available,
             "heif_codec_checked": tuple(heif_roundtrips) == heif_formats and (sys.platform != "darwin" or "HEIC" in heif_formats),
             "compact_orb_panel": compact and closed and reopened and empty_assistant and long_response,
+            "compact_controls_fit": assistant_controls_fit and calendar_controls_fit and converter_controls_fit,
             "accessible_material_switching": reduced_transparency and high_contrast,
             "expected_native_material": sys.platform != "darwin"
             or center._display_options.high_contrast or center._display_options.reduce_transparency
