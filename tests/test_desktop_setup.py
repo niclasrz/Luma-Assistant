@@ -296,6 +296,21 @@ def test_timeout_hides_preview_and_keeps_last_response(response_window: LumaWind
     assert "Full result" in center.chat.orb_result.toPlainText()
 
 
+def test_long_unbroken_voice_text_stays_on_screen_and_keeps_full_response(response_window: LumaWindow):
+    window = response_window
+    screen = window.screen()
+    assert screen is not None
+    available = screen.availableGeometry()
+    window.move(available.right() - window.width(), available.top() + 30)
+    response = "Rindfleischetikettierungsüberwachungsaufgabenübertragungsgesetz" * 2
+    window._on_result_ready(response)
+    assert window.reply.width() <= 382 and available.contains(window.reply.frameGeometry())
+    assert window.reply.text.text().endswith("…") and window.reply.details.isVisible()
+    window.reply.details.click()
+    center = window._command_center
+    assert center is not None and center.chat.orb_result.toPlainText() == response
+
+
 def test_voice_converter_stays_visible_when_the_command_finishes(response_window: LumaWindow):
     window = response_window
     window._on_listening_started()

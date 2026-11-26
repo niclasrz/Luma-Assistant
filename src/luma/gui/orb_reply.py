@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
     QLabel,
+    QSizePolicy,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -44,10 +45,13 @@ class OrbReply(PanelSurface):
         layout = self.content_layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 10, 14, 10)
         layout.setSpacing(6)
-        row = QHBoxLayout()
+        row = self._text_row = QHBoxLayout()
         self.text = QLabel()
         self.text.setTextFormat(Qt.TextFormat.PlainText)
         self.text.setWordWrap(True)
+        policy = self.text.sizePolicy()
+        policy.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+        self.text.setSizePolicy(policy)
         self.text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         row.addWidget(self.text, 1)
         dismiss = QToolButton()
@@ -105,13 +109,22 @@ class OrbReply(PanelSurface):
         if screen is None:
             return
         width = min(382, screen.availableGeometry().width())
-        text_width = max(60, width - 68)
+        margins = self.content_layout.contentsMargins()
+        text_width = max(12, width - margins.left() - margins.right() - self._text_row.minimumSize().width())
         text = self._full_text
-        max_height = 5 * self.text.fontMetrics().lineSpacing()
-        self.text.setText(text[:320])
+        metrics = self.text.fontMetrics()
+        max_height = 5 * metrics.lineSpacing()
+
+        def fit_tokens(preview: str) -> str:
+            return "".join(
+                part if part.isspace() else metrics.elidedText(part, Qt.TextElideMode.ElideRight, text_width)
+                for part in re.split(r"(\s+)", preview)
+            )
+
+        self.text.setText(fit_tokens(text[:320]))
         if len(text) > 320 or self.text.heightForWidth(text_width) > max_height:
             preview = " ".join(text[:104].split())
-            self.text.setText(preview.rstrip() + "…")
+            self.text.setText(fit_tokens(preview + "…"))
         self.details.setVisible(self._recoverable or self.text.text() != text)
         self.content_layout.activate()
         height = min(max_height + 64, self.content_layout.heightForWidth(width))
