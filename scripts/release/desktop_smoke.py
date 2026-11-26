@@ -139,7 +139,15 @@ def desktop_smoke(output: str) -> None:
             and any(slider.accessibleName() == "Interaction sound volume" for slider in center.findChildren(QSlider))
             and (not audio_output or audio_preview is True)
         )
+        center.theme.setCurrentText("Light")
         windows_backdrop_reacts = capture("01-assistant")
+        empty_assistant = center.chat.splitter.isHidden()
+        center.theme.setCurrentText("Dark")
+        capture("04-dark-assistant")
+        center.theme.setCurrentText("Light")
+        center.select(center.calendar)
+        capture("05-calendar-connection")
+        center.select(center.chat)
         # A live-data question exercises the offline chat path and SQLite
         # without installing a model or making a network request.
         initial_online_lookup = center.chat.online_lookup.isChecked()
@@ -147,6 +155,7 @@ def desktop_smoke(output: str) -> None:
         center.chat.question.setText("What is the current population?")
         center.chat.send_button.click()
         center.show_converter()
+        capture("06-empty-converter")
         source = root / "sample.png"
         Image.new("RGB", (64, 48), "blue").save(source)
         original = source.read_bytes()
@@ -260,6 +269,15 @@ def desktop_smoke(output: str) -> None:
             and window.reply.frameGeometry().top() > window.orb.mapToGlobal(window.orb.rect().bottomLeft()).y()
         )
         window._dismiss_response()
+        window._on_result_ready(
+            "A lunar eclipse happens when Earth passes between the Sun and the Moon. "
+            "A reddish colour is possible during a total eclipse because the atmosphere scatters shorter wavelengths. "
+            "In a partial eclipse, only some of the Moon crosses the darkest shadow. "
+            "The event is visible from locations where the Moon is above the horizon at the time."
+        )
+        capture("07-long-orb-response")
+        long_response = window.reply.details.isVisible() and not center.isVisible()
+        window._dismiss_response()
         window._show_command_center()
         display = center._display_options
         center._display_options = DisplayOptions(reduce_transparency=True)
@@ -295,7 +313,7 @@ def desktop_smoke(output: str) -> None:
             "local_calculation": len(calculated) == 2 and calculated[-1].content == "x = 6",
             "interaction_feedback": feedback_available,
             "heif_codec_checked": tuple(heif_roundtrips) == heif_formats and (sys.platform != "darwin" or "HEIC" in heif_formats),
-            "compact_orb_panel": compact and closed and reopened,
+            "compact_orb_panel": compact and closed and reopened and empty_assistant and long_response,
             "accessible_material_switching": reduced_transparency and high_contrast,
             "expected_native_material": sys.platform != "darwin"
             or center._display_options.high_contrast or center._display_options.reduce_transparency

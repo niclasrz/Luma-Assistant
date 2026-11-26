@@ -136,6 +136,7 @@ class ChatPanel(QWidget):
     recover_file = Signal()
     talk_pressed = Signal()
     talk_released = Signal()
+    reading_changed = Signal()
 
     def __init__(
         self, parent: QWidget | None = None, store: ConversationStore | None = None, *,
@@ -271,6 +272,7 @@ class ChatPanel(QWidget):
         right_layout.addWidget(self.reading, 1)
         self.splitter.addWidget(right)
         layout.addWidget(self.splitter, 1)
+        self.splitter.hide()
 
         self.status = QLabel()
         self.status.setWordWrap(True)
@@ -309,8 +311,22 @@ class ChatPanel(QWidget):
 
     def _show_history(self, visible: bool) -> None:
         self.history.setVisible(visible)
+        self._update_reading()
         if visible:
             self.splitter.setSizes([108, 130])
+
+    @property
+    def reading_open(self) -> bool:
+        return not self.splitter.isHidden()
+
+    def _update_reading(self) -> None:
+        visible = (
+            self.active_id is not None or self.history_button.isChecked()
+            or self.reading.currentWidget() is self.result_card or not self.transcript.document().isEmpty()
+        )
+        if visible != self.reading_open:
+            self.splitter.setVisible(visible)
+            self.reading_changed.emit()
 
     def show_orb_result(
         self, message: str, *, recoverable: bool, citation: Citation | None = None, heading: str = "Voice response",
@@ -329,6 +345,7 @@ class ChatPanel(QWidget):
         self.result_source.setVisible(self._result_citation is not None)
         self.result_source.setToolTip(self._result_citation.title if self._result_citation is not None else "")
         self.reading.setCurrentWidget(self.result_card)
+        self._update_reading()
 
     def _open_result_source(self) -> None:
         if self._result_citation is not None:
@@ -336,6 +353,7 @@ class ChatPanel(QWidget):
 
     def clear_orb_result(self) -> None:
         self.reading.setCurrentWidget(self.transcript)
+        self._update_reading()
 
     def _show_model_setup(self) -> None:
         ModelSetupDialog(self).exec()
@@ -384,8 +402,8 @@ class ChatPanel(QWidget):
         self.export_button.setEnabled(True)
 
     def _show_messages(self) -> None:
-        self.clear_orb_result()
         self.transcript.clear()
+        self.clear_orb_result()
         if self.active_id is None:
             return
         for message in self.store.messages(self.active_id, limit=100):
@@ -408,6 +426,7 @@ class ChatPanel(QWidget):
             style.setFontUnderline(True)
         cursor.insertText(text, style)
         self.transcript.setTextCursor(cursor)
+        self._update_reading()
 
     @staticmethod
     def _open_citation(url: QUrl) -> None:

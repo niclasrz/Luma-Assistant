@@ -1,4 +1,4 @@
-# Luma
+# Luma Assistant
 
 **A local-first desktop assistant for macOS and Windows.**
 
@@ -12,7 +12,7 @@ The application should remain useful without an internet connection. Local AI an
 
 ## Current foundation
 
-The project builds on an existing Python application with a Qt-based orb, command routing, a local file index, voice transcription, wake-word support, a calculator, weather requests, and logging. The command center adds local conversations, opt-in sourced lookup and local file conversion. [Conversations and model setup](docs/CONVERSATIONS.md) · [Converter](docs/CONVERTER.md)
+The project builds on an existing Python application with a Qt-based orb, command routing, a local file index, voice transcription, wake-word support, a calculator, weather requests, and logging. The compact command center adds local conversations, opt-in sourced lookup, local file conversion, and Google Calendar. Voice responses appear as text, with optional notification tones. The Assistant also accepts local reminder and schedule commands. [Conversations and model setup](docs/CONVERSATIONS.md) · [Converter](docs/CONVERTER.md) · [Calendar](docs/CALENDAR.md) · [Local workflows](docs/AUTOMATIONS.md)
 
 For the development sequence, see [Roadmap](docs/ROADMAP.md). The original project remains separate; see [Source baseline](docs/SOURCE_BASELINE.md).
 

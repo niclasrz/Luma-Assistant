@@ -163,6 +163,20 @@ def test_panel_resize_persists_without_losing_state(app):
         parent.close()
 
 
+def test_empty_assistant_grows_to_show_output_and_collapses_when_cleared(app):
+    center = CommandCenter()
+    try:
+        center.present()
+        initial_height = center.height()
+        assert center.chat.splitter.isHidden()
+        center.chat.show_orb_result("A longer response", recoverable=False)
+        assert center.chat.splitter.isVisible() and center.height() > initial_height
+        center.chat.clear_orb_result()
+        assert center.height() == initial_height
+    finally:
+        center.close()
+
+
 def test_quit_cancels_chat_and_remaining_images_then_closes(app, tmp_path, monkeypatch):
     from luma.gui import chat_panel, converter
     from luma.gui import window as desktop

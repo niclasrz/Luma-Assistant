@@ -211,6 +211,7 @@ class CommandCenter(QMainWindow):
         self.resize_grip.setAccessibleName("Resize Luma panel")
         self.resize_grip.finished.connect(self._remember_size)
         self.chat.recover_file.connect(self.recover_file)
+        self.chat.reading_changed.connect(self.reposition)
         self.chat.job_finished.connect(self.job_finished)
         self.converter.job_finished.connect(self.job_finished)
         self.pdf_converter.job_finished.connect(self.job_finished)
@@ -273,9 +274,12 @@ class CommandCenter(QMainWindow):
             self._layout_screen = screen
             screen.availableGeometryChanged.connect(self.reposition)
         area = screen.availableGeometry()
-        minimum = QSize(368, 252).boundedTo(area.size())
+        chat_selected = self.is_selected(self.chat)
+        compact_chat = chat_selected and not self.chat.reading_open
+        minimum = QSize(368, 166 if compact_chat else 252).boundedTo(area.size())
         self.setMinimumSize(minimum)
-        size = (self._preferred_size or QSize(424, 316 if self.is_selected(self.chat) else 378)).expandedTo(minimum)
+        height = 184 if compact_chat else 316 if chat_selected else 378
+        size = (self._preferred_size or QSize(424, height)).expandedTo(minimum)
         if target is None:
             size = size.boundedTo(area.size())
             placement = QRect(area.center() - QPoint(size.width() // 2, size.height() // 2), size)
