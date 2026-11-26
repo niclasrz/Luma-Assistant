@@ -69,7 +69,6 @@ class InteractionFeedback(QObject):
         self._pending: Cue | None = None
         self._pending_until = 0.0
         self._last_played = 0.0
-        self._speaking = False
         self._capturing = False
         self._shutdown = QTimer(self)
         self._shutdown.setSingleShot(True)
@@ -90,7 +89,7 @@ class InteractionFeedback(QObject):
     def _allows_sound(self, cue: Cue) -> bool:
         mic_cue = cue in (Cue.WAKE, Cue.LISTENING)
         return (
-            self.enabled("sounds", True) and not self.enabled("quiet") and not self._speaking and self.volume > 0
+            self.enabled("sounds", True) and not self.enabled("quiet") and self.volume > 0
             and (mic_cue or not self._capturing) and (not mic_cue or self.enabled("mic_cues"))
         )
 
@@ -156,11 +155,6 @@ class InteractionFeedback(QObject):
             return
         self._sound.setVolume(self.volume / 100)
         if not self._allows_sound(self._pending or Cue.RESPONSE):
-            self.stop()
-
-    def speech_active(self, active: bool) -> None:
-        self._speaking = active
-        if active:
             self.stop()
 
     def capture_active(self, active: bool) -> None:

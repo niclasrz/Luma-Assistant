@@ -5,10 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from PySide6.QtCore import (
-    QEasingCurve,
     QEvent,
     QPoint,
-    QPropertyAnimation,
     QRect,
     QSize,
     Qt,
@@ -19,6 +17,7 @@ from PySide6.QtGui import (
     QGuiApplication,
     QHideEvent,
     QKeySequence,
+    QMouseEvent,
     QPalette,
     QScreen,
     QShortcut,
@@ -34,6 +33,7 @@ from PySide6.QtWidgets import (
     QLayout,
     QMainWindow,
     QScrollArea,
+    QSizeGrip,
     QSizePolicy,
     QSlider,
     QStackedWidget,
@@ -43,7 +43,7 @@ from PySide6.QtWidgets import (
 )
 
 from luma.audio.speech_to_text import TRANSCRIPTION_LANGUAGE_KEY
-from luma.gui.automations import AutomationManager, AutomationsPanel
+from luma.gui.automations import AutomationManager
 from luma.gui.calendar_panel import CalendarPanel
 from luma.gui.chat_panel import ChatPanel
 from luma.gui.cloud_settings import CloudSettings
@@ -53,6 +53,7 @@ from luma.gui.feedback import Cue, InteractionFeedback
 from luma.gui.files_panel import FilesPanel
 from luma.gui.macos_glass import MacGlass
 from luma.gui.media_converter import MediaConverterPanel
+from luma.gui.model_setup import ModelSetupDialog
 from luma.gui.panel_position import anchored_panel
 from luma.gui.panel_style import PANEL_CORNER_RADIUS, PanelColors, PanelSurface
 from luma.gui.pdf_converter import PdfConverterPanel
@@ -60,6 +61,50 @@ from luma.gui.privacy_settings import PrivacySettings
 from luma.gui.windows_backdrop import WindowsBackdrop, windows_backdrop_flags
 from luma.memory.personal import PersonalMemory
 from luma.paths import application_settings
+
+
+class ResizeGrip(QSizeGrip):
+    finished = Signal()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        super().mouseReleaseEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.finished.emit()
+
+
+def _scroll_page(panel: QWidget) -> QScrollArea:
+    scroll = QScrollArea()
+    scroll.setObjectName("toolScroll")
+    scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+    scroll.setWidgetResizable(True)
+    scroll.setWidget(panel)
+    for form in panel.findChildren(QFormLayout):
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+    return scroll
+
+
+class PanelGroup(QWidget):
+    def __init__(self, label: str, panels: tuple[tuple[str, QWidget], ...]) -> None:
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.navigation = QComboBox()
+        self.navigation.setAccessibleName(label)
+        layout.addWidget(self.navigation)
+        self.pages = QStackedWidget()
+        self.pages.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.indices: dict[QWidget, int] = {}
+        for name, panel in panels:
+            self.indices[panel] = self.pages.addWidget(_scroll_page(panel))
+            self.navigation.addItem(name)
+        self.navigation.currentIndexChanged.connect(self.pages.setCurrentIndex)
+        layout.addWidget(self.pages, 1)
+
+    def select(self, panel: QWidget) -> None:
+        self.navigation.setCurrentIndex(self.indices[panel])
+
+    def is_selected(self, panel: QWidget) -> bool:
+        return self.pages.currentIndex() == self.indices[panel]
 
 
 class CommandCenter(QMainWindow):
@@ -83,14 +128,12 @@ class CommandCenter(QMainWindow):
         self.anchor = anchor
         self._layout_screen: QScreen | None = None
         self._focus_before: QWidget | None = None
-        self.expanded = False
+        saved_size = self.settings.value("command_center_size")
+        self._preferred_size = saved_size if isinstance(saved_size, QSize) and saved_size.isValid() else None
         self._backdrop: MacGlass | WindowsBackdrop | None = None
         self._stop_display_observer: Callable[[], None] | None = None
         self._display_options = system_display_options()
         self._dark = False
-        self._transition = QPropertyAnimation(self, b"geometry", self)
-        self._transition.setDuration(160)
-        self._transition.setEasingCurve(QEasingCurve.Type.OutCubic)
 
         self.surface = PanelSurface(self)
         self.surface.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
@@ -110,9 +153,6 @@ class CommandCenter(QMainWindow):
         self.navigation.setMinimumContentsLength(10)
         header.addWidget(self.navigation)
         header.addStretch()
-        self.expand_button = QToolButton()
-        self.expand_button.clicked.connect(self.toggle_expanded)
-        header.addWidget(self.expand_button)
         close_button = QToolButton()
         close_button.setText("Done")
         close_button.setAccessibleName("Dismiss panel")
@@ -141,16 +181,34 @@ class CommandCenter(QMainWindow):
         self.files = FilesPanel(self.automations.index, self, configure=configure_folders)
         self.cloud = CloudSettings(self)
         self.privacy = PrivacySettings(self.chat, memory)
+        self.converters = PanelGroup("Conversion category", (
+            ("Images", self.converter), ("PDF", self.pdf_converter),
+            ("Files and documents", self.files), ("Audio and video", self.media),
+        ))
+        model_settings = QWidget()
+        models_layout = QVBoxLayout(model_settings)
+        models = QToolButton()
+        models.setText("Model setup…")
+        models.clicked.connect(lambda: ModelSetupDialog(self).exec())
+        models_layout.addWidget(models)
+        models_layout.addStretch()
+        self.settings_group = PanelGroup("Settings category", (
+            ("Appearance", self._appearance_settings()), ("Voice input", self._transcription_settings()),
+            ("Models", model_settings), ("Integrations", self.cloud), ("Privacy", self.privacy),
+            ("Sounds", self._sound_settings()),
+        ))
         for name, panel in (
-            ("Assistant", self.chat), ("Converter", self.converter), ("PDF", self.pdf_converter),
-            ("Media", self.media), ("Files", self.files), ("Calendar", self.calendar),
-            ("Automations", AutomationsPanel(self.automations, self)), ("Privacy", self.privacy),
-            ("Integrations", self.cloud), ("Settings", self._appearance_settings()),
+            ("Assistant", self.chat), ("Converter", self.converters),
+            ("Calendar", self.calendar), ("Settings", self.settings_group),
         ):
             self._add_page(name, panel)
         self.navigation.currentIndexChanged.connect(self.pages.setCurrentIndex)
         self.pages.currentChanged.connect(self._page_changed)
         outer.addWidget(self.pages, 1)
+        self.resize_grip = ResizeGrip(self.surface)
+        self.resize_grip.setAccessibleName("Resize Luma panel")
+        self.resize_grip.finished.connect(self._remember_size)
+        outer.addWidget(self.resize_grip, 0, Qt.AlignmentFlag.AlignRight)
         self.chat.recover_file.connect(self.recover_file)
         self.chat.job_finished.connect(self.job_finished)
         self.converter.job_finished.connect(self.job_finished)
@@ -164,25 +222,18 @@ class CommandCenter(QMainWindow):
         self._install_shortcuts()
         self._theme_ready = False
         self._apply_theme()
-        self._update_expand_button()
         self.reposition()
 
     def _add_page(self, name: str, panel: QWidget) -> None:
-        widget = panel
-        if panel is not self.chat:
-            # Longer tools can scroll without forcing the compact panel to grow.
-            scroll = QScrollArea()
-            scroll.setObjectName("toolScroll")
-            scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-            scroll.setWidgetResizable(True)
-            scroll.setWidget(panel)
-            for form in panel.findChildren(QFormLayout):
-                form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-            widget = scroll
-        self._page_ids[panel] = self.pages.addWidget(widget)
+        self._page_ids[panel] = self.pages.addWidget(_scroll_page(panel) if panel is self.calendar else panel)
         self.navigation.addItem(name)
 
     def select(self, panel: QWidget) -> None:
+        for group in (self.converters, self.settings_group):
+            if panel in group.indices:
+                group.select(panel)
+                panel = group
+                break
         self.pages.setCurrentIndex(self._page_ids[panel])
 
     def _page_changed(self, index: int) -> None:
@@ -190,6 +241,9 @@ class CommandCenter(QMainWindow):
         self.reposition()
 
     def is_selected(self, panel: QWidget) -> bool:
+        for group in (self.converters, self.settings_group):
+            if panel in group.indices:
+                return self.pages.currentIndex() == self._page_ids[group] and group.is_selected(panel)
         return self.pages.currentIndex() == self._page_ids[panel]
 
     def present(self, *, activate: bool = True) -> None:
@@ -207,9 +261,6 @@ class CommandCenter(QMainWindow):
                 self.chat.question.setFocus(Qt.FocusReason.ShortcutFocusReason)
 
     def reposition(self) -> None:
-        self._move_panel(animate=False)
-
-    def _move_panel(self, *, animate: bool) -> None:
         anchor = self.anchor
         target = QRect(anchor.mapToGlobal(QPoint()), anchor.size()) if anchor is not None else None
         screen = (QGuiApplication.screenAt(target.center()) if target is not None else None) or self.screen()
@@ -221,39 +272,23 @@ class CommandCenter(QMainWindow):
             self._layout_screen = screen
             screen.availableGeometryChanged.connect(self.reposition)
         area = screen.availableGeometry()
-        if self.expanded:
-            size = QSize(708, 540)
-        else:
-            size = QSize(424, 316 if self.is_selected(self.chat) else 368)
+        minimum = QSize(368, 252).boundedTo(area.size())
+        self.setMinimumSize(minimum)
+        size = (self._preferred_size or QSize(424, 316 if self.is_selected(self.chat) else 378)).expandedTo(minimum)
         if target is None:
             size = size.boundedTo(area.size())
             placement = QRect(area.center() - QPoint(size.width() // 2, size.height() // 2), size)
         else:
             placement = anchored_panel(target, area, size)
-        self._transition.stop()
-        current = self.geometry()
-        if (
-            animate and self.isVisible() and not self.reduce_motion.isChecked()
-            and not self._display_options.reduce_motion and QGuiApplication.platformName() != "offscreen"
-            and current.top() == placement.top() and current != placement
-        ):
-            self._transition.setStartValue(current)
-            self._transition.setEndValue(placement)
-            self._transition.start()
-        elif current != placement:
+        if placement.height() < minimum.height():
+            self.setMinimumHeight(placement.height())
+        if self.geometry() != placement:
             self.setGeometry(placement)
 
-    def toggle_expanded(self) -> None:
-        self.expanded = not self.expanded
-        self.chat.set_expanded(self.expanded)
-        self._update_expand_button()
-        self._move_panel(animate=True)
-
-    def _update_expand_button(self) -> None:
-        self.expand_button.setText("Collapse" if self.expanded else "Expand")
-        label = "Collapse panel" if self.expanded else "Expand panel"
-        self.expand_button.setToolTip(label)
-        self.expand_button.setAccessibleName(label)
+    def _remember_size(self) -> None:
+        self._preferred_size = self.size()
+        self.settings.setValue("command_center_size", self._preferred_size)
+        self.reposition()
 
     def show_status(self, message: str) -> None:
         self.voice_status.setText(message)
@@ -273,25 +308,15 @@ class CommandCenter(QMainWindow):
         self.theme.setAccessibleName("Color theme")
         chosen = str(self.settings.value("command_center_theme", "System"))
         self.theme.setCurrentText(chosen if chosen in ("System", "Light", "Dark") else "System")
-        self.theme.currentTextChanged.connect(lambda value: self._save_appearance("command_center_theme", value))
+        self.theme.currentTextChanged.connect(self._save_theme)
         form.addRow("Color theme", self.theme)
-        self.opaque = QCheckBox("Reduce transparency")
-        self.contrast = QCheckBox("High contrast")
-        self.reduce_motion = QCheckBox("Reduce panel motion")
-        for key, box in (
-            ("command_center_opaque", self.opaque), ("command_center_contrast", self.contrast),
-            ("command_center_reduce_motion", self.reduce_motion),
-        ):
-            box.setChecked(self.settings.value(key, False, type=bool) is True)
-            box.toggled.connect(lambda checked, setting=key: self._save_appearance(setting, checked))
-            form.addRow(box)
-        self.surface_opacity = QSlider(Qt.Orientation.Horizontal)
-        self.surface_opacity.setAccessibleName("Panel opacity")
-        self.surface_opacity.setRange(35, 100)
-        opacity = self.settings.value("command_center_opacity", 80, type=int)
-        self.surface_opacity.setValue(opacity if isinstance(opacity, int) else 80)
-        self.surface_opacity.valueChanged.connect(self._save_opacity)
-        form.addRow("Panel opacity", self.surface_opacity)
+        layout.addLayout(form)
+        layout.addStretch()
+        return page
+
+    def _transcription_settings(self) -> QWidget:
+        page = QWidget()
+        form = QFormLayout(page)
         transcription_language = QComboBox()
         transcription_language.setAccessibleName("Transcription language")
         for name, code in (("Automatic", ""), ("English", "en"), ("Deutsch", "de")):
@@ -302,19 +327,13 @@ class CommandCenter(QMainWindow):
             lambda _index: self.settings.setValue(TRANSCRIPTION_LANGUAGE_KEY, transcription_language.currentData())
         )
         form.addRow("Transcription language", transcription_language)
-        speech_language = QComboBox()
-        speech_language.setAccessibleName("Read-aloud language")
-        for name, locale in (("System", ""), ("English", "en_US"), ("Deutsch", "de_DE")):
-            speech_language.addItem(name, locale)
-        speech_language.setCurrentIndex(max(0, speech_language.findData(self.settings.value("speech/language", ""))))
-        speech_language.currentIndexChanged.connect(
-            lambda _index: self.settings.setValue("speech/language", speech_language.currentData())
-        )
-        form.addRow("Read-aloud language", speech_language)
+        return page
+
+    def _sound_settings(self) -> QWidget:
+        page = QWidget()
+        form = QFormLayout(page)
         if self.feedback is not None:
             self._add_feedback_settings(form, self.feedback)
-        layout.addLayout(form)
-        layout.addStretch()
         return page
 
     def _add_feedback_settings(self, form: QFormLayout, feedback: InteractionFeedback) -> None:
@@ -375,7 +394,6 @@ class CommandCenter(QMainWindow):
     def cancel_jobs(self) -> None:
         self.chat.talk_button.setDown(False)
         self.voice_cancel_requested.emit()
-        self.chat.speech.stop()
         self.chat.cancel()
         self.converter.cancel()
         self.pdf_converter.cancel()
@@ -399,16 +417,9 @@ class CommandCenter(QMainWindow):
         self.select(self.converter)
         self.present()
 
-    def _save_appearance(self, key: str, value: str | bool | int) -> None:
-        self.settings.setValue(key, value)
-        if key == "command_center_reduce_motion":
-            self.reposition()
-            return
+    def _save_theme(self, value: str) -> None:
+        self.settings.setValue("command_center_theme", value)
         self._apply_theme()
-
-    def _save_opacity(self, opacity: int) -> None:
-        self.settings.setValue("command_center_opacity", opacity)
-        self._apply_material()
 
     def changeEvent(self, event: QEvent) -> None:
         super().changeEvent(event)
@@ -426,20 +437,14 @@ class CommandCenter(QMainWindow):
         self._dark = mode == "Dark" or (
             mode == "System" and QApplication.palette().color(QPalette.ColorRole.Window).lightness() < 128
         )
-        colors = PanelColors.for_theme(self._dark, self.contrast.isChecked() or self._display_options.high_contrast)
+        colors = PanelColors.for_theme(self._dark, self._display_options.high_contrast)
         self.surface.colors = colors
         colors.apply(self)
         self._apply_material()
         self._theme_ready = True
 
     def _apply_material(self) -> None:
-        opaque = (
-            self.opaque.isChecked() or self.contrast.isChecked() or self._display_options.reduce_transparency
-            or self._display_options.high_contrast
-        )
-        self.surface_opacity.setEnabled(not opaque)
-        self.surface.opacity = self.surface_opacity.value()
-        self.surface.opaque = opaque or self.surface.opacity == 100
+        self.surface.opaque = self._display_options.reduce_transparency or self._display_options.high_contrast
         if self.surface.opaque:
             self._release_backdrop()
         elif self.isVisible():
@@ -485,7 +490,6 @@ class CommandCenter(QMainWindow):
 
     def hideEvent(self, event: QHideEvent) -> None:
         self._cancel_held_voice()
-        self._transition.stop()
         if self._stop_display_observer is not None:
             self._stop_display_observer()
             self._stop_display_observer = None
@@ -493,7 +497,6 @@ class CommandCenter(QMainWindow):
         super().hideEvent(event)
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        self.chat.speech.stop()
         restore_focus = self.isActiveWindow()
         super().closeEvent(event)
         self.dismissed.emit()

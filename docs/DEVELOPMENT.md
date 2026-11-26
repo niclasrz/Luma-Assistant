@@ -63,7 +63,7 @@ The app declares macOS 26.2 as its minimum. Launch `dist/LumaAssistant.app` from
 
 ## Interaction feedback
 
-In the Luma panel, open **Settings** to adjust interaction sounds, preview the volume, or turn on **Quiet mode**. Startup, shutdown, responses and finished jobs have short tones. Playback uses the system audio output and skips regular cues during spoken replies and command capture.
+In the Luma panel, open **Settings → Sounds** to adjust interaction sounds, preview the volume, or turn on **Quiet mode**. Startup, shutdown, responses and finished jobs have short tones. Playback uses the system audio output and skips regular cues during command capture.
 
 Wake and listening tones are a separate option because the microphone can pick up speaker audio. Optional trackpad feedback on macOS uses the system performer and depends on the input device. [Qt sound effects](https://doc.qt.io/qt-6/qsoundeffect.html) [AppKit haptic feedback](https://developer.apple.com/documentation/appkit/nshapticfeedbackmanager/defaultperformer)
 

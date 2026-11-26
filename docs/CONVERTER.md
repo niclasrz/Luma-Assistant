@@ -29,7 +29,7 @@ Choose **Extract embedded images** to save standalone images and their masks as 
 
 ## Audio and video
 
-**Media** uses a separately installed FFmpeg executable. Install FFmpeg for your platform and select **Check FFmpeg**. Luma lists outputs whose encoders and container muxers are present. Depending on your installation, these include WAV, FLAC, MP3, M4A, Opus, H.264 MP4 and VP9 WebM. The input picker lists supported audio and video containers. [FFmpeg downloads](https://ffmpeg.org/download.html)
+**Converter → Audio and video** uses a separately installed FFmpeg executable. Install FFmpeg for your platform and select **Check FFmpeg**. Luma lists outputs whose encoders and container muxers are present. Depending on your installation, these include WAV, FLAC, MP3, M4A, Opus, H.264 MP4 and VP9 WebM. The input picker lists supported audio and video containers. [FFmpeg downloads](https://ffmpeg.org/download.html)
 
 Choose an input, output directory and encoding options. Use the bitrate, sample rate and channel controls for audio. Video can be scaled down proportionally and uses a configurable target bitrate. Luma keeps the first stream of each requested type. Subtitle and data streams, additional tracks, chapters and copied metadata are excluded during conversion. Output files use unique names. The converter accepts sources up to 2 GB and stops conversions after 30 minutes.
 
@@ -37,8 +37,8 @@ FFmpeg runs as a local process with a fixed set of permitted demuxers and file-o
 
 ## Document text
 
-In **Files**, search approved folders or use **Choose document** to select a local document directly. **Read text** extracts the body text of DOCX, searchable PDF, plain text, Markdown, CSV and JSON files. **Export text** saves the displayed text as UTF-8. Extraction is limited to 16 MB of input and 32,000 characters. PDF extraction reads up to the first 100 pages. The extractor omits layout, images, headers and footers in DOCX. Scanned PDFs require separate OCR.
+In **Converter → Files and documents**, search approved folders or use **Choose document** to select a local document directly. **Read text** extracts the body text of DOCX, searchable PDF, plain text, Markdown, CSV and JSON files. **Export text** saves the displayed text as UTF-8. Extraction is limited to 16 MB of input and 32,000 characters. PDF extraction reads up to the first 100 pages. The extractor omits layout, images, headers and footers in DOCX. Scanned PDFs require separate OCR.
 
 **Summarize locally** sends an excerpt to the selected on-device model. Luma labels excerpt summaries and displays them in the Files panel. Files and summaries stay outside the conversation database unless you explicitly copy them there.
 
-To rename an indexed regular file, select it in **Files**, choose **Rename**, enter the new name, and check both names in the confirmation. Luma keeps the folder and extension. If the selected file changes, its folder access is revoked, or the destination is taken, the rename stops. Completed renames appear in the local command log.
+To rename an indexed regular file, select it in **Files and documents**, choose **Rename**, enter the new name, and check both names in the confirmation. Luma keeps the folder and extension. If the selected file changes, its folder access is revoked, or the destination is taken, the rename stops. Completed renames appear in the local command log.

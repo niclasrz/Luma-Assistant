@@ -69,7 +69,7 @@ def test_original_tones_are_short_distinct_and_fade_out(tmp_path):
     assert len(contents) == len(Cue)
 
 
-def test_feedback_deduplicates_and_skips_speech_capture_and_quiet_mode(app, tmp_path, monkeypatch):
+def test_feedback_deduplicates_and_skips_capture_and_quiet_mode(app, tmp_path, monkeypatch):
     settings = QSettings(str(tmp_path / "audio.ini"), QSettings.Format.IniFormat)
     controller = InteractionFeedback(settings)
     player, clock = Player(), SimpleNamespace(now=1.0)
@@ -86,10 +86,9 @@ def test_feedback_deduplicates_and_skips_speech_capture_and_quiet_mode(app, tmp_
     controller._play_pending()
     assert player.plays == 1 and player.volume == 0.25
     controller.capture_active(False)
-    controller.speech_active(True)
+    controller.stop()
     clock.now += 1
-    assert not player.isPlaying() and not controller.play(Cue.RESPONSE)
-    controller.speech_active(False)
+    assert not player.isPlaying()
     assert controller.play(Cue.RESPONSE)
     settings.setValue("feedback/quiet", True)
     controller.settings_changed()

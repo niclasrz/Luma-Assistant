@@ -50,7 +50,6 @@ from luma.core.command import Intent
 from luma.core.controller import process_command
 from luma.gui.cloud_settings import model_setting
 from luma.gui.model_setup import ModelSetupDialog
-from luma.gui.speech_player import SpeechPlayer
 from luma.integrations.cloud_ai import CloudConfig, CloudError, CloudProvider
 from luma.integrations.cloud_ai import reply as cloud_reply
 from luma.integrations.credentials import CredentialError
@@ -151,9 +150,6 @@ class ChatPanel(QWidget):
         self._stream_started = False
         self._model_notice = ""
         self.settings = application_settings()
-        self.speech = SpeechPlayer(self)
-        self._last_reply = ""
-        self._expanded = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -172,12 +168,6 @@ class ChatPanel(QWidget):
         self.talk_button.pressed.connect(self.talk_pressed)
         self.talk_button.released.connect(self.talk_released)
         toolbar.addWidget(self.talk_button)
-        self.read_button = QPushButton("Read aloud")
-        self.read_button.setEnabled(False)
-        self.read_button.hide()
-        self.read_button.clicked.connect(self._toggle_speech)
-        self.speech.active_changed.connect(self._update_read_button)
-        toolbar.addWidget(self.read_button)
         layout.addLayout(toolbar)
 
         reply_options = QWidget()
@@ -252,7 +242,6 @@ class ChatPanel(QWidget):
         self.transcript.setOpenLinks(False)
         self.transcript.anchorClicked.connect(self._open_citation)
         self.transcript.setAccessibleName("Conversation transcript")
-        self.transcript.setPlaceholderText("Ask a question, calculate, or open a tool.")
         self.reading.addWidget(self.transcript)
         self.result_card = QWidget()
         result_layout = QVBoxLayout(self.result_card)
@@ -281,7 +270,6 @@ class ChatPanel(QWidget):
         self.status = QLabel()
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
-        self.speech.unavailable.connect(self.status.setText)
         layout.addWidget(self.status)
 
         input_row = QHBoxLayout()
@@ -310,19 +298,13 @@ class ChatPanel(QWidget):
     def busy(self) -> bool:
         return self.worker is not None
 
-    def set_expanded(self, expanded: bool) -> None:
-        self._expanded = expanded
-        self.splitter.setOrientation(Qt.Orientation.Horizontal if expanded else Qt.Orientation.Vertical)
-        self.history_button.setChecked(expanded)
-        self._show_history(expanded)
-
     def show_history(self) -> None:
         self.history_button.setChecked(True)
 
     def _show_history(self, visible: bool) -> None:
         self.history.setVisible(visible)
         if visible:
-            self.splitter.setSizes([186, 420] if self._expanded else [108, 130])
+            self.splitter.setSizes([108, 130])
 
     def show_orb_result(self, message: str, *, recoverable: bool) -> None:
         number = re.fullmatch(r"Result: (-?[0-9]{1,120})(\.[0-9]{1,120})?", message)
@@ -338,11 +320,9 @@ class ChatPanel(QWidget):
         self.orb_result.setPlainText(message)
         self.recover_button.setVisible(recoverable)
         self.reading.setCurrentWidget(self.result_card)
-        self._update_read_button()
 
     def clear_orb_result(self) -> None:
         self.reading.setCurrentWidget(self.transcript)
-        self._update_read_button()
 
     def _show_model_setup(self) -> None:
         ModelSetupDialog(self).exec()
@@ -360,7 +340,6 @@ class ChatPanel(QWidget):
             self.status.setText("Could not refresh conversation history. Try again later.")
 
     def reload_history(self) -> None:
-        self.speech.stop()
         if self.active_id is not None and all(
             entry.id != self.active_id for entry in self.store.list_conversations()
         ):
@@ -394,37 +373,14 @@ class ChatPanel(QWidget):
     def _show_messages(self) -> None:
         self.clear_orb_result()
         self.transcript.clear()
-        self._last_reply = ""
         if self.active_id is None:
-            self._update_read_button()
             return
         for message in self.store.messages(self.active_id, limit=100):
             name = "You" if message.role == "user" else "Luma"
-            if message.role == "assistant":
-                self._last_reply = message.content
             self._append_text(f"{name}: {message.content}")
             if message.citation is not None:
                 self._append_text(f"Source · {message.citation.title}", citation=message.citation)
             self._append_text("")
-        self._update_read_button()
-
-    def _toggle_speech(self) -> None:
-        if self.speech.active:
-            self.speech.stop()
-        elif not self.busy and (reply := self._speakable_reply()):
-            self.speech.play(reply, str(self.settings.value("speech/language", "")))
-
-    def _speakable_reply(self) -> str:
-        if self.reading.currentWidget() is self.result_card:
-            return self.orb_result.toPlainText()
-        return self._last_reply
-
-    def _update_read_button(self, _active: bool = False) -> None:
-        active = self.speech.active
-        has_reply = bool(self._speakable_reply())
-        self.read_button.setText("Stop speaking" if active else "Read aloud")
-        self.read_button.setEnabled(active or (has_reply and not self.busy))
-        self.read_button.setVisible(active or has_reply)
 
     def _append_text(self, text: str, *, new_line: bool = True, citation: Citation | None = None) -> None:
         cursor = self.transcript.textCursor()
@@ -450,7 +406,6 @@ class ChatPanel(QWidget):
             return
         self.active_id = None
         self.conversations.setCurrentRow(-1)
-        self.speech.stop()
         self._show_messages()
         self.export_button.setEnabled(False)
         self.question.setFocus()
@@ -492,7 +447,6 @@ class ChatPanel(QWidget):
             return
         self.store.delete(self.active_id)
         self.active_id = None
-        self.speech.stop()
         self._show_messages()
         self._refresh()
 
@@ -541,12 +495,10 @@ class ChatPanel(QWidget):
         self._show_messages()
         self.question.clear()
         self._refresh()
-        self.speech.stop()
         worker = LocalChatWorker(
             text, history, self, online=self.online_lookup.isChecked(), notes=notes, cloud=cloud,
         )
         self.worker = worker
-        self._update_read_button()
         self._stream_started = False
         self._model_notice = ""
         self.status.setText(f"Waiting for {cloud.provider.label}…" if cloud is not None else "Preparing response…")
@@ -636,5 +588,4 @@ class ChatPanel(QWidget):
         self.search.setEnabled(True)
         self.conversations.setEnabled(True)
         self._refresh()
-        self._update_read_button()
         self.job_finished.emit()

@@ -20,11 +20,11 @@ In **Privacy**, use **Back up history** to save conversations, messages, dates a
 
 Open the panel from Luma's menu or press **Command–Shift–Space** on macOS or **Ctrl–Shift–Space** on Windows while Luma is active. Use **History** to open the conversation list, **Options** to choose lookup or a provider, and the expand button for more reading space. Escape dismisses the panel without clearing the conversation.
 
-In **Settings**, choose a color theme, adjust panel opacity, or turn on **Reduce transparency**, **Reduce panel motion**, or **High contrast**. On macOS 26 and later, AppKit draws Liquid Glass behind the panel and responds to system accessibility changes. Supported Windows 11 configurations use Desktop Acrylic through the Desktop Window Manager. Luma uses a lightweight Qt surface when a native backdrop is unavailable and an opaque surface when reduced transparency or high contrast is enabled.
+In **Settings → Appearance**, choose System, Light, or Dark. Luma follows the operating system's transparency and contrast preferences. Drag the lower corner of the orb panel to resize it.
 
-Use **Read aloud** to play the last saved answer through an installed system voice. In **Settings**, choose the read-aloud voice language separately from the transcription language. Transcription can detect English or German automatically or use your selected language for the next recording. Wake-word detection pauses during playback. [Qt platform speech engines](https://doc.qt.io/qt-6/qttexttospeech-engines.html)
+Under **Settings → Voice input**, choose Automatic, English, or German transcription. Voice commands return text.
 
-For a local voice command, press and hold **Hold to talk**, or focus it and hold **Space**. Start speaking when Luma shows that it is listening, then release to transcribe. A click on the orb still listens until silence. Starting a voice command stops read-aloud playback. Use **Command–.** on macOS or **Ctrl–.** on Windows to cancel. On first use, grant microphone access in the system prompt, then hold the button again.
+For a local voice command, press and hold **Hold to talk**, or focus it and hold **Space**. Start speaking when Luma shows that it is listening, then release to transcribe. A click on the orb still listens until silence. Use **Command–.** on macOS or **Ctrl–.** on Windows to cancel. On first use, grant microphone access in the system prompt, then hold the button again.
 
 ## Online lookup
 

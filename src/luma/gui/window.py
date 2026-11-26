@@ -167,7 +167,6 @@ class LumaWindow(QMainWindow):
             self._command_center.chat.talk_pressed.connect(lambda: self._start_voice(push_to_talk=True))
             self._command_center.chat.talk_released.connect(self.manager.release_voice)
             self._command_center.voice_cancel_requested.connect(self.manager.cancel_voice)
-            self._command_center.chat.speech.active_changed.connect(self._on_speech_output_active)
             self._command_center.chat.response_completed.connect(self._on_chat_completed)
             for panel in (self._command_center.converter, self._command_center.pdf_converter, self._command_center.media):
                 panel.task_completed.connect(self._on_task_completed)
@@ -335,13 +334,6 @@ class LumaWindow(QMainWindow):
         if push_to_talk:
             self._automatic_response_panel = False
         self.manager.start_voice(push_to_talk=push_to_talk)
-        if self._command_center is not None:
-            self._command_center.chat.speech.stop()
-
-    def _on_speech_output_active(self, active: bool) -> None:
-        self.feedback.speech_active(active)
-        if not self._closing:
-            self.manager.set_speech_output_active(active)
 
     def _configure_timer(self) -> None:
         self.responding_timer = QTimer(self)

@@ -8,6 +8,7 @@ from PySide6.QtCore import QPoint, QRect, QSettings, QSize, Qt
 from PySide6.QtTest import QTest
 
 from luma.gui.command_center import CommandCenter
+from luma.gui.display_options import DisplayOptions
 from luma.gui.panel_position import anchored_panel
 
 
@@ -19,23 +20,15 @@ def test_appearance_controls_persist_in_the_command_center(app, tmp_path, monkey
     center = CommandCenter()
     try:
         center.theme.setCurrentText("Dark")
-        center.opaque.setChecked(True)
-        center.contrast.setChecked(True)
-        center.reduce_motion.setChecked(True)
-        assert "#ffd45d" in center.styleSheet()
         assert settings.value("command_center_theme") == "Dark"
-        assert settings.value("command_center_opaque", type=bool) is True
-        assert settings.value("command_center_contrast", type=bool) is True
-        assert settings.value("command_center_reduce_motion", type=bool) is True
-        assert center.surface.opaque and not center.surface.native
-        assert not center.surface_opacity.isEnabled()
+        assert not hasattr(center, "expand_button")
+        assert not hasattr(center, "opaque") and not hasattr(center, "contrast")
     finally:
         center.close()
 
 
 def test_system_reduced_transparency_and_increased_contrast_are_respected(app, monkeypatch):
     from luma.gui import command_center
-    from luma.gui.display_options import DisplayOptions
 
     monkeypatch.setattr(command_center, "system_display_options", lambda: DisplayOptions(True, True, True))
     center = CommandCenter()
@@ -43,7 +36,6 @@ def test_system_reduced_transparency_and_increased_contrast_are_respected(app, m
         center.theme.setCurrentText("Light")
         center.present()
         assert center.surface.opaque and not center.surface.native
-        assert not center.surface_opacity.isEnabled()
         assert center.surface.colors.text == "#000000"
     finally:
         center.close()
@@ -77,9 +69,11 @@ def test_native_material_is_released_for_opaque_mode_and_panel_hide(app, monkeyp
         assert center.material_backend == "NSGlassEffectView"
         center.theme.setCurrentText("Dark")
         assert first.dark
-        center.opaque.setChecked(True)
+        monkeypatch.setattr(command_center, 'system_display_options', lambda: DisplayOptions(reduce_transparency=True))
+        center._refresh_display_options()
         assert first.detached and center.material_backend == "Qt opaque"
-        center.opaque.setChecked(False)
+        monkeypatch.setattr(command_center, 'system_display_options', DisplayOptions)
+        center._refresh_display_options()
         second = opened[-1]
         assert second is not first and second.dark
         center.close()
@@ -95,11 +89,16 @@ def test_command_center_contains_integrated_converter(app):
     center = CommandCenter()
     try:
         assert [center.navigation.itemText(index) for index in range(center.navigation.count())] == [
-            "Assistant", "Converter", "PDF", "Media", "Files", "Calendar", "Automations", "Privacy",
-            "Integrations", "Settings",
+            "Assistant", "Converter", "Calendar", "Settings",
         ]
         center.show_converter()
         assert center.is_selected(center.converter)
+        for page in (center.pdf_converter, center.media, center.files, center.cloud, center.privacy):
+            center.select(page)
+            assert center.is_selected(page)
+        deadline = monotonic() + 3
+        while center.busy and monotonic() < deadline:
+            QTest.qWait(10)
         assert not center.busy
     finally:
         center.close()
@@ -134,7 +133,7 @@ def test_panel_anchors_on_negative_origin_screen_and_flips_at_bottom():
     assert below.width() == above.width() == 424
 
 
-def test_panel_expansion_uses_short_screen_without_losing_state(app):
+def test_panel_resize_persists_without_losing_state(app):
     from PySide6.QtWidgets import QWidget
 
     area = QRect(0, 24, 800, 576)
@@ -150,11 +149,10 @@ def test_panel_expansion_uses_short_screen_without_losing_state(app):
         center.present()
         assert 380 <= center.width() <= 460
         center.chat.question.setText("Draft question")
-        center.toggle_expanded()
-        assert center.expanded and center.width() > 460
-        assert not center.chat.history.isHidden()
-        center.toggle_expanded()
-        assert center.chat.history.isHidden()
+        center.resize(QSize(508, 365))
+        center.resize_grip.finished.emit()
+        assert center.settings.value("command_center_size") == QSize(508, 365)
+        assert center.width() == 508
         assert QTest.qWaitForWindowActive(center, 1000)
         QTest.keyClick(center.chat.question, Qt.Key.Key_Escape)
         assert not center.isVisible() and parent.isVisible()

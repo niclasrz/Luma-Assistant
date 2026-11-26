@@ -13,7 +13,6 @@ def desktop_smoke(output: str) -> None:
     from PySide6.QtCore import QPoint, QSettings, Qt, QTimer, QUrl
     from PySide6.QtGui import QColor, QImage, QPainter, QPalette
     from PySide6.QtMultimedia import QMediaDevices, QSoundEffect
-    from PySide6.QtTextToSpeech import QTextToSpeech
     from PySide6.QtWidgets import QApplication, QSlider, QWidget
     from smoke_pdf import SAMPLE_PAGES, write_searchable_pdf
 
@@ -24,6 +23,7 @@ def desktop_smoke(output: str) -> None:
     from luma.core.command import Intent
     from luma.documents import read_document
     from luma.gui import window as desktop
+    from luma.gui.display_options import DisplayOptions
     from luma.gui.feedback import Cue, write_tone
     from luma.gui.pdf_converter import PdfOperation
     from luma.memory.conversations import ConversationStore
@@ -255,12 +255,15 @@ def desktop_smoke(output: str) -> None:
             and center.chat.reading.currentWidget() is center.chat.result_card
             and center.chat.orb_result.toPlainText() == "26,750"
         )
-        center.opaque.setChecked(True)
-        reduced_transparency = center.material_backend == "Qt opaque" and not center.surface.native
-        center.opaque.setChecked(False)
-        center.contrast.setChecked(True)
-        high_contrast = center.material_backend == "Qt opaque" and not center.surface.native
-        center.contrast.setChecked(False)
+        display = center._display_options
+        center._display_options = DisplayOptions(reduce_transparency=True)
+        center._apply_theme()
+        reduced_transparency = center.material_backend == "Qt opaque"
+        center._display_options = DisplayOptions(high_contrast=True)
+        center._apply_theme()
+        high_contrast = center.material_backend == "Qt opaque"
+        center._display_options = display
+        center._apply_theme()
         center.close()
         closed = not center.isVisible() and not center.surface.native
         window._show_command_center()
@@ -291,16 +294,13 @@ def desktop_smoke(output: str) -> None:
             or center._display_options.high_contrast or center._display_options.reduce_transparency
             or material_backend == "NSGlassEffectView",
         }
-        engines = QTextToSpeech.availableEngines()
-        native_speech = {"darwin": "darwin", "win32": "sapi"}.get(sys.platform)
-        results["speech_plugin_available"] = native_speech in engines
         QTimer.singleShot(0, window._quit_luma)
         QTimer.singleShot(10000, lambda: app.exit(2))
         code = app.exec()
         results["shutdown"] = code == 0 and window._shutdown_complete and not center.busy
 
         diagnostics = {
-            **results, "speech_engines": engines, "native_glass": material_backend == "NSGlassEffectView",
+            **results, "native_glass": material_backend == "NSGlassEffectView",
             "material_backend": material_backend,
             "windows_backdrop_reacts_to_background": windows_backdrop_reacts,
             "heif_roundtrips": heif_roundtrips, "pdf_tools_exercised": pdf_tools, "audio_output_available": audio_output,

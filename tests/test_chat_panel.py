@@ -121,7 +121,7 @@ def test_only_saved_citations_are_rendered_as_links(app, tmp_path):
     assert f'href="{ECB_SOURCE}"' in panel.transcript.toHtml()
 
 
-def test_search_export_and_read_aloud_from_saved_chat(app, tmp_path, monkeypatch):
+def test_search_and_export_saved_chat(app, tmp_path, monkeypatch):
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QFileDialog
 
@@ -141,20 +141,6 @@ def test_search_export_and_read_aloud_from_saved_chat(app, tmp_path, monkeypatch
         assert panel.active_id == primary.id
         panel.export_button.click()
         assert destination.read_text(encoding="utf-8") == "First\n\nLuma: Die Antwort aus Zürich.\n\n"
-
-        requested = []
-
-        def play(text, _language):
-            requested.append(text)
-            panel.speech._set_active(True)
-
-        monkeypatch.setattr(panel.speech, "play", play)
-        monkeypatch.setattr(panel.speech, "stop", lambda: panel.speech._set_active(False))
-        panel.read_button.click()
-        assert requested == ["Die Antwort aus Zürich."]
-        assert panel.read_button.text() == "Stop speaking"
-        panel.read_button.click()
-        assert not panel.speech.active
     finally:
         panel.close()
 
