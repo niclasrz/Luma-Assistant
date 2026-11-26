@@ -179,7 +179,13 @@ def test_browser_launch_for_calendar_uses_the_official_site(app, monkeypatch):
     from luma.gui import calendar_panel
 
     urls = []
-    monkeypatch.setattr(calendar_panel.QDesktopServices, "openUrl", lambda url: urls.append(url.toString()) or True)
+    class Browser:
+        @staticmethod
+        def openUrl(url):
+            urls.append(url.toString())
+            return True
+
+    monkeypatch.setattr(calendar_panel, "QDesktopServices", Browser)
     panel = CalendarPanel()
     panel.open_web.click()
     assert urls == ["https://calendar.google.com/"]
