@@ -47,14 +47,16 @@ from luma.gui.calendar_panel import CalendarPanel
 from luma.gui.chat_panel import ChatPanel
 from luma.gui.cloud_settings import CloudSettings
 from luma.gui.converter import ImageConverterPanel
+from luma.gui.display_options import system_display_options, watch_display_options
 from luma.gui.feedback import Cue, InteractionFeedback
 from luma.gui.files_panel import FilesPanel
-from luma.gui.macos_glass import MacGlass, system_display_options
+from luma.gui.macos_glass import MacGlass
 from luma.gui.media_converter import MediaConverterPanel
 from luma.gui.panel_position import anchored_panel
-from luma.gui.panel_style import PanelColors, PanelSurface
+from luma.gui.panel_style import PANEL_CORNER_RADIUS, PanelColors, PanelSurface
 from luma.gui.pdf_converter import PdfConverterPanel
 from luma.gui.privacy_settings import PrivacySettings
+from luma.gui.windows_backdrop import WindowsBackdrop, windows_backdrop_flags
 from luma.memory.personal import PersonalMemory
 from luma.paths import application_settings
 
@@ -69,7 +71,8 @@ class CommandCenter(QMainWindow):
         configure_folders: Callable[[], None] | None = None, anchor: QWidget | None = None,
         feedback: InteractionFeedback | None = None,
     ) -> None:
-        super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
+        flags = windows_backdrop_flags() or Qt.WindowType.FramelessWindowHint
+        super().__init__(parent, Qt.WindowType.Tool | flags)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setWindowTitle("Luma Assistant")
         self.setAccessibleName("Luma Assistant panel")
@@ -79,7 +82,8 @@ class CommandCenter(QMainWindow):
         self._layout_screen: QScreen | None = None
         self._focus_before: QWidget | None = None
         self.expanded = False
-        self._glass: MacGlass | None = None
+        self._backdrop: MacGlass | WindowsBackdrop | None = None
+        self._stop_display_observer: Callable[[], None] | None = None
         self._display_options = system_display_options()
         self._dark = False
         self._transition = QPropertyAnimation(self, b"geometry", self)
@@ -391,10 +395,11 @@ class CommandCenter(QMainWindow):
 
     def changeEvent(self, event: QEvent) -> None:
         super().changeEvent(event)
-        if (event.type() == QEvent.Type.ApplicationPaletteChange
-                and getattr(self, "_theme_ready", False)
-                and self.theme.currentText() == "System"):
-            self._apply_theme()
+        if getattr(self, "_theme_ready", False):
+            if event.type() == QEvent.Type.ApplicationPaletteChange and self.theme.currentText() == "System":
+                self._apply_theme()
+            elif event.type() == QEvent.Type.ActivationChange:
+                self._refresh_display_options()
 
     def _apply_theme(self) -> None:
         self._theme_ready = False
@@ -417,32 +422,49 @@ class CommandCenter(QMainWindow):
         self.surface.opacity = self.surface_opacity.value()
         self.surface.opaque = opaque or self.surface.opacity == 100
         if self.surface.opaque:
-            self._release_glass()
-        elif self.isVisible() and self._glass is None:
-            self._glass = MacGlass.attach(self)
-        if self._glass is not None:
-            self._glass.set_dark(self._dark)
-        self.surface.native = self._glass is not None
+            self._release_backdrop()
+        elif self.isVisible():
+            if self._backdrop is not None:
+                self._backdrop.set_dark(self._dark)
+            else:
+                self._backdrop = (
+                    MacGlass.attach(self, PANEL_CORNER_RADIUS, dark=self._dark)
+                    or WindowsBackdrop.attach(self, dark=self._dark)
+                )
+        self.surface.native = self._backdrop is not None
         self.surface.update()
 
-    def _release_glass(self) -> None:
-        if self._glass is not None:
-            self._glass.detach()
-            self._glass = None
+    @property
+    def material_backend(self) -> str:
+        if self._backdrop is not None:
+            return self._backdrop.backend
+        return "Qt opaque" if self.surface.opaque else "Qt translucent"
+
+    def _release_backdrop(self) -> None:
+        if self._backdrop is not None:
+            self._backdrop.detach()
+            self._backdrop = None
         self.surface.native = False
 
-    def showEvent(self, event: QShowEvent) -> None:
-        super().showEvent(event)
+    def _refresh_display_options(self) -> None:
         options = system_display_options()
         if options != self._display_options:
             self._display_options = options
             self._apply_theme()
-        else:
-            self._apply_material()
+            self.reposition()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self._stop_display_observer = watch_display_options(self._refresh_display_options)
+        self._refresh_display_options()
+        self._apply_material()
 
     def hideEvent(self, event: QHideEvent) -> None:
         self._transition.stop()
-        self._release_glass()
+        if self._stop_display_observer is not None:
+            self._stop_display_observer()
+            self._stop_display_observer = None
+        self._release_backdrop()
         super().hideEvent(event)
 
     def closeEvent(self, event: QCloseEvent) -> None:
