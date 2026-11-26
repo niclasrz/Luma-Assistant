@@ -46,6 +46,7 @@ def route_command(text: str) -> Command:
         return Command(Intent.OPEN_CALENDAR)
     if tool_request in {
         "what meetings do i have tomorrow", "show my meetings tomorrow", "show tomorrow's calendar",
+        "what's on my calendar tomorrow", "what is on my calendar tomorrow",
         "welche termine habe ich morgen", "zeige meine termine morgen",
     }:
         return Command(Intent.OPEN_CALENDAR, "tomorrow")

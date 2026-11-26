@@ -149,6 +149,7 @@ def test_calendar_opens_offline_and_event_editor_keeps_the_calendar_zone(app, mo
     monkeypatch.setattr(oauth, "saved_connection", unexpected)
     panel = CalendarPanel()
     assert panel.connect_button.isEnabled()
+    assert panel.agenda_view.isHidden() and panel.disconnect_button.isHidden()
     assert not panel.add.isEnabled()
     assert not panel.reload.isEnabled()
     editor = EventEditor(api.Calendar("id", "Calendar", "Europe/Zurich", True, True), panel)
@@ -166,9 +167,19 @@ def test_tomorrow_request_opens_calendar_without_a_model_or_connection(app, monk
 
     monkeypatch.setattr(controller, "get_interpreter", unexpected)
     center = CommandCenter()
-    center.chat.question.setText("What meetings do I have tomorrow?")
+    center.chat.question.setText("What's on my calendar tomorrow?")
     center.chat.send_button.click()
     assert center.is_selected(center.calendar)
     assert center.calendar.days.currentText() == "Tomorrow"
     assert "Connect Google Calendar" in center.calendar.status.text()
     center.close()
+
+
+def test_browser_launch_for_calendar_uses_the_official_site(app, monkeypatch):
+    from luma.gui import calendar_panel
+
+    urls = []
+    monkeypatch.setattr(calendar_panel.QDesktopServices, "openUrl", lambda url: urls.append(url.toString()) or True)
+    panel = CalendarPanel()
+    panel.open_web.click()
+    assert urls == ["https://calendar.google.com/"]

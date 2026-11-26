@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from os import environ
 from pathlib import Path
 from typing import Literal
 
@@ -41,6 +42,7 @@ from luma.integrations.http import NetworkError
 from luma.paths import application_settings
 
 _CONNECTED = "integrations/google_calendar/connected"
+_CALENDAR_URL = "https://calendar.google.com/"
 _WINDOWS = (1, 7, 30, 90)
 CalendarJob = Callable[[Stop, Callable[[str], None]], "CalendarUpdate"]
 
@@ -163,25 +165,28 @@ class CalendarPanel(QWidget):
         self.events: tuple[Event, ...] = ()
         self.connected = self.settings.value(_CONNECTED, False, type=bool) is True
         layout = QVBoxLayout(self)
-        notice = QLabel("Connect with a Google Desktop OAuth client. Calendar contacts Google when you connect or fetch events.")
-        notice.setWordWrap(True)
-        layout.addWidget(notice)
-
         account_row = QHBoxLayout()
-        self.connect_button = QPushButton("Connect Google Calendar…")
+        self.connect_button = QPushButton("Connect Google Calendar")
         self.connect_button.clicked.connect(self._connect)
         account_row.addWidget(self.connect_button)
-        self.edit_scope = QCheckBox("Allow edits to owned calendars")
-        account_row.addWidget(self.edit_scope)
+        self.open_web = QPushButton("Open Google Calendar")
+        self.open_web.clicked.connect(lambda: self._open_browser(_CALENDAR_URL))
+        account_row.addWidget(self.open_web)
         self.disconnect_button = QPushButton("Disconnect…")
         self.disconnect_button.clicked.connect(self._disconnect)
         account_row.addWidget(self.disconnect_button)
         layout.addLayout(account_row)
+        self.edit_scope = QCheckBox("Allow edits to owned calendars")
+        layout.addWidget(self.edit_scope)
 
+        self.agenda_view = QWidget()
+        agenda_layout = QVBoxLayout(self.agenda_view)
+        agenda_layout.setContentsMargins(0, 0, 0, 0)
         filters = QHBoxLayout()
         self.calendars = QComboBox()
         self.calendars.setAccessibleName("Google calendar")
-        self.calendars.setMinimumContentsLength(16)
+        self.calendars.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.calendars.setMinimumContentsLength(8)
         self.calendars.currentIndexChanged.connect(self._calendar_changed)
         filters.addWidget(self.calendars, 1)
         self.days = QComboBox()
@@ -189,21 +194,23 @@ class CalendarPanel(QWidget):
         self.days.setCurrentIndex(1)
         self.days.setAccessibleName("Calendar date range")
         filters.addWidget(self.days)
+        agenda_layout.addLayout(filters)
+        lookup = QHBoxLayout()
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search events")
         self.search.setAccessibleName("Search calendar events")
         self.search.setMaxLength(150)
         self.search.returnPressed.connect(self.refresh)
-        filters.addWidget(self.search, 1)
+        lookup.addWidget(self.search, 1)
         self.reload = QPushButton("Fetch events")
         self.reload.clicked.connect(self.refresh)
-        filters.addWidget(self.reload)
-        layout.addLayout(filters)
+        lookup.addWidget(self.reload)
+        agenda_layout.addLayout(lookup)
 
         self.agenda = QListWidget()
         self.agenda.setAccessibleName("Google Calendar events")
         self.agenda.currentRowChanged.connect(self._update_buttons)
-        layout.addWidget(self.agenda, 1)
+        agenda_layout.addWidget(self.agenda, 1)
 
         actions = QHBoxLayout()
         self.add = QPushButton("New event…")
@@ -212,12 +219,18 @@ class CalendarPanel(QWidget):
         self.stop = QPushButton("Cancel")
         for button, slot in (
             (self.add, self._new_event), (self.edit, self._reschedule),
-            (self.remove, self._delete), (self.stop, self.cancel),
+            (self.remove, self._delete),
         ):
             button.clicked.connect(slot)
             actions.addWidget(button)
-        layout.addLayout(actions)
-        self.status = QLabel("Saved connection. Select Fetch events." if self.connected else "Google Calendar is disconnected.")
+        agenda_layout.addLayout(actions)
+        layout.addWidget(self.agenda_view, 1)
+        self.stop.clicked.connect(self.cancel)
+        layout.addWidget(self.stop, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.status = QLabel(
+            "Google Calendar connected. Select Fetch events." if self.connected
+            else "Connect to see your upcoming events. Sign-in takes place in your browser."
+        )
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
@@ -243,12 +256,17 @@ class CalendarPanel(QWidget):
         )
 
     def _update_buttons(self) -> None:
+        self.connect_button.setVisible(not self.connected)
         self.connect_button.setEnabled(not self.connected and not self.busy)
+        self.edit_scope.setVisible(not self.connected)
         self.edit_scope.setEnabled(self.connect_button.isEnabled())
+        self.disconnect_button.setVisible(self.connected)
         self.disconnect_button.setEnabled(self.connected and not self.busy)
+        self.agenda_view.setVisible(self.connected)
         self.reload.setEnabled(self.connected and not self.busy)
         self.calendars.setEnabled(not self.busy)
         self.stop.setEnabled(self.busy)
+        self.stop.setVisible(self.busy)
         writable = self._can_write()
         self.add.setEnabled(writable)
         event = self._selected_event()
@@ -261,7 +279,11 @@ class CalendarPanel(QWidget):
         self._update_buttons()
 
     def _connect(self) -> None:
-        name, _ = QFileDialog.getOpenFileName(self, "Choose Google Desktop OAuth client", "", "JSON (*.json)")
+        if self.busy or self.connected:
+            return
+        name = environ.get("LUMA_GOOGLE_OAUTH_CLIENT_FILE", "").strip()
+        if not name:
+            name, _ = QFileDialog.getOpenFileName(self, "Choose a Google Desktop OAuth client", "", "JSON (*.json)")
         if not name:
             return
         writable = self.edit_scope.isChecked()
@@ -401,6 +423,7 @@ class CalendarPanel(QWidget):
     def _open_browser(self, url: str) -> None:
         if not QDesktopServices.openUrl(QUrl(url)):
             self.cancel()
+            self.status.setText("Could not open your browser. Check your default browser and try again.")
 
     def _show_update(self, update: CalendarUpdate) -> None:
         self.client = update.client
