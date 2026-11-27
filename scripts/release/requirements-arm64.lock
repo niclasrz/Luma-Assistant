@@ -49,8 +49,11 @@ pyobjc-framework-Cocoa==12.2.2
 pyobjc-framework-CoreAudio==12.2.2
 pyobjc-framework-CoreLocation==12.2.2
 pyobjc-framework-CoreMedia==12.2.2
+pyobjc-framework-CoreML==12.2.2
 pyobjc-framework-CoreText==12.2.2
 pyobjc-framework-Quartz==12.2.2
+pyobjc-framework-ScreenCaptureKit==12.2.2
+pyobjc-framework-Vision==12.2.2
 pypinyin==0.55.0
 PySide6==6.11.2
 PySide6_Addons==6.11.2

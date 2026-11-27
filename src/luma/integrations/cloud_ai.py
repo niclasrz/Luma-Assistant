@@ -1,5 +1,6 @@
 """Explicit single-message requests to user-configured AI providers."""
 
+import base64
 import re
 import time
 from collections.abc import Callable
@@ -113,8 +114,44 @@ def reply(
                 time.sleep(0.2)
     else:
         raise CloudError("The provider did not accept this request.")
+    return _decode_reply(config.provider, response)
 
+
+def reply_to_image(
+    config: CloudConfig, png: bytes, instructions: str, *, stop_requested: Callable[[], bool],
+) -> CloudReply:
+    check_cancel(stop_requested)
+    if not png.startswith(b"\x89PNG\r\n\x1a\n") or len(png) > 4 * 1024 * 1024:
+        raise ValueError("Choose a valid screenshot crop of at most 4 MiB.")
+    encoded = base64.b64encode(png).decode("ascii")
     if config.provider is CloudProvider.OPENAI:
+        endpoint = "responses"
+        body: dict[str, object] = {
+            "model": config.model, "store": False, "max_output_tokens": 300, "instructions": instructions,
+            "input": [{"role": "user", "content": [
+                {"type": "input_text", "text": "Explain this screenshot."},
+                {"type": "input_image", "image_url": f"data:image/png;base64,{encoded}"},
+            ]}],
+        }
+    else:
+        endpoint = "messages"
+        body = {
+            "model": config.model, "system": instructions, "max_tokens": 300,
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": "Explain this screenshot."},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": encoded}},
+            ]}],
+        }
+    try:
+        url = f"{config.provider.value[1]}/{endpoint}"
+        response = request_object("POST", url, headers=_headers(config.provider), body=body, stop_requested=stop_requested)
+    except HttpError as error:
+        raise CloudError(_safe_message(error)) from error
+    return _decode_reply(config.provider, response)
+
+
+def _decode_reply(provider: CloudProvider, response: dict) -> CloudReply:
+    if provider is CloudProvider.OPENAI:
         blocks = [
             block for item in _objects(response.get("output")) if item.get("type") == "message"
             for block in _objects(item.get("content")) if block.get("type") == "output_text"

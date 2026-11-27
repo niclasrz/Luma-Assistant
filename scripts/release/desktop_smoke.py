@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 
 def desktop_smoke(output: str) -> None:
-    from PIL import Image
+    from PIL import Image, ImageDraw, ImageFont
     from PySide6.QtCore import QPoint, QSettings, Qt, QTimer, QUrl
     from PySide6.QtGui import QColor, QFontInfo, QImage, QPainter, QPalette
     from PySide6.QtMultimedia import QMediaDevices, QSoundEffect
@@ -425,6 +425,45 @@ def desktop_smoke(output: str) -> None:
                 not reads and center.converter.files.count() == 0 and not clipboard_exports.exists()
                 and "encoder is unavailable" in center.voice_status.text()
             )
+        center.select(center.chat)
+        center.chat.question.setText("Extract the text from this screenshot.")
+        center.chat.send_button.click()
+        screen_panel = center.screen_panel
+        if screen_panel is None:
+            raise RuntimeError("The screen OCR command did not open the compact panel.")
+        screen_surface = (
+            screen_panel.isVisible() and screen_panel._image is None and not screen_panel.busy
+            and center.navigation.count() == 4 and center.material_backend == material_backend
+        )
+        frame = Image.new("RGB", (1550, 450), "white")
+        draw = ImageDraw.Draw(frame)
+        font = ImageFont.truetype(str(paths.resource_path("assets", "geist", "Geist-Regular.ttf")), 54)
+        english, german = "Project status: The quick brown fox.", "Überprüfung abgeschlossen. Grüße aus Zürich."
+        draw.text((64, 60), english, fill="black", font=font)
+        draw.text((64, 214), german, fill="black", font=font)
+        screen_panel._adopt(frame)
+        screen_panel.extract.click()
+        wait_for_jobs()
+        extracted = screen_panel.output.toPlainText()
+        screen_ocr = (
+            english in extracted and german in extracted
+            and screen_panel._image is None and screen_panel.preview.pixmap.isNull()
+        )
+        center.dismiss_screen()
+        screen_surface = screen_surface and center.pages.isVisible() and not screen_panel.output.toPlainText()
+        screen_native = False
+        if platform == "darwin":
+            kit = import_module("ScreenCaptureKit")
+            from luma.screen.macos import _observer_class
+
+            screen_native = bool(_observer_class()) and callable(
+                kit.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_,
+            )
+        elif platform == "win32":
+            from luma.screen.windows import capture_library
+
+            capture_dll, _ = capture_library()
+            screen_native = callable(capture_dll.luma_capture_start)
         source_heif = os.environ.get("LUMA_SMOKE_SOURCE_HEIF")
         if source_heif is None:
             heif_availability_matches = sys.platform != "darwin" or "HEIC" in heif_formats
@@ -460,6 +499,9 @@ def desktop_smoke(output: str) -> None:
             "clipboard_encrypted_store": clipboard_encrypted,
             "clipboard_native_binding": clipboard_native,
             "clipboard_heic_command": clipboard_heic,
+            "screen_compact_surface": screen_surface,
+            "screen_bilingual_local_ocr": screen_ocr,
+            "screen_native_capture_binding": screen_native,
             "expected_native_material": sys.platform != "darwin"
             or center._display_options.high_contrast or center._display_options.reduce_transparency
             or material_backend == "NSGlassEffectView",

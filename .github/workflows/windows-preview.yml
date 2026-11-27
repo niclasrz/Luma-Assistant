@@ -34,11 +34,26 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\Documents" | Out-Null
+      - name: Build screen capture bridge and provision offline OCR
+        shell: pwsh
+        run: |
+          cmake -S native/windows -B build/native -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/native --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          choco install tesseract --version 5.5.3.20260724 --no-progress -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $data = Join-Path $env:ProgramFiles 'Tesseract-OCR/tessdata/deu.traineddata'
+          Invoke-WebRequest 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/923915d4ced2a7235221788285785a29c4a42d4a/deu.traineddata' -OutFile $data
+          if ((Get-FileHash $data).Hash -ne '19d219bbb6672c869d20a9636c6816a81eb9a71796cb93ebe0cb1530e2cdb22d') {
+            throw 'Unexpected German OCR language data hash.'
+          }
       - name: Run Windows and platform-neutral tests
         env:
           QT_QPA_PLATFORM: windows
           PYTHONFAULTHANDLER: "1"
           QT_FORCE_STDERR_LOGGING: "1"
+          LUMA_TEST_SCREEN_OCR: "1"
         run: |
           python -m pytest --basetemp="$env:USERPROFILE\Documents\LumaAssistantPytest" -q -s
       - name: Install PyInstaller
@@ -58,6 +73,8 @@ jobs:
             --hidden-import luma.windows_models `
             --hidden-import luma.ai.gguf_backend `
             --hidden-import luma.location.windows `
+            --hidden-import luma.screen.windows `
+            --add-binary "build/native/Release/luma_capture.dll;luma/screen" `
             --hidden-import comtypes.gen.UIAutomationClient `
             --collect-submodules comtypes `
             --collect-all faster_whisper `

@@ -12,6 +12,7 @@ datas = [
 ]
 binaries = []
 hiddenimports = ["AVFoundation", "ApplicationServices", "HIServices", "CoreText", "CoreLocation", "Foundation", "Quartz", "AppKit", "objc", "mlx._reprlib_fix", "mlx.__array_api_info"]
+hiddenimports += ["luma.screen.macos", "ScreenCaptureKit", "Vision", "CoreML"]
 for package in ("mlx", "mlx_whisper", "mlx_lm", "sherpa_onnx"):
     datas += collect_data_files(package)
     binaries += collect_dynamic_libs(package)
@@ -52,5 +53,6 @@ app = BUNDLE(
         "NSMicrophoneUsageDescription": "Luma records your voice when you use voice commands or enable wake-word listening.",
         "NSLocationUsageDescription": "Luma uses your approximate location to provide local weather when requested.",
         "NSLocationWhenInUseUsageDescription": "Luma uses your approximate location for local weather when requested.",
+        "NSScreenCaptureUsageDescription": "Luma reads a single image of the window or screen you select for OCR or visual analysis.",
     },
 )

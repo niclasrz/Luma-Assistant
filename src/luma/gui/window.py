@@ -134,6 +134,7 @@ class LumaWindow(QMainWindow):
         command_center.triggered.connect(self._show_command_center)
         self.addAction(command_center)
         menu.addAction("Selected Text…").triggered.connect(lambda: self._show_selected_text())
+        menu.addAction("Screen Understanding…").triggered.connect(self._show_screen_understanding)
         setup = menu.addAction("Model Setup…")
         setup.triggered.connect(lambda: ModelSetupDialog(self).exec())
         settings = menu.addAction("Setup and Indexed Folders…")
@@ -253,13 +254,19 @@ class LumaWindow(QMainWindow):
                 center.selected_text.status.setText("The shortcut is unavailable. Choose another chord, or paste a passage.")
 
     def _on_tool_requested(self, tool: str) -> None:
-        if (tool in ("converter", "calendar", "calendar-tomorrow") or tool.startswith("clipboard-")) and not self._closing:
+        if (tool in ("converter", "calendar", "calendar-tomorrow")
+                or tool.startswith(("clipboard-", "screen-"))) and not self._closing:
             center = self._ensure_command_center()
             if center is not None:
                 self.reply.hide()
                 self._tool_requested_for_voice = True
                 center.open_tool(tool)
                 center.present(activate=False)
+
+    def _show_screen_understanding(self) -> None:
+        if not self._closing and (center := self._ensure_command_center()) is not None:
+            self.reply.hide()
+            center.show_screen("extract")
 
     def _start_services(self):
         if self._closing:
@@ -434,6 +441,7 @@ class LumaWindow(QMainWindow):
         self.context_menu.menu.addSeparator()
         self.context_menu.menu.addAction("Open Luma Panel…").triggered.connect(self._show_command_center)
         self.context_menu.menu.addAction("Selected Text…").triggered.connect(lambda: self._show_selected_text())
+        self.context_menu.menu.addAction("Screen Understanding…").triggered.connect(self._show_screen_understanding)
         if sys.platform == "win32":
             self.context_menu.menu.addSeparator()
             self.context_menu.menu.addAction("Model Setup…").triggered.connect(

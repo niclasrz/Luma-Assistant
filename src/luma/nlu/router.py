@@ -46,6 +46,14 @@ def route_command(text: str) -> Command:
         "wandle das kopierte bild in heic um",
     }:
         return Command(Intent.CLIPBOARD_HEIC)
+    screen = {
+        "extract the text from this screenshot": "extract", "extract text from this screenshot": "extract",
+        "capture screen": "extract", "screen capture": "extract",
+        "explain what’s on my screen": "visual", "explain what's on my screen": "visual",
+        "summarize the text in this selected area": "summarize", "summarize this area": "summarize",
+    }
+    if tool_request in screen:
+        return Command(Intent.SCREEN, screen[tool_request])
     if tool_request in {"pause clipboard history", "pause clipboard"}:
         return Command(Intent.CLIPBOARD_PAUSE)
     if tool_request in {"resume clipboard history", "resume clipboard"}:

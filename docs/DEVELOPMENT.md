@@ -71,6 +71,18 @@ Known password managers, privacy markers and detectable secure input block captu
 
 History expires after 1, 7 or 30 days and holds at most 100 items or 32 MiB of encrypted payloads. Identical items move to the top and retain their original expiration. SQLite stores encrypted payloads using a key held in the local macOS Keychain or Windows Credential Manager. Search runs locally over recent text and links. Luma does not synchronize, transmit or include history in its conversation exports. OS backups or filesystem snapshots may retain copies after deletion.
 
+## Screen understanding
+
+Open **Screen Understanding** from the orb menu, or say **Extract the text from this screenshot**, **Summarize the text in this selected area**, or **Explain what's on my screen**. Choose a native screen source, open a screenshot, or explicitly paste an image. The native picker authorizes one window or display for one frame. Drag across the frozen preview to crop, or focus it and use the arrow keys to trim, Shift and arrows to move, and Home to reset. The crop follows the frame's pixels on the chosen display, including Retina and mixed-DPI setups. One selection covers one source.
+
+Choose English, German, or both. macOS uses Apple Vision. Windows uses local Tesseract with English and German language files. Install Tesseract into the standard `Program Files\Tesseract-OCR` directory with `eng.traineddata` and `deu.traineddata` in `tessdata`. For a Windows source run, also build the picker DLL with `cmake -S native/windows -B build/native -A x64` and `cmake --build build/native --config Release`. Windows preview builds include the picker DLL. If screen access is denied or unavailable, open or paste an image.
+
+**Copy text** writes the extracted text to the clipboard. **Save text** exports it to the chosen file. Summarization uses the configured local text model and labels its result as based on extracted text. For local visual analysis, use a source install with `python -m pip install -e ".[local-vision]"`, then choose an installed LLaVA 1.5 GGUF and its matching projector under **Local vision setup**. The default packages omit that optional runtime and model weights.
+
+Cloud vision is optional. Set a separate provider and image-capable model under **Cloud vision setup**, using the API key saved in Integrations. **Review cloud upload** shows the selected crop and names the destination. Each send requires confirmation. OCR and local answers stay on-device.
+
+The source frame stays in memory during cropping. Luma releases it when processing begins and clears the crop and results on cancellation, panel dismissal or expiry. Inactive previews and results expire after 60 seconds. Luma keeps them out of conversation history and memory. OS-protected content can appear blank or be refused, and ordinary visible pixels can still contain sensitive material. Review the crop before sharing it.
+
 ## Build a local macOS package
 
 On Apple Silicon, install the release lockfile into the development environment, then build and verify an ad-hoc signed app:

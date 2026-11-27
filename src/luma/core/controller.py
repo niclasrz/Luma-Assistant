@@ -171,6 +171,13 @@ def _command_registry(
         Capability(Intent.CLIPBOARD_RESUME, "Resume clipboard history"),
         lambda _item: clipboard("clipboard-resume", "Opened clipboard history controls."),
     )
+    def screen(item: ActionRequest) -> ActionResult:
+        if on_tool_opened is None:
+            return ActionResult("Open the Luma desktop panel to use screen tools.", False, "ui_unavailable", log=False)
+        on_tool_opened(f"screen-{item.command.target}")
+        return ActionResult("Choose a screen source or image in Luma.", True, log=False)
+
+    registry.register(Capability(Intent.SCREEN, "Open screen understanding"), screen)
     return registry
 
 

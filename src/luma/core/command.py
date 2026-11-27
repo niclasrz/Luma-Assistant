@@ -11,6 +11,7 @@ class Intent(Enum):
     CLIPBOARD_SEARCH = "clipboard_search"
     CLIPBOARD_PAUSE = "clipboard_pause"
     CLIPBOARD_RESUME = "clipboard_resume"
+    SCREEN = "screen"
     SCHEDULE = "schedule"
     REMINDER = "reminder"
     SEARCH_FILES = "search_files"
