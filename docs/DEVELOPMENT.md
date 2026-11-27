@@ -61,6 +61,16 @@ Open **Selected Text** from the Luma or orb menu to paste a passage or enable it
 
 Selection actions use the configured on-device model. Capture and results stay in the compact panel until dismissal or expiry. **Copy result** writes to the clipboard only when selected. The source app handles any subsequent edit.
 
+## Clipboard history
+
+Open **Settings → Privacy → Clipboard history** for privacy onboarding. Once enabled, use **Resume** to allow imports and **Pause** to stop them. Say or type **Search clipboard for …**, **Pause clipboard history**, or **Resume clipboard history**. Search, delete individual entries and clear all from the compact panel. Capture starts paused after every restart. Closing the panel also pauses capture.
+
+On macOS, use **Import clipboard** and review the item before saving it. The system pasteboard does not reliably identify the original application. Luma excludes known bundle IDs when a source hint or foreground application identifies one. On Windows, manual import also works. You can additionally choose approved executables for a visible recording session. Luma accepts automatic copies only when it can match the clipboard owner to the approved foreground app. Sessions end after 15 minutes, on panel dismissal, or on detected lock, session switch or suspend.
+
+Known password managers, privacy markers and detectable secure input block capture. Unmarked secrets, relayed copies and secure controls that the OS does not expose can evade those signals. Only save material you intend to keep. Luma leaves the system clipboard and OS clipboard history settings alone.
+
+History expires after 1, 7 or 30 days and holds at most 100 items or 32 MiB of encrypted payloads. Identical items move to the top and retain their original expiration. SQLite stores encrypted payloads using a key held in the local macOS Keychain or Windows Credential Manager. Search runs locally over recent text and links. Luma does not synchronize, transmit or include history in its conversation exports. OS backups or filesystem snapshots may retain copies after deletion.
+
 ## Build a local macOS package
 
 On Apple Silicon, install the release lockfile into the development environment, then build and verify an ad-hoc signed app:

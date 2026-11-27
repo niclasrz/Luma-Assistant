@@ -498,7 +498,10 @@ class ChatPanel(QWidget):
             self.status.clear()
             self.question.clear()
             return
-        if self.open_tool is not None and intent in (Intent.OPEN_CONVERTER, Intent.OPEN_CALENDAR):
+        if self.open_tool is not None and intent in (
+            Intent.OPEN_CONVERTER, Intent.OPEN_CALENDAR, Intent.CLIPBOARD_HEIC,
+            Intent.CLIPBOARD_SEARCH, Intent.CLIPBOARD_PAUSE, Intent.CLIPBOARD_RESUME,
+        ):
             self.status.setText(process_command(text, on_tool_opened=self.open_tool))
             self.question.clear()
             return

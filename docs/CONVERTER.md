@@ -13,6 +13,8 @@ Conversion produces one static output for each static input. Multi-frame images 
 
 ## HEIC and HEIF
 
+Copy a supported image, then say or type **Convert the image I just copied to HEIC**. Luma stages the image and selects HEIC. Review the destination and choose **Convert**. If macOS requires a direct paste action, select **Paste image** in Converter. Clipboard images are read into memory and exported locally without EXIF. The original clipboard item stays in place. Clipboard history can remain off. If the local HEIC encoder fails its availability check, Luma reports that before reading the clipboard.
+
 On macOS, Luma uses Qt's system codec. HEIC and HEIF appear in the format selector when the codec passes an encode and decode check. The converter can carry over compatible RGB color profiles and transparency and applies input orientation before export. The macOS codec does not carry over EXIF tags. Luma reports this when you request EXIF export.
 
 For a Windows source installation, run `python -m pip install -e ".[heif]"` in the development environment and restart Luma. This enables the optional Pillow-HEIF codec, which can carry over EXIF when selected. The Windows preview package omits that wheel because it contains a GPL-licensed HEVC encoder. [Pillow-HEIF bundled licenses](https://github.com/bigcat88/pillow_heif/blob/master/LICENSES_bundled.txt)

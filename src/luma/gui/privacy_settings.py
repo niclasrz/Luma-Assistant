@@ -72,6 +72,7 @@ class HistoryArchiveWorker(QThread):
 
 class PrivacySettings(QWidget):
     job_finished = Signal()
+    clipboard_requested = Signal()
 
     def __init__(self, chat: ChatPanel, memory: PersonalMemory) -> None:
         super().__init__()
@@ -79,6 +80,9 @@ class PrivacySettings(QWidget):
         self.memory = memory
         self.worker: HistoryArchiveWorker | None = None
         layout = QVBoxLayout(self)
+        clipboard = QPushButton("Clipboard history…")
+        clipboard.clicked.connect(self.clipboard_requested.emit)
+        layout.addWidget(clipboard)
 
         history = QGroupBox("Conversation history")
         history_form = QFormLayout(history)

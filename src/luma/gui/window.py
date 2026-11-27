@@ -253,7 +253,7 @@ class LumaWindow(QMainWindow):
                 center.selected_text.status.setText("The shortcut is unavailable. Choose another chord, or paste a passage.")
 
     def _on_tool_requested(self, tool: str) -> None:
-        if tool in ("converter", "calendar", "calendar-tomorrow") and not self._closing:
+        if (tool in ("converter", "calendar", "calendar-tomorrow") or tool.startswith("clipboard-")) and not self._closing:
             center = self._ensure_command_center()
             if center is not None:
                 self.reply.hide()

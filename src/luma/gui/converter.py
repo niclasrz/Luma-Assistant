@@ -29,10 +29,11 @@ from PySide6.QtWidgets import (
 
 from luma.converter.images import (
     LOSSY_FORMATS,
+    ClipboardImage,
     ConversionError,
     available_output_formats,
     convert_image,
-    load_static_image,
+    load_image_source,
 )
 from luma.converter.pdf import images_to_pdf
 
@@ -71,7 +72,7 @@ class ImageConversionWorker(QThread):
 
     def __init__(
         self,
-        sources: tuple[Path, ...],
+        sources: tuple[Path | ClipboardImage, ...],
         folder: Path,
         output_format: str,
         max_mb: float | None,
@@ -134,9 +135,14 @@ class ImageConversionWorker(QThread):
         self.completed.emit(successful == len(self.sources))
 
     def _run_pdf(self) -> None:
+        paths = tuple(source for source in self.sources if isinstance(source, Path))
+        if len(paths) != len(self.sources):
+            self.progress.emit("Choose a raster output for clipboard images.")
+            self.completed.emit(False)
+            return
         try:
             result = images_to_pdf(
-                self.sources, self.folder, max_edge=self.max_edge,
+                paths, self.folder, max_edge=self.max_edge,
                 on_page=lambda page, _total: self.file_finished.emit(page),
                 stop_requested=self.isInterruptionRequested,
             )
@@ -163,13 +169,13 @@ class ImagePreviewWorker(QThread):
     ready = Signal(QImage, str)
     failed = Signal(str)
 
-    def __init__(self, source: Path, parent: QWidget) -> None:
+    def __init__(self, source: Path | ClipboardImage, parent: QWidget) -> None:
         super().__init__(parent)
         self.source = source
 
     def run(self) -> None:
         try:
-            image, size = load_static_image(self.source)
+            image, size = load_image_source(self.source)
             dimensions = f"{image.width:,} × {image.height:,} px · {size:,} bytes"
             image.thumbnail((224, 136))
             rgba = image.convert("RGBA")
@@ -187,6 +193,7 @@ class ImageConverterPanel(QWidget):
 
     job_finished = Signal()
     task_completed = Signal(bool)
+    paste_image_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -205,6 +212,9 @@ class ImageConverterPanel(QWidget):
         self.file_count = QLabel("No files selected")
         file_controls.addWidget(self.file_count)
         file_controls.addStretch()
+        paste = QPushButton("Paste image")
+        paste.clicked.connect(self.paste_image_requested.emit)
+        file_controls.addWidget(paste)
         add = QPushButton("Add files…")
         add.clicked.connect(self._choose_files)
         file_controls.addWidget(add)
@@ -350,7 +360,7 @@ class ImageConverterPanel(QWidget):
         selected = self.files.selectedItems()
         if self.busy or len(selected) != 1:
             return
-        worker = ImagePreviewWorker(Path(selected[0].data(Qt.ItemDataRole.UserRole)), self)
+        worker = ImagePreviewWorker(self._source(selected[0]), self)
         self.preview_worker = worker
         self.preview.clear()
         self.preview_status.setText("Reading image…")
@@ -395,6 +405,25 @@ class ImageConverterPanel(QWidget):
                 existing.add(str(path))
         self._update_queue()
 
+    @staticmethod
+    def _source(item: QListWidgetItem) -> Path | ClipboardImage:
+        value = item.data(Qt.ItemDataRole.UserRole)
+        return value if isinstance(value, ClipboardImage) else Path(value)
+
+    def add_clipboard_image(self, image: ClipboardImage, *, heic: bool = False) -> bool:
+        if self.busy or (heic and self.format.findText("HEIC") < 0):
+            return False
+        if heic:
+            self.format.setCurrentText("HEIC")
+        item = QListWidgetItem(image.name)
+        item.setData(Qt.ItemDataRole.UserRole, image)
+        self.files.addItem(item)
+        self.files.clearSelection()
+        self.files.setCurrentItem(item)
+        self._update_queue()
+        self._show_preview()
+        return True
+
     def _update_queue(self) -> None:
         count = self.files.count()
         self.file_count.setText(f"{count} {'file' if count == 1 else 'files'} selected" if count else "No files selected")
@@ -437,11 +466,14 @@ class ImageConverterPanel(QWidget):
     def _convert(self) -> None:
         if self.busy:
             return
-        sources = tuple(Path(self.files.item(i).data(Qt.ItemDataRole.UserRole)) for i in range(self.files.count()))
+        sources = tuple(self._source(self.files.item(i)) for i in range(self.files.count()))
         if not sources:
             self._log("Add at least one image first.")
             return
         output_format = self.format.currentText()
+        if output_format == "PDF" and any(isinstance(source, ClipboardImage) for source in sources):
+            self._log("Choose a raster output for clipboard images.")
+            return
         if not output_format:
             self._log("No image encoders are available.")
             return

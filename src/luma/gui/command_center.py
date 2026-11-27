@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
 )
 
 from luma.audio.speech_to_text import TRANSCRIPTION_LANGUAGE_KEY
+from luma.converter.images import ClipboardImage
 from luma.gui.automations import AutomationManager
 from luma.gui.calendar_panel import CalendarPanel
 from luma.gui.chat_panel import ChatPanel
@@ -64,6 +65,7 @@ from luma.memory.personal import PersonalMemory
 from luma.paths import application_settings
 
 if TYPE_CHECKING:
+    from luma.gui.clipboard_history import ClipboardHistoryPanel
     from luma.gui.macos_glass import MacGlass
     from luma.gui.selected_text import SelectedTextPanel
     from luma.gui.windows_backdrop import WindowsBackdrop
@@ -188,10 +190,13 @@ class CommandCenter(QMainWindow):
         self.pages = QStackedWidget()
         self.pages.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.selected_text: SelectedTextPanel | None = None
+        self.clipboard_history: ClipboardHistoryPanel | None = None
+        self._clipboard_heic = False
         self._page_ids: dict[QWidget, int] = {}
         memory = PersonalMemory()
         self.chat = ChatPanel(self, memory=memory, open_tool=self.open_tool)
         self.converter = ImageConverterPanel(self)
+        self.converter.paste_image_requested.connect(lambda: self._import_clipboard_image(explicit=True))
         self.pdf_converter = PdfConverterPanel(self)
         self.media = MediaConverterPanel(self)
         self.calendar = CalendarPanel(self)
@@ -199,6 +204,7 @@ class CommandCenter(QMainWindow):
         self.files = FilesPanel(self.automations.index, self, configure=configure_folders)
         self.cloud = CloudSettings(self)
         self.privacy = PrivacySettings(self.chat, memory)
+        self.privacy.clipboard_requested.connect(self.show_clipboard_history)
         self.converters = PanelGroup("Conversion category", (
             ("Images", self.converter), ("PDF", self.pdf_converter),
             ("Files and documents", self.files), ("Audio and video", self.media),
@@ -222,6 +228,7 @@ class CommandCenter(QMainWindow):
             self._add_page(name, panel)
         self.navigation.currentIndexChanged.connect(self.pages.setCurrentIndex)
         self.navigation.activated.connect(lambda _index: self.dismiss_selected_text())
+        self.navigation.activated.connect(lambda _index: self.dismiss_clipboard_history())
         self.pages.currentChanged.connect(self._page_changed)
         outer.addWidget(self.pages, 1)
         self.resize_grip = ResizeGrip(self.surface)
@@ -249,6 +256,11 @@ class CommandCenter(QMainWindow):
 
     def select(self, panel: QWidget) -> None:
         self.dismiss_selected_text()
+        self.dismiss_clipboard_history()
+        if panel is not self.converter:
+            self._clipboard_heic = False
+            if self.clipboard_history is not None:
+                self.clipboard_history.cancel_image_import()
         for group in (self.converters, self.settings_group):
             if panel in group.indices:
                 group.select(panel)
@@ -279,6 +291,8 @@ class CommandCenter(QMainWindow):
             self.activateWindow()
             if self.selected_text is not None and not self.selected_text.isHidden():
                 self.selected_text.focus_input()
+            elif self.clipboard_history is not None and not self.clipboard_history.isHidden():
+                self.clipboard_history.query.setFocus(Qt.FocusReason.ShortcutFocusReason)
             elif self.is_selected(self.chat):
                 self.chat.question.setFocus(Qt.FocusReason.ShortcutFocusReason)
 
@@ -295,11 +309,14 @@ class CommandCenter(QMainWindow):
             screen.availableGeometryChanged.connect(self.reposition)
         area = screen.availableGeometry()
         chat_selected = self.is_selected(self.chat)
-        showing_selection = self.selected_text is not None and not self.selected_text.isHidden()
-        compact_chat = chat_selected and not self.chat.reading_open and not showing_selection
+        showing_transient = (
+            (self.selected_text is not None and not self.selected_text.isHidden())
+            or (self.clipboard_history is not None and not self.clipboard_history.isHidden())
+        )
+        compact_chat = chat_selected and not self.chat.reading_open and not showing_transient
         minimum = QSize(368, 166 if compact_chat else 252).boundedTo(area.size())
         self.setMinimumSize(minimum)
-        height = 390 if showing_selection else 184 if compact_chat else 316 if chat_selected else 378
+        height = 390 if showing_transient else 184 if compact_chat else 316 if chat_selected else 378
         size = (self._preferred_size or QSize(424, height)).expandedTo(minimum)
         if target is None:
             size = size.boundedTo(area.size())
@@ -362,6 +379,72 @@ class CommandCenter(QMainWindow):
             self.selected_text.hide()
             self.pages.show()
             self.reposition()
+
+    def _ensure_clipboard_history(self) -> ClipboardHistoryPanel:
+        if self.clipboard_history is None:
+            from luma.gui.clipboard_history import ClipboardHistoryPanel
+
+            panel = ClipboardHistoryPanel(self.settings, self.surface)
+            panel.hide()
+            panel.back_requested.connect(lambda: self.select(self.chat))
+            panel.job_finished.connect(self.job_finished.emit)
+            panel.image_requested.connect(self._use_history_image)
+            panel.import_finished.connect(self._clipboard_image_ready)
+            layout = self.surface.layout()
+            assert isinstance(layout, QVBoxLayout)
+            layout.addWidget(panel, 1)
+            self.clipboard_history = panel
+        return self.clipboard_history
+
+    def show_clipboard_history(self, query: str = "") -> None:
+        panel = self._ensure_clipboard_history()
+        if panel.isHidden():
+            self.select(self.chat)
+            self.pages.hide()
+            panel.show()
+        self.show_status("")
+        self.present()
+        panel.show_history(query)
+
+    def dismiss_clipboard_history(self) -> None:
+        panel = self.clipboard_history
+        if panel is not None and not panel.isHidden():
+            panel.dismiss()
+            panel.hide()
+            self.pages.show()
+            self.reposition()
+
+    def _use_history_image(self, image: ClipboardImage) -> None:
+        self.select(self.converter)
+        self._clipboard_heic = False
+        self._clipboard_image_ready(image, "")
+
+    def _import_clipboard_image(self, *, explicit: bool) -> None:
+        if self._clipboard_heic and self.converter.format.findText("HEIC") < 0:
+            self._clipboard_heic = False
+            self.show_status("A working local HEIC encoder is unavailable. Choose another format in Converter.")
+            return
+        if self._clipboard_heic and self.converter.files.count():
+            self.show_status("Finish or remove the existing queue before importing a clipboard image for HEIC.")
+            return
+        if self.converter.busy or not self._ensure_clipboard_history().import_image(explicit=explicit):
+            self.show_status("Wait for the current job before importing a clipboard image.")
+            return
+        self.show_status("Reading the current clipboard image…")
+
+    def _clipboard_image_ready(self, image: ClipboardImage | None, error: str) -> None:
+        if not self.isVisible() or not self.is_selected(self.converter):
+            self._clipboard_heic = False
+            return
+        if image is None:
+            self.show_status(error or "The clipboard has no supported image.")
+        elif self._clipboard_heic and self.converter.files.count():
+            self.show_status("The queue changed. Remove its items and paste the clipboard image again.")
+        elif self.converter.add_clipboard_image(image, heic=self._clipboard_heic):
+            self._clipboard_heic = False
+            self.show_status("Clipboard image added. Review the destination and select Convert.")
+        else:
+            self.show_status("The Converter is busy or the requested format is unavailable.")
 
     def _appearance_settings(self) -> QWidget:
         page = QWidget()
@@ -450,6 +533,8 @@ class CommandCenter(QMainWindow):
 
     @property
     def busy(self) -> bool:
+        if self.clipboard_history is not None and self.clipboard_history.busy:
+            return True
         return (self.selected_text is not None and self.selected_text.busy) or any(panel.busy for panel in (
             self.converter, self.chat, self.pdf_converter, self.media, self.cloud, self.calendar, self.automations,
             self.files, self.privacy,
@@ -457,6 +542,9 @@ class CommandCenter(QMainWindow):
 
     def cancel_jobs(self) -> None:
         self.dismiss_selected_text()
+        self.dismiss_clipboard_history()
+        if self.clipboard_history is not None:
+            self.clipboard_history.shutdown()
         self.chat.talk_button.setDown(False)
         self.voice_cancel_requested.emit()
         self.chat.cancel()
@@ -471,6 +559,20 @@ class CommandCenter(QMainWindow):
     def open_tool(self, tool: str) -> None:
         if tool == "converter":
             self.select(self.converter)
+            self._clipboard_heic = False
+        elif tool == "clipboard-heic":
+            self.select(self.converter)
+            self._clipboard_heic = True
+            self.present()
+            self._import_clipboard_image(explicit=False)
+        elif tool == "clipboard-pause":
+            self.show_clipboard_history()
+            self._ensure_clipboard_history().pause()
+        elif tool == "clipboard-resume":
+            self.show_clipboard_history()
+            self._ensure_clipboard_history().resume()
+        elif tool.startswith("clipboard-search:"):
+            self.show_clipboard_history(tool.removeprefix("clipboard-search:"))
         elif tool in ("calendar", "calendar-tomorrow"):
             self.select(self.calendar)
             if tool == "calendar-tomorrow":
@@ -564,6 +666,10 @@ class CommandCenter(QMainWindow):
 
     def hideEvent(self, event: QHideEvent) -> None:
         self.dismiss_selected_text()
+        self.dismiss_clipboard_history()
+        self._clipboard_heic = False
+        if self.clipboard_history is not None:
+            self.clipboard_history.cancel_image_import()
         self._cancel_held_voice()
         if self._stop_display_observer is not None:
             self._stop_display_observer()

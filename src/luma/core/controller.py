@@ -149,6 +149,28 @@ def _command_registry(
             "calendar-tomorrow" if item.command.target == "tomorrow" else "calendar", "Calendar", on_tool_opened,
         ),
     )
+    def clipboard(tool: str, message: str) -> ActionResult:
+        if on_tool_opened is None:
+            return ActionResult("Open the Luma desktop panel to use the clipboard.", False, "ui_unavailable", log=False)
+        on_tool_opened(tool)
+        return ActionResult(message, True, log=False)
+
+    registry.register(
+        Capability(Intent.CLIPBOARD_HEIC, "Convert clipboard image to HEIC"),
+        lambda _item: clipboard("clipboard-heic", "Review the clipboard image in Converter."),
+    )
+    registry.register(
+        Capability(Intent.CLIPBOARD_SEARCH, "Search clipboard history"),
+        lambda item: clipboard("clipboard-search:" + (item.command.target or ""), "Opened clipboard history."),
+    )
+    registry.register(
+        Capability(Intent.CLIPBOARD_PAUSE, "Pause clipboard history"),
+        lambda _item: clipboard("clipboard-pause", "Opened clipboard history controls."),
+    )
+    registry.register(
+        Capability(Intent.CLIPBOARD_RESUME, "Resume clipboard history"),
+        lambda _item: clipboard("clipboard-resume", "Opened clipboard history controls."),
+    )
     return registry
 
 

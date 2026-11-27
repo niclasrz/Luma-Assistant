@@ -4,6 +4,8 @@ import json
 import os
 import sys
 import time
+from importlib import import_module
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -18,10 +20,14 @@ def desktop_smoke(output: str) -> None:
 
     from luma import paths
     from luma.automations import AutomationStore, Step
+    from luma.clipboard import Item, text_item
+    from luma.clipboard.store import ClipboardStore
     from luma.converter.executables import installed_executable
+    from luma.converter.heif import read_heif
     from luma.converter.images import convert_image
     from luma.core.command import Intent
     from luma.documents import read_document
+    from luma.gui import clipboard_history
     from luma.gui import window as desktop
     from luma.gui.display_options import DisplayOptions
     from luma.gui.feedback import Cue, write_tone
@@ -336,6 +342,89 @@ def desktop_smoke(output: str) -> None:
 
             binding = register("J", lambda: None)
             binding.close()
+        center.open_tool("clipboard-search:")
+        history = center.clipboard_history
+        clipboard_surface = (
+            history is not None and history.isVisible() and not history.enabled and history.paused
+            and history.store is None and center.navigation.count() == 4 and center.material_backend == material_backend
+        )
+        center.dismiss_clipboard_history()
+        fixture = text_item("Synthetic clipboard fixture")
+        history_path = root / "clipboard-smoke.sqlite3"
+        history_key = b"s" * 32
+        ClipboardStore(history_path, history_key).save(fixture, 7)
+        history_db = ClipboardStore(history_path, history_key)
+        seals = history_db.search("clipboard fixture", 7)
+        clipboard_encrypted = (
+            len(seals) == 1 and history_db.fetch(seals[0].id, 7) == fixture
+            and fixture.data not in history_path.read_bytes()
+        )
+        history_db.clear()
+        clipboard_encrypted = clipboard_encrypted and not history_db.search("", 7)
+        clipboard_native = True
+        platform = sys.platform
+        if platform == "darwin":
+            from luma.clipboard.macos import _secure_input, read_macos
+
+            kit = import_module("AppKit")
+            board = kit.NSPasteboard.pasteboardWithUniqueName()
+            try:
+                board.clearContents()
+                text = fixture.data.decode()
+                wrote = board.setString_forType_(text, kit.NSPasteboardTypeString)
+                clipboard_native = (
+                    callable(_secure_input()) and bool(wrote)
+                    and read_macos((), image_only=False, explicit=True, board=board) == fixture
+                    and board.stringForType_(kit.NSPasteboardTypeString) == text
+                )
+            finally:
+                board.releaseGlobally()
+        elif platform == "win32":
+            from luma.clipboard.windows import Listener, _Clipboard
+
+            native_listener = Listener(int(center.winId()), lambda: None, lambda: None)
+            try:
+                clipboard_native = isinstance(_Clipboard().sequence(), int)
+            finally:
+                native_listener.close()
+        center.converter.files.clear()
+        clipboard_exports = root / "clipboard-exports"
+        center.converter.folder.setText(str(clipboard_exports))
+        encoded = BytesIO()
+        Image.new("RGB", (32, 24), "#29517a").save(encoded, format="PNG")
+        image_fixture = Item("image", encoded.getvalue())
+        reads: list[bool] = []
+
+        def fixture_reader(_exclusions, *, image_only, explicit, recording_apps) -> Item:
+            reads.append(image_only and not explicit and not recording_apps)
+            return image_fixture
+
+        original_reader = clipboard_history.read_current
+        clipboard_history.read_current = fixture_reader
+        try:
+            center.select(center.chat)
+            center.chat.question.setText("Convert the image I just copied to HEIC.")
+            center.chat.send_button.click()
+            wait_for_jobs()
+        finally:
+            clipboard_history.read_current = original_reader
+        if "HEIC" in heif_formats:
+            clipboard_heic = (
+                reads == [True] and center.converter.format.currentText() == "HEIC"
+                and center.converter.files.count() == 1 and not clipboard_exports.exists()
+            )
+            center.converter.convert_button.click()
+            wait_for_jobs()
+            outputs = list(clipboard_exports.glob("*.heic"))
+            clipboard_heic = clipboard_heic and len(outputs) == 1
+            if outputs:
+                with read_heif(outputs[0]) as converted_clipboard:
+                    clipboard_heic = clipboard_heic and converted_clipboard.size == (32, 24)
+        else:
+            clipboard_heic = (
+                not reads and center.converter.files.count() == 0 and not clipboard_exports.exists()
+                and "encoder is unavailable" in center.voice_status.text()
+            )
         source_heif = os.environ.get("LUMA_SMOKE_SOURCE_HEIF")
         if source_heif is None:
             heif_availability_matches = sys.platform != "darwin" or "HEIC" in heif_formats
@@ -367,6 +456,10 @@ def desktop_smoke(output: str) -> None:
             "accessible_material_switching": reduced_transparency and high_contrast,
             "selected_text_surface": selection_surface,
             "selected_text_native_binding": selection_native,
+            "clipboard_surface": clipboard_surface,
+            "clipboard_encrypted_store": clipboard_encrypted,
+            "clipboard_native_binding": clipboard_native,
+            "clipboard_heic_command": clipboard_heic,
             "expected_native_material": sys.platform != "darwin"
             or center._display_options.high_contrast or center._display_options.reduce_transparency
             or material_backend == "NSGlassEffectView",

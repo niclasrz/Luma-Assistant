@@ -41,6 +41,20 @@ def route_command(text: str) -> Command:
         if tool_request.startswith(invocation):
             tool_request = tool_request[len(invocation):].lstrip()
             break
+    if tool_request in {
+        "convert the image i just copied to heic", "convert clipboard image to heic",
+        "wandle das kopierte bild in heic um",
+    }:
+        return Command(Intent.CLIPBOARD_HEIC)
+    if tool_request in {"pause clipboard history", "pause clipboard"}:
+        return Command(Intent.CLIPBOARD_PAUSE)
+    if tool_request in {"resume clipboard history", "resume clipboard"}:
+        return Command(Intent.CLIPBOARD_RESUME)
+    if tool_request in {"clipboard history", "show clipboard history", "search clipboard"}:
+        return Command(Intent.CLIPBOARD_SEARCH, "")
+    search = re.fullmatch(r"(?:search|find) clipboard(?: history)? for(?: (.*))?", tool_request, flags=re.DOTALL)
+    if search:
+        return Command(Intent.CLIPBOARD_SEARCH, (search[1] or "")[:256])
     if tool_request in {"open converter", "open the converter", "öffne converter", "öffne konverter", "konverter öffnen"}:
         return Command(intent=Intent.OPEN_CONVERTER, target=None)
     if tool_request in {"open calendar", "open google calendar", "öffne kalender", "kalender öffnen"}:

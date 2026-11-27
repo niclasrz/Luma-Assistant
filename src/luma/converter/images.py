@@ -9,11 +9,14 @@ from __future__ import annotations
 import math
 import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
+from io import BytesIO
 from pathlib import Path
 
 from PIL import Image, ImageOps, UnidentifiedImageError
+
+from luma.clipboard import MAX_CLIPBOARD_PIXELS, MAX_IMAGE_BYTES
 
 EXTENSIONS = {
     "PNG": ".png",
@@ -43,8 +46,21 @@ class TargetSizeError(ConversionError):
 
 
 @dataclass(frozen=True, slots=True)
+class ClipboardImage:
+    data: bytes = field(repr=False)
+
+    @property
+    def name(self) -> str:
+        return "Clipboard image"
+
+    @property
+    def stem(self) -> str:
+        return "clipboard-image"
+
+
+@dataclass(frozen=True, slots=True)
 class ConversionResult:
-    source: Path
+    source: Path | ClipboardImage
     output: Path
     source_bytes: int
     output_bytes: int
@@ -159,8 +175,32 @@ def load_static_image(source: Path) -> tuple[Image.Image, int]:
     return frame, size
 
 
+def load_clipboard_image(source: ClipboardImage) -> Image.Image:
+    if not 0 < len(source.data) <= MAX_IMAGE_BYTES:
+        raise ConversionError("Copy an image of at most 8 MiB.")
+    try:
+        with Image.open(BytesIO(source.data), formats=("PNG", "JPEG", "TIFF", "DIB", "BMP")) as original:
+            if not 0 < original.width * original.height <= MAX_CLIPBOARD_PIXELS:
+                raise ConversionError("Clipboard images must be at most 12 megapixels.")
+            if getattr(original, "n_frames", 1) != 1:
+                raise ConversionError("Copy a single static image.")
+            frame = ImageOps.exif_transpose(original)
+            frame.load()
+            return frame
+    except ConversionError:
+        raise
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
+        raise ConversionError("The clipboard image is corrupt or uses an unsupported format.") from error
+
+
+def load_image_source(source: Path | ClipboardImage) -> tuple[Image.Image, int]:
+    if isinstance(source, ClipboardImage):
+        return load_clipboard_image(source), len(source.data)
+    return load_static_image(source)
+
+
 def convert_image(
-    source: Path,
+    source: Path | ClipboardImage,
     output_directory: Path,
     output_format: str,
     *,
@@ -176,7 +216,10 @@ def convert_image(
     A file-size ceiling is enforced in decimal MB only when max_mb is provided.
     Lossy quality is reduced first, then dimensions if allow_resize is True.
     """
-    source = Path(source)
+    if not isinstance(source, ClipboardImage):
+        source = Path(source)
+    else:
+        preserve_exif = False
     output_directory = Path(output_directory)
     output_format = output_format.upper()
     _check_cancel(stop_requested)
@@ -191,7 +234,7 @@ def convert_image(
     max_bytes = int(Decimal(str(max_mb)) * 1_000_000) if max_mb is not None else None
     if max_bytes is not None and max_bytes < 1:
         raise ValueError("Target size must be at least one byte.")
-    frame, size = load_static_image(source)
+    frame, size = load_image_source(source)
     icc = frame.info.get("icc_profile")
     exif = frame.getexif() if preserve_exif else None
     output_directory.mkdir(parents=True, exist_ok=True)
@@ -202,7 +245,7 @@ def convert_image(
     input_mode = frame.mode
     frame, notices = _prepare(frame, output_format)
     metadata = {}
-    if preserve_exif and not exif and source.suffix.casefold() in (".heic", ".heif"):
+    if preserve_exif and not exif and isinstance(source, Path) and source.suffix.casefold() in (".heic", ".heif"):
         notices.append("The codec supplied no EXIF metadata from this HEIC/HEIF input.")
     if isinstance(icc, bytes) and icc:
         same_color_space = frame.mode == input_mode or {frame.mode, input_mode} <= {"P", "RGB", "RGBA"}
