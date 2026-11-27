@@ -178,6 +178,13 @@ def _command_registry(
         return ActionResult("Choose a screen source or image in Luma.", True, log=False)
 
     registry.register(Capability(Intent.SCREEN, "Open screen understanding"), screen)
+    def window(item: ActionRequest) -> ActionResult:
+        if on_tool_opened is None:
+            return ActionResult("Open Luma's desktop panel to manage windows.", False, "ui_unavailable", log=False)
+        on_tool_opened(f"window:{item.command.target}")
+        return ActionResult("Checking the requested window action…", True, log=False)
+
+    registry.register(Capability(Intent.WINDOW, "Manage selected windows"), window)
     return registry
 
 

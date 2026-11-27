@@ -35,6 +35,7 @@ def desktop_smoke(output: str) -> None:
     from luma.gui.typography import install_typography
     from luma.memory.conversations import ConversationStore
     from luma.search.catalog import save_folders
+    from luma.window_management import adapter
 
     app = QApplication([])
     geist_available = install_typography(app) and QFontInfo(app.font()).family() == "Geist"
@@ -201,7 +202,7 @@ def desktop_smoke(output: str) -> None:
 
         def wait_for_jobs() -> None:
             deadline = time.monotonic() + 15
-            while center.busy and time.monotonic() < deadline:
+            while (center.busy or window._desktop_worker is not None) and time.monotonic() < deadline:
                 app.processEvents()
                 time.sleep(0.01)
 
@@ -469,6 +470,16 @@ def desktop_smoke(output: str) -> None:
             heif_availability_matches = sys.platform != "darwin" or "HEIC" in heif_formats
         else:
             heif_availability_matches = ",".join(heif_formats) == source_heif
+        displays = adapter().displays() if platform in {"darwin", "win32"} else ()
+        window_coordinates = bool(displays) and all(
+            display.work.width > 0 and display.work.height > 0 and display.bounds.contains(display.work)
+            for display in displays
+        )
+        center.select(center.chat)
+        center.chat.question.setText("Focus synthetic unsupported application.")
+        center.chat.send_button.click()
+        wait_for_jobs()
+        window_command = "Name a supported application" in center.voice_status.text() and center.navigation.count() == 4
         results = {
             "geist_font_available": geist_available,
             "offline_preferences_isolated": not initial_online_lookup
@@ -502,6 +513,8 @@ def desktop_smoke(output: str) -> None:
             "screen_compact_surface": screen_surface,
             "screen_bilingual_local_ocr": screen_ocr,
             "screen_native_capture_binding": screen_native,
+            "window_monitor_coordinates": window_coordinates,
+            "window_command_dispatch": window_command,
             "expected_native_material": sys.platform != "darwin"
             or center._display_options.high_contrast or center._display_options.reduce_transparency
             or material_backend == "NSGlassEffectView",

@@ -83,6 +83,14 @@ Cloud vision is optional. Set a separate provider and image-capable model under 
 
 The source frame stays in memory during cropping. Luma releases it when processing begins and clears the crop and results on cancellation, panel dismissal or expiry. Inactive previews and results expire after 60 seconds. Luma keeps them out of conversation history and memory. OS-protected content can appear blank or be refused, and ordinary visible pixels can still contain sensitive material. Review the crop before sharing it.
 
+## Window management
+
+Use the Assistant input or voice to launch, focus, snap, center, transfer or arrange supported applications. Try **Launch Brave**, **Focus VS Code**, **Snap Brave right**, **Center Firefox**, **Move Firefox to monitor 2**, or **Put VS Code on the left and Brave on the right**. The app catalog covers VS Code, Brave, Chrome, Edge, Firefox and the platform's built-in Safari, TextEdit or Notepad where installed in recognized locations. **My browser** resolves only when a single supported browser has an eligible window.
+
+Geometry commands use the selected window's current display work area. A two-app arrangement uses the first window's display. Monitor 1 is the primary display, with other displays ordered by desktop position. Transfers preserve native size when it fits and keep the window inside the target work area. Fullscreen, maximized, minimized, hidden, protected or ambiguous targets are declined for geometry changes. Focus remains subject to the operating system's rules.
+
+macOS window control requires explicitly granted Accessibility permission. Luma limits geometry to eligible windows it can match on the current visible desktop, without switching Spaces. Windows window geometry uses physical coordinates under per-monitor DPI awareness and honors native foreground restrictions. **Restore previous layout** undoes one successful change for the current session. Luma declines restoration if the displays, target identity or window position have changed.
+
 ## Build a local macOS package
 
 On Apple Silicon, install the release lockfile into the development environment, then build and verify an ad-hoc signed app:

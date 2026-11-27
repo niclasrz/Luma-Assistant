@@ -4,7 +4,7 @@ from threading import Event
 from time import monotonic
 
 from PIL import Image
-from PySide6.QtCore import QPoint, QRect, QSettings, QSize, Qt
+from PySide6.QtCore import QPoint, QRect, QSettings, QSize
 from PySide6.QtTest import QTest
 
 from luma.gui.command_center import CommandCenter
@@ -135,6 +135,7 @@ def test_panel_anchors_on_negative_origin_screen_and_flips_at_bottom():
 
 
 def test_panel_resize_persists_without_losing_state(app):
+    from PySide6.QtGui import QKeySequence, QShortcut
     from PySide6.QtWidgets import QWidget
 
     area = QRect(0, 24, 800, 576)
@@ -154,8 +155,10 @@ def test_panel_resize_persists_without_losing_state(app):
         center.resize_grip.finished.emit()
         assert center.settings.value("command_center_size") == QSize(508, 365)
         assert center.width() == 508
-        assert QTest.qWaitForWindowActive(center, 1000)
-        QTest.keyClick(center.chat.question, Qt.Key.Key_Escape)
+        # Keep this layout test independent of whether the host desktop gives
+        # the test process foreground focus.
+        escape = next(item for item in center.findChildren(QShortcut) if item.key() == QKeySequence("Escape"))
+        escape.activated.emit()
         assert not center.isVisible() and parent.isVisible()
         center.present()
         assert center.chat.question.text() == "Draft question"

@@ -118,7 +118,8 @@ class VoiceWorker(QThread):
             self.transcript_ready.emit(transcript)
             outcome: list[bool] = []
             online = application_settings().value("online_knowledge_enabled", False, type=bool) is True
-            if route_command(transcript).intent is Intent.UNKNOWN:
+            intent = route_command(transcript).intent
+            if intent is Intent.UNKNOWN:
                 lookup = current_answer(transcript, enabled=online, stop_requested=self.isInterruptionRequested)
                 if lookup is not None:
                     if not self.isInterruptionRequested():
@@ -137,6 +138,8 @@ class VoiceWorker(QThread):
                 )
                 outcome[0] = True
             if self.isInterruptionRequested():
+                return
+            if intent is Intent.WINDOW and outcome == [True]:
                 return
             (self.error_occurred if outcome == [False] else self.result_ready).emit(response)
         except AmbiguousFiles as error:

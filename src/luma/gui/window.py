@@ -52,9 +52,11 @@ from luma.selection import SHORTCUT_KEY
 
 if TYPE_CHECKING:
     from luma.gui.command_center import CommandCenter
+    from luma.gui.desktop_job import DesktopJob
     from luma.gui.selected_text import CaptureWorker
     from luma.selection import Capture
     from luma.selection.shortcut import Shortcut
+    from luma.window_management import WindowManager
 
 WINDOW_WIDTH = 240
 WINDOW_HEIGHT = 125
@@ -75,6 +77,8 @@ class LumaWindow(QMainWindow):
         self._command_center: CommandCenter | None = None
         self._tool_requested_for_voice = False
         self._selection_worker: CaptureWorker | None = None
+        self._desktop_worker: DesktopJob | None = None
+        self._windows: WindowManager | None = None
         self._selection_shortcut: Shortcut | None = None
         self._selection_key = ""
         self._selection_shortcut_failed = False
@@ -188,6 +192,8 @@ class LumaWindow(QMainWindow):
             self._command_center.chat.talk_pressed.connect(lambda: self._start_voice(push_to_talk=True))
             self._command_center.chat.talk_released.connect(self.manager.release_voice)
             self._command_center.voice_cancel_requested.connect(self.manager.cancel_voice)
+            self._command_center.voice_cancel_requested.connect(self._cancel_desktop_action)
+            self._command_center.desktop_action_requested.connect(self._start_desktop_action)
             self._command_center.chat.response_completed.connect(self._on_chat_completed)
             for panel in (self._command_center.converter, self._command_center.pdf_converter, self._command_center.media):
                 panel.task_completed.connect(self._on_task_completed)
@@ -254,6 +260,9 @@ class LumaWindow(QMainWindow):
                 center.selected_text.status.setText("The shortcut is unavailable. Choose another chord, or paste a passage.")
 
     def _on_tool_requested(self, tool: str) -> None:
+        if tool.startswith("window:"):
+            self._start_desktop_action(tool)
+            return
         if (tool in ("converter", "calendar", "calendar-tomorrow")
                 or tool.startswith(("clipboard-", "screen-"))) and not self._closing:
             center = self._ensure_command_center()
@@ -262,6 +271,58 @@ class LumaWindow(QMainWindow):
                 self._tool_requested_for_voice = True
                 center.open_tool(tool)
                 center.present(activate=False)
+
+    @Slot(str)
+    def _start_desktop_action(self, tool: str) -> None:
+        from luma.gui.desktop_job import DesktopJob
+        from luma.window_management import WindowManager, parse
+
+        if self._closing:
+            return
+        if self._desktop_worker is not None:
+            self._display_result("Wait for the current desktop action to finish.")
+            return
+        request = parse(tool.removeprefix("window:"))
+        if request is None:
+            self._display_result("That window action is unavailable.")
+            return
+        if self._windows is None:
+            self._windows = WindowManager()
+        manager = self._windows
+        worker = DesktopJob(lambda cancelled: manager.execute(request, cancelled), self)
+        self._desktop_worker = worker
+        worker.completed.connect(self._desktop_result)
+        worker.finished.connect(self._desktop_finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    @Slot(str, str)
+    def _desktop_result(self, result: str, error: str) -> None:
+        if self._closing:
+            return
+        self._display_result(result)
+        self.feedback.play(Cue.ERROR if error else Cue.TASK)
+        if error == "accessibility" and sys.platform == "darwin":
+            from luma.window_management.macos import request_permission
+
+            answer = QMessageBox.question(
+                self, "Window management needs Accessibility",
+                "Allow Luma to request Accessibility access for the selected window action? "
+                "After granting access, repeat the command.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+            )
+            if answer == QMessageBox.StandardButton.Yes:
+                request_permission()
+
+    @Slot()
+    def _cancel_desktop_action(self) -> None:
+        if self._desktop_worker is not None:
+            self._desktop_worker.requestInterruption()
+
+    @Slot()
+    def _desktop_finished(self) -> None:
+        self._desktop_worker = None
+        self._on_center_job_finished()
 
     def _show_screen_understanding(self) -> None:
         if not self._closing and (center := self._ensure_command_center()) is not None:
@@ -655,6 +716,7 @@ class LumaWindow(QMainWindow):
                 QMessageBox.information(self, "Model installation", "Wait for the model download to finish before quitting.")
                 return
         self._closing = True
+        self._cancel_desktop_action()
         if self._selection_shortcut is not None:
             self._selection_shortcut.close()
             self._selection_shortcut = None
@@ -686,6 +748,7 @@ class LumaWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:
         if (self._shutdown_complete and self._index_stopped and self.file_worker is None and not self.automations.busy
                 and self._selection_worker is None
+                and self._desktop_worker is None
                 and not self.feedback.shutting_down
                 and (self._command_center is None or not self._command_center.busy)):
             if self._command_center is not None:

@@ -120,6 +120,7 @@ class PanelGroup(QWidget):
 
 class CommandCenter(QMainWindow):
     job_finished = Signal()
+    desktop_action_requested = Signal(str)
     dismissed = Signal()
     recover_file = Signal()
     voice_cancel_requested = Signal()
@@ -592,7 +593,9 @@ class CommandCenter(QMainWindow):
         self.privacy.cancel()
 
     def open_tool(self, tool: str) -> None:
-        if tool == "converter":
+        if tool.startswith("window:"):
+            self.desktop_action_requested.emit(tool)
+        elif tool == "converter":
             self.select(self.converter)
             self._clipboard_heic = False
         elif tool == "clipboard-heic":

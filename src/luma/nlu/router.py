@@ -7,6 +7,7 @@ from luma.actions.math_requests import is_calculation_request
 from luma.actions.schedules import parse_schedule
 from luma.core.command import Command, Intent
 from luma.weather.recognition import weather_period
+from luma.window_management import parse as window_request
 
 OPEN_PREFIXES = (
     "open ",
@@ -54,6 +55,8 @@ def route_command(text: str) -> Command:
     }
     if tool_request in screen:
         return Command(Intent.SCREEN, screen[tool_request])
+    if window_request(tool_request) is not None:
+        return Command(Intent.WINDOW, tool_request)
     if tool_request in {"pause clipboard history", "pause clipboard"}:
         return Command(Intent.CLIPBOARD_PAUSE)
     if tool_request in {"resume clipboard history", "resume clipboard"}:
