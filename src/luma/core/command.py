@@ -14,6 +14,7 @@ class Intent(Enum):
     SCREEN = "screen"
     WINDOW = "window"
     DIAGNOSTICS = "diagnostics"
+    MAINTENANCE = "maintenance"
     SCHEDULE = "schedule"
     REMINDER = "reminder"
     SEARCH_FILES = "search_files"

@@ -193,6 +193,13 @@ def _command_registry(
         return ActionResult("Running the requested system action…", True, log=False)
 
     registry.register(Capability(Intent.DIAGNOSTICS, "Measure system activity or request idle-sleep prevention"), diagnostics)
+    def maintenance(item: ActionRequest) -> ActionResult:
+        if on_tool_opened is None:
+            return ActionResult("Open Luma’s desktop panel to review maintenance.", False, "ui_unavailable", log=False)
+        on_tool_opened(f"maintenance-{item.command.target}")
+        return ActionResult("Opened a maintenance review in Luma.", True, log=False)
+
+    registry.register(Capability(Intent.MAINTENANCE, "Review app updates and approved local files"), maintenance)
     return registry
 
 

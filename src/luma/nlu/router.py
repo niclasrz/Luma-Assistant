@@ -7,6 +7,7 @@ from luma.actions.math_requests import is_calculation_request
 from luma.actions.schedules import parse_schedule
 from luma.core.command import Command, Intent
 from luma.diagnostics import parse as diagnostic_request
+from luma.maintenance import mode_for
 from luma.weather.recognition import weather_period
 from luma.window_management import parse as window_request
 
@@ -43,6 +44,8 @@ def route_command(text: str) -> Command:
         if tool_request.startswith(invocation):
             tool_request = tool_request[len(invocation):].lstrip()
             break
+    if (maintenance := mode_for(tool_request)) is not None:
+        return Command(Intent.MAINTENANCE, maintenance)
     if tool_request in {
         "convert the image i just copied to heic", "convert clipboard image to heic",
         "wandle das kopierte bild in heic um",

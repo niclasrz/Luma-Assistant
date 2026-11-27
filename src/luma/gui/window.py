@@ -88,7 +88,8 @@ class LumaWindow(QMainWindow):
         self._selection_key = ""
         self._selection_shortcut_failed = False
         self.selection_invoked.connect(self._capture_selected_text, Qt.ConnectionType.QueuedConnection)
-        self.keep_awake_changed.connect(self._power_status, Qt.ConnectionType.QueuedConnection)
+        # Publish GUI-thread requests immediately and queue timer-thread notifications.
+        self.keep_awake_changed.connect(self._power_status)
         application = QApplication.instance()
         if isinstance(application, QApplication):
             application.applicationStateChanged.connect(self._check_power_deadline)
@@ -273,7 +274,7 @@ class LumaWindow(QMainWindow):
             self._start_desktop_action(tool)
             return
         if (tool in ("converter", "calendar", "calendar-tomorrow")
-                or tool.startswith(("clipboard-", "screen-"))) and not self._closing:
+                or tool.startswith(("clipboard-", "screen-", "maintenance-"))) and not self._closing:
             center = self._ensure_command_center()
             if center is not None:
                 self.reply.hide()

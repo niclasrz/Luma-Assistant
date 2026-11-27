@@ -99,6 +99,16 @@ Battery results report only values the OS supplies. macOS health and cycle infor
 
 Say **Keep the computer awake for two hours** to start a timed idle-sleep request or **Stop keeping my computer awake** to release it. Choose a duration from 1 minute to 24 hours. A small status next to the orb shows the requested end time. The display can still sleep, and OS policies, lid closure or manual sleep can take precedence. Windows Modern Standby can end requests earlier on battery power. Luma releases its request on stop, expiry and exit.
 
+## Safe maintenance
+
+Use the Assistant input or voice to check for app updates, find large files, see what’s taking up storage space, clean up Downloads, find duplicate files, or show what would be deleted. Each opens a temporary review in the compact panel. **Check now** queries Homebrew’s official formula and cask records or Microsoft’s default WinGet catalog through the installed, system-wide Microsoft-signed desktop PowerShell provider. Homebrew uses its current metadata with automatic updates disabled. Unsupported or ambiguous sources are surfaced as unavailable. Luma does discovery only.
+
+Choose a specific local folder inside your home directory for each review. File-index grants neither authorize maintenance changes nor change during maintenance. Inspection is top-level, capped at 1,000 entries and approximately two seconds. Duplicate detection also caps content hashing at 256 MiB and approximately five seconds. It compares file sizes and SHA-256, and each group must retain at least one verified unchanged copy. File totals describe the scanned scope. They do not predict reclaimed space.
+
+Select individual files, preview exact source and destination names, then approve the move. Each batch covers up to 50 files and stops before its next move on cancellation. Downloads groups items into Images, Documents, Archives, Videos, Audio and Other. Cleanup moves selected files to a recovery folder on the same volume and immediately frees zero bytes. **Review undo** shows the latest restorable batch in a folder you approve again. **Open recovery folder** lets you review staged items in Finder or Explorer and use the system Trash or Recycle Bin yourself. Luma writes its execution journal locally. Undo also protects any file that now occupies the original name.
+
+Luma excludes protected, hidden, incomplete, hard-linked and symlinked files and known cloud-backed locations, placeholders or reparse points. Other fully local sync providers can be indistinguishable from ordinary folders. Recent writes and files locked by applications that enforce locking can also block moves. The preview shows exact names and stale entries are skipped.
+
 ## Build a local macOS package
 
 On Apple Silicon, install the release lockfile into the development environment, then build and verify an ad-hoc signed app:

@@ -11,11 +11,13 @@ from tempfile import TemporaryDirectory
 
 
 def desktop_smoke(output: str) -> None:
+    from unittest.mock import patch
+
     from PIL import Image, ImageDraw, ImageFont
     from PySide6.QtCore import QPoint, QSettings, Qt, QTimer, QUrl
     from PySide6.QtGui import QColor, QFontInfo, QImage, QPainter, QPalette
     from PySide6.QtMultimedia import QMediaDevices, QSoundEffect
-    from PySide6.QtWidgets import QApplication, QSlider, QWidget
+    from PySide6.QtWidgets import QApplication, QMessageBox, QSlider, QWidget
     from smoke_pdf import SAMPLE_PAGES, write_searchable_pdf
 
     from luma import paths
@@ -33,6 +35,8 @@ def desktop_smoke(output: str) -> None:
     from luma.gui.feedback import Cue, write_tone
     from luma.gui.pdf_converter import PdfOperation
     from luma.gui.typography import install_typography
+    from luma.maintenance.plans import inspect
+    from luma.maintenance.scope import Scope
     from luma.memory.conversations import ConversationStore
     from luma.search.catalog import save_folders
     from luma.window_management import adapter
@@ -484,6 +488,44 @@ def desktop_smoke(output: str) -> None:
         center.chat.send_button.click()
         wait_for_jobs()
         diagnostic = "GiB free" in center.chat.orb_result.toPlainText() and not window.keep_awake_label.isVisible()
+        synthetic_home = root.resolve() / "maintenance-smoke"
+        synthetic_downloads = synthetic_home / "Downloads"
+        synthetic_downloads.mkdir(parents=True)
+        note = synthetic_downloads / "example.txt"
+        note.write_text("Disposable maintenance fixture", encoding="utf-8")
+        old = time.time() - 120
+        os.utime(note, (old, old))
+        center.chat.question.setText("Clean up my Downloads folder.")
+        center.chat.send_button.click()
+        app.processEvents()
+        panel = center.maintenance
+        maintenance = panel is not None and panel.isVisible() and center.navigation.count() == 4
+        if panel is not None and maintenance:
+            scope = Scope.grant(synthetic_downloads, home=synthetic_home)
+            panel._show_snapshot(inspect(scope, "downloads", lambda: False))
+            item = panel.listing.item(0)
+            assert item is not None
+            maintenance = item.checkState() == Qt.CheckState.Unchecked and not panel.review.isEnabled()
+            item.setCheckState(Qt.CheckState.Checked)
+            panel.review.click()
+            wait_for_jobs()
+            maintenance = maintenance and panel.plan is not None and note.exists() and not panel._journal().path.exists()
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
+                panel.apply.click()
+            maintenance = maintenance and note.exists()
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+                panel.apply.click()
+            wait_for_jobs()
+            moved = synthetic_downloads / "Documents" / note.name
+            maintenance = maintenance and not note.exists() and moved.is_file() and "1 verified move" in panel.status.text()
+            panel.undo.click()
+            wait_for_jobs()
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+                panel.apply.click()
+            wait_for_jobs()
+            maintenance = (maintenance and not moved.exists() and note.is_file()
+                           and note.read_text(encoding="utf-8") == "Disposable maintenance fixture")
+        center.select(center.chat)
         center.chat.question.setText("Keep the computer awake for one minute.")
         center.chat.send_button.click()
         app.processEvents()
@@ -533,6 +575,7 @@ def desktop_smoke(output: str) -> None:
             "window_monitor_coordinates": window_coordinates,
             "window_command_dispatch": window_command,
             "on_demand_diagnostics": diagnostic,
+            "maintenance_preview_approve_undo": maintenance,
             "native_keep_awake_start_and_stop": power_started and power_stopped,
             "expected_native_material": sys.platform != "darwin"
             or center._display_options.high_contrast or center._display_options.reduce_transparency
