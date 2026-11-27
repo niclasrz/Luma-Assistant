@@ -341,6 +341,37 @@ def test_windows_recording_cancels_on_session_suspend(app, monkeypatch, tmp_path
         host.close()
 
 
+def test_windows_registration_failure_keeps_manual_import_available(app, monkeypatch, tmp_path):
+    db = storage.ClipboardStore(tmp_path / "history.sqlite3", KEY)
+    settings = application_settings()
+    settings.setValue("clipboard/history_enabled", True)
+    settings.setValue("clipboard/record_apps", r"C:\apps\editor.exe")
+    monkeypatch.setattr(clipboard_history, "sys", SimpleNamespace(platform="win32"))
+    listener = Mock(side_effect=ClipboardError("Windows session monitoring is unavailable"))
+    monkeypatch.setattr(win, "Listener", listener)
+    reader = Mock(return_value=text_item("manual Windows import"))
+    monkeypatch.setattr(clipboard_history, "read_current", reader)
+    host = QMainWindow()
+    panel = clipboard_history.ClipboardHistoryPanel(settings, host, lambda: db)
+    host.setCentralWidget(panel)
+    host.show()
+    try:
+        panel.resume()
+        assert not panel.paused and panel.capture.isEnabled() and panel.listener is None
+        assert "Windows recording is unavailable" in panel.status.text()
+        reader.assert_not_called()
+        panel.capture.click()
+        _wait_for_worker(panel)
+        assert panel.pending == text_item("manual Windows import")
+        assert db.search("", 7) == []
+        panel.save.click()
+        assert len(db.search("manual Windows import", 7)) == 1
+    finally:
+        panel.shutdown()
+        _wait_for_worker(panel)
+        host.close()
+
+
 def test_unavailable_heic_reports_failure_before_clipboard_read(app, monkeypatch):
     reader = Mock(side_effect=AssertionError("Clipboard must not be read without a usable encoder"))
     monkeypatch.setattr(clipboard_history, "read_current", reader)

@@ -179,8 +179,6 @@ class Listener(QAbstractNativeEventFilter):
         user, session = _dll("user32"), _dll("wtsapi32")
         self.sequence = _function(user, "GetClipboardSequenceNumber", wintypes.DWORD)
         self.revision = self.sequence()
-        if not self.revision:
-            raise ClipboardError("Windows clipboard permission is unavailable.")
         add = _function(user, "AddClipboardFormatListener", wintypes.BOOL, wintypes.HWND)
         self.remove = _function(user, "RemoveClipboardFormatListener", wintypes.BOOL, wintypes.HWND)
         watch = _function(session, "WTSRegisterSessionNotification", wintypes.BOOL, wintypes.HWND, wintypes.DWORD)

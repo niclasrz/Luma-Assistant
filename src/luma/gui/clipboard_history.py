@@ -267,19 +267,25 @@ class ClipboardHistoryPanel(QWidget):
             return
         try:
             self._open_store()
-            apps = _app_ids(str(self.settings.value(_RECORD, "")))
-            platform = sys.platform
-            if platform == "win32" and apps:
+        except (ClipboardError, CredentialError, sqlite3.Error, OSError, ValueError, ImportError):
+            self.status.setText("Clipboard history could not resume. Review app permissions and try again.")
+            return
+        apps = _app_ids(str(self.settings.value(_RECORD, "")))
+        recording_unavailable = False
+        platform = sys.platform
+        if platform == "win32" and apps:
+            try:
                 from luma.clipboard.windows import Listener
 
                 self.listener = Listener(int(self.window().winId()), self._changed, self._suspend)
                 self._stop.start()
-        except (ClipboardError, CredentialError, sqlite3.Error, OSError, ValueError, ImportError):
-            self.status.setText("Clipboard history could not resume. Review app permissions and try again.")
-            return
+            except (ClipboardError, OSError, ImportError):
+                recording_unavailable = True
         self.paused = False
         self._controls()
         self._status()
+        if recording_unavailable:
+            self.status.setText("Windows recording is unavailable. Use Import clipboard to review and save an item.")
 
     def _changed(self) -> None:
         if self.paused or self.listener is None:
