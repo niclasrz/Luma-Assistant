@@ -91,6 +91,14 @@ Geometry commands use the selected window's current display work area. A two-app
 
 macOS window control requires explicitly granted Accessibility permission. Luma limits geometry to eligible windows it can match on the current visible desktop, without switching Spaces. Windows window geometry uses physical coordinates under per-monitor DPI awareness and honors native foreground restrictions. **Restore previous layout** undoes one successful change for the current session. Luma declines restoration if the displays, target identity or window position have changed.
 
+## Diagnostics and Keep Awake
+
+Use voice or the Assistant input to ask **What's using the most RAM?**, **Why is my Mac running slowly?**, **What's draining my battery?**, or **How much free storage do I have?** The slow-computer question also accepts **my computer** or **my PC**. Luma samples only when asked. The process scan is capped at 512 entries and reports unavailable or incomplete data. CPU and network rates use a short sample. Resident memory can include shared pages, and available RAM is a capacity indicator. Free storage refers to the volume containing your home directory.
+
+Battery results report only values the OS supplies. macOS health and cycle information is shown when the system inventory provides it. Per-process CPU activity can suggest possible contributors to battery drain. Exact per-process energy use is unavailable. Luma uses no account or elevated privileges for these commands.
+
+Say **Keep the computer awake for two hours** to start a timed idle-sleep request or **Stop keeping my computer awake** to release it. Choose a duration from 1 minute to 24 hours. A small status next to the orb shows the requested end time. The display can still sleep, and OS policies, lid closure or manual sleep can take precedence. Windows Modern Standby can end requests earlier on battery power. Luma releases its request on stop, expiry and exit.
+
 ## Build a local macOS package
 
 On Apple Silicon, install the release lockfile into the development environment, then build and verify an ad-hoc signed app:

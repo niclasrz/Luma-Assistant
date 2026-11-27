@@ -185,6 +185,14 @@ def _command_registry(
         return ActionResult("Checking the requested window action…", True, log=False)
 
     registry.register(Capability(Intent.WINDOW, "Manage selected windows"), window)
+
+    def diagnostics(item: ActionRequest) -> ActionResult:
+        if on_tool_opened is None:
+            return ActionResult("Open Luma's desktop panel to use system tools.", False, "ui_unavailable", log=False)
+        on_tool_opened(f"diagnostics:{item.command.target}")
+        return ActionResult("Running the requested system action…", True, log=False)
+
+    registry.register(Capability(Intent.DIAGNOSTICS, "Measure system activity or request idle-sleep prevention"), diagnostics)
     return registry
 
 

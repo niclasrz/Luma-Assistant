@@ -139,7 +139,7 @@ class VoiceWorker(QThread):
                 outcome[0] = True
             if self.isInterruptionRequested():
                 return
-            if intent is Intent.WINDOW and outcome == [True]:
+            if intent in {Intent.WINDOW, Intent.DIAGNOSTICS} and outcome == [True]:
                 return
             (self.error_occurred if outcome == [False] else self.result_ready).emit(response)
         except AmbiguousFiles as error:

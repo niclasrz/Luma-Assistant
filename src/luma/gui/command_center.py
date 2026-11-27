@@ -593,7 +593,7 @@ class CommandCenter(QMainWindow):
         self.privacy.cancel()
 
     def open_tool(self, tool: str) -> None:
-        if tool.startswith("window:"):
+        if tool.startswith(("window:", "diagnostics:")):
             self.desktop_action_requested.emit(tool)
         elif tool == "converter":
             self.select(self.converter)

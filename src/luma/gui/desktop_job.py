@@ -5,6 +5,7 @@ from collections.abc import Callable
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import QWidget
 
+from luma.diagnostics import DiagnosticsError
 from luma.window_management import WindowError, WindowPermissionError
 
 
@@ -22,7 +23,7 @@ class DesktopJob(QThread):
             return
         except WindowPermissionError as error:
             self.completed.emit(str(error), "accessibility")
-        except WindowError as error:
+        except (DiagnosticsError, WindowError) as error:
             self.completed.emit(str(error), "failed")
         except (OSError, RuntimeError, ImportError, ValueError, TypeError, AttributeError):
             self.completed.emit("The desktop action is unavailable on this system.", "failed")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -51,6 +52,7 @@ from luma.search.matcher import FileSearch
 from luma.selection import SHORTCUT_KEY
 
 if TYPE_CHECKING:
+    from luma.diagnostics.power import KeepAwake
     from luma.gui.command_center import CommandCenter
     from luma.gui.desktop_job import DesktopJob
     from luma.gui.selected_text import CaptureWorker
@@ -66,6 +68,7 @@ class LumaWindow(QMainWindow):
     """GUI shell; WorkerManager owns the microphone and worker lifecycle."""
 
     selection_invoked = Signal()
+    keep_awake_changed = Signal(object, str)
 
     def __init__(self) -> None:
         super().__init__()
@@ -78,11 +81,17 @@ class LumaWindow(QMainWindow):
         self._tool_requested_for_voice = False
         self._selection_worker: CaptureWorker | None = None
         self._desktop_worker: DesktopJob | None = None
+        self._desktop_report = False
+        self._power: KeepAwake | None = None
         self._windows: WindowManager | None = None
         self._selection_shortcut: Shortcut | None = None
         self._selection_key = ""
         self._selection_shortcut_failed = False
         self.selection_invoked.connect(self._capture_selected_text, Qt.ConnectionType.QueuedConnection)
+        self.keep_awake_changed.connect(self._power_status, Qt.ConnectionType.QueuedConnection)
+        application = QApplication.instance()
+        if isinstance(application, QApplication):
+            application.applicationStateChanged.connect(self._check_power_deadline)
 
         self.file_worker: FileOpenWorker | None = None
         self._file_dialog: FileSelectionDialog | None = None
@@ -260,7 +269,7 @@ class LumaWindow(QMainWindow):
                 center.selected_text.status.setText("The shortcut is unavailable. Choose another chord, or paste a passage.")
 
     def _on_tool_requested(self, tool: str) -> None:
-        if tool.startswith("window:"):
+        if tool.startswith(("window:", "diagnostics:")):
             self._start_desktop_action(tool)
             return
         if (tool in ("converter", "calendar", "calendar-tomorrow")
@@ -275,21 +284,42 @@ class LumaWindow(QMainWindow):
     @Slot(str)
     def _start_desktop_action(self, tool: str) -> None:
         from luma.gui.desktop_job import DesktopJob
-        from luma.window_management import WindowManager, parse
 
         if self._closing:
             return
+        diagnostic = tool.startswith("diagnostics:")
+        if diagnostic:
+            from luma.diagnostics import parse as parse_diagnostic
+
+            measurement = parse_diagnostic(tool.removeprefix("diagnostics:"))
+            if measurement is None:
+                self._display_result("That system action is unavailable.")
+                return
+            if measurement.kind in {"keep", "stop"}:
+                self._request_power(measurement.kind == "keep", measurement.seconds)
+                return
+            from luma.diagnostics.measure import report
+
+            def operation(cancelled):
+                return report(measurement.kind, cancelled)
+        else:
+            from luma.window_management import WindowManager, parse
+
+            request = parse(tool.removeprefix("window:"))
+            if request is None:
+                self._display_result("That window action is unavailable.")
+                return
+            if self._windows is None:
+                self._windows = WindowManager()
+            manager = self._windows
+
+            def operation(cancelled):
+                return manager.execute(request, cancelled)
         if self._desktop_worker is not None:
             self._display_result("Wait for the current desktop action to finish.")
             return
-        request = parse(tool.removeprefix("window:"))
-        if request is None:
-            self._display_result("That window action is unavailable.")
-            return
-        if self._windows is None:
-            self._windows = WindowManager()
-        manager = self._windows
-        worker = DesktopJob(lambda cancelled: manager.execute(request, cancelled), self)
+        self._desktop_report = diagnostic
+        worker = DesktopJob(operation, self)
         self._desktop_worker = worker
         worker.completed.connect(self._desktop_result)
         worker.finished.connect(self._desktop_finished)
@@ -301,6 +331,10 @@ class LumaWindow(QMainWindow):
         if self._closing:
             return
         self._display_result(result)
+        center = self._command_center
+        if (self._desktop_report and center is not None and center.isVisible() and center.pages.isVisible()
+                and center.is_selected(center.chat)):
+            center.chat.show_orb_result(result, recoverable=False, heading="System diagnostics")
         self.feedback.play(Cue.ERROR if error else Cue.TASK)
         if error == "accessibility" and sys.platform == "darwin":
             from luma.window_management.macos import request_permission
@@ -313,6 +347,51 @@ class LumaWindow(QMainWindow):
             )
             if answer == QMessageBox.StandardButton.Yes:
                 request_permission()
+
+    def _request_power(self, start: bool, duration: int | None) -> None:
+        from luma.diagnostics.power import KeepAwake, PowerError
+
+        try:
+            if start:
+                if duration is None:
+                    raise PowerError("Specify a duration from 1 minute to 24 hours, such as “two hours”.")
+                if self._power is None:
+                    self._power = KeepAwake(self.keep_awake_changed.emit)
+                deadline = self._power.start(duration)
+                end = datetime.fromtimestamp(deadline).strftime("%H:%M")
+                message = f"Keep Awake requested until {end}. The display can still sleep."
+                if sys.platform == "win32":
+                    message += " Windows power policy can end the request sooner."
+            else:
+                message = ("Keep Awake stopped." if self._power is not None and self._power.stop()
+                           else "Keep Awake is inactive.")
+        except PowerError as error:
+            if self._power is not None:
+                self._power_status(self._power.deadline, "")
+            self._display_result(str(error))
+            self.feedback.play(Cue.ERROR)
+        else:
+            self._display_result(message)
+            self.feedback.play(Cue.TASK)
+
+    @Slot(object, str)
+    def _power_status(self, deadline: float | None, message: str) -> None:
+        if self._closing or (self._power is not None and self._power.deadline != deadline):
+            return
+        if deadline is None:
+            self.keep_awake_label.hide()
+        else:
+            text = "Keep Awake · " + datetime.fromtimestamp(deadline).strftime("%H:%M")
+            self.keep_awake_label.setText(text)
+            self.keep_awake_label.show()
+        if message:
+            self._display_result(message)
+            self.feedback.play(Cue.TASK if deadline is None else Cue.ERROR)
+
+    @Slot(Qt.ApplicationState)
+    def _check_power_deadline(self, state: Qt.ApplicationState) -> None:
+        if state == Qt.ApplicationState.ApplicationActive and self._power is not None:
+            self._power.stop_if_expired()
 
     @Slot()
     def _cancel_desktop_action(self) -> None:
@@ -471,6 +550,16 @@ class LumaWindow(QMainWindow):
         )
         self.status_label.hide()
         layout.addWidget(self.status_label, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.keep_awake_label = QLabel()
+        tag_font = QFont(font)
+        tag_font.setPointSizeF(9.0)
+        self.keep_awake_label.setFont(tag_font)
+        self.keep_awake_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.keep_awake_label.setAccessibleName("Keep Awake status")
+        self.keep_awake_label.setStyleSheet(self.status_label.styleSheet())
+        self.keep_awake_label.setToolTip("Luma's temporary idle-sleep request. The display can still sleep.")
+        self.keep_awake_label.hide()
+        layout.addWidget(self.keep_awake_label, alignment=Qt.AlignmentFlag.AlignCenter)
         self.reply = OrbReply(self, self.orb)
         self.reply.details_requested.connect(self._show_last_result)
         self.reply.dismissed.connect(self._dismiss_response)
@@ -717,6 +806,8 @@ class LumaWindow(QMainWindow):
                 return
         self._closing = True
         self._cancel_desktop_action()
+        if self._power is not None:
+            self._power.shutdown()
         if self._selection_shortcut is not None:
             self._selection_shortcut.close()
             self._selection_shortcut = None

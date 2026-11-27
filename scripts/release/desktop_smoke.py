@@ -480,6 +480,23 @@ def desktop_smoke(output: str) -> None:
         center.chat.send_button.click()
         wait_for_jobs()
         window_command = "Name a supported application" in center.voice_status.text() and center.navigation.count() == 4
+        center.chat.question.setText("How much free storage do I have?")
+        center.chat.send_button.click()
+        wait_for_jobs()
+        diagnostic = "GiB free" in center.chat.orb_result.toPlainText() and not window.keep_awake_label.isVisible()
+        center.chat.question.setText("Keep the computer awake for one minute.")
+        center.chat.send_button.click()
+        app.processEvents()
+        awake = window._power
+        power_started = awake is not None and awake.deadline is not None and window.keep_awake_label.isVisible()
+        center.chat.question.setText("Stop keeping my computer awake.")
+        center.chat.send_button.click()
+        app.processEvents()
+        power_stopped = awake is not None and awake.deadline is None and not window.keep_awake_label.isVisible()
+        if power_started and power_stopped:
+            center.chat.question.setText("Keep the computer awake for one minute.")
+            center.chat.send_button.click()
+            app.processEvents()
         results = {
             "geist_font_available": geist_available,
             "offline_preferences_isolated": not initial_online_lookup
@@ -515,6 +532,8 @@ def desktop_smoke(output: str) -> None:
             "screen_native_capture_binding": screen_native,
             "window_monitor_coordinates": window_coordinates,
             "window_command_dispatch": window_command,
+            "on_demand_diagnostics": diagnostic,
+            "native_keep_awake_start_and_stop": power_started and power_stopped,
             "expected_native_material": sys.platform != "darwin"
             or center._display_options.high_contrast or center._display_options.reduce_transparency
             or material_backend == "NSGlassEffectView",
@@ -523,6 +542,7 @@ def desktop_smoke(output: str) -> None:
         QTimer.singleShot(10000, lambda: app.exit(2))
         code = app.exec()
         results["shutdown"] = code == 0 and window._shutdown_complete and not center.busy
+        results["keep_awake_released_on_shutdown"] = awake is not None and awake.deadline is None
 
         diagnostics = {
             **results, "native_glass": material_backend == "NSGlassEffectView",

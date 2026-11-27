@@ -167,3 +167,53 @@ def test_window_commands_use_deterministic_registry(text, canonical):
 def test_existing_open_file_and_converter_grammar_is_preserved():
     assert route_command("Open quarterly report").intent is Intent.OPEN_FILE
     assert route_command("Open Converter").intent is Intent.OPEN_CONVERTER
+
+
+def test_native_windows_layout_on_isolated_external_window():
+    """Exercise real Win32 placement in an interactive Windows test session."""
+    import subprocess
+    import sys
+    from pathlib import PureWindowsPath
+    from time import monotonic, sleep
+
+    platform = sys.platform
+    if platform != "win32":
+        pytest.skip("Windows-only window adapter fixture")
+    from luma.window_management.windows import WinWindows
+
+    fixture = subprocess.Popen([sys.executable, "-c", """
+from PySide6.QtWidgets import QApplication, QWidget
+app = QApplication([])
+window = QWidget()
+window.setWindowTitle("Luma isolated window placement fixture")
+window.setGeometry(140, 120, 320, 240)
+window.show()
+app.exec()
+"""])
+    try:
+        class FixtureDesktop(WinWindows):
+            def _allowed(self, _app):
+                return {str(PureWindowsPath(sys.executable)).casefold()}
+
+            def windows(self, app):
+                return tuple(window for window in super().windows(app) if window.pid == fixture.pid)
+
+        native = FixtureDesktop()
+        deadline = monotonic() + 8
+        selected = ()
+        while monotonic() < deadline and fixture.poll() is None:
+            selected = native.windows(CODE)
+            if len(selected) == 1:
+                break
+            sleep(0.06)
+        assert len(selected) == 1
+        window = selected[0]
+        manager = WindowManager(native)
+        assert "Moved" in manager.execute(Request("left", "vs code"), no_cancel)
+        assert native.current(window).rect != window.rect
+        assert "Restored" in manager.execute(Request("undo"), no_cancel)
+        assert native.current(window).rect.close_to(window.rect)
+    finally:
+        if fixture.poll() is None:
+            fixture.terminate()
+        fixture.wait(timeout=8)

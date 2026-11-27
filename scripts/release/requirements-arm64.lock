@@ -38,6 +38,7 @@ packaging==26.3
 Pillow==13.0.0
 pluggy==1.6.0
 protobuf==7.36.2
+psutil==7.2.2
 pycparser==3.0
 Pygments==2.21.0
 pyinstaller==6.16.0

@@ -13,6 +13,7 @@ class Intent(Enum):
     CLIPBOARD_RESUME = "clipboard_resume"
     SCREEN = "screen"
     WINDOW = "window"
+    DIAGNOSTICS = "diagnostics"
     SCHEDULE = "schedule"
     REMINDER = "reminder"
     SEARCH_FILES = "search_files"
