@@ -46,6 +46,8 @@ jobs:
       - name: Package unsigned Luma.exe
         shell: pwsh
         run: |
+          python -c "from comtypes.client import GetModule; GetModule('UIAutomationCore.dll')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pyinstaller --noconfirm --clean --onedir --windowed --name LumaAssistant --paths src `
             --icon src/luma/assets/luma_icon.ico `
             --version-file scripts/release/windows-version.txt `
@@ -56,6 +58,8 @@ jobs:
             --hidden-import luma.windows_models `
             --hidden-import luma.ai.gguf_backend `
             --hidden-import luma.location.windows `
+            --hidden-import comtypes.gen.UIAutomationClient `
+            --collect-submodules comtypes `
             --collect-all faster_whisper `
             --collect-all ctranslate2 `
             --collect-all sherpa_onnx `

@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtCore import QPoint, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -48,9 +48,13 @@ from luma.knowledge import Citation
 from luma.paths import APPLICATION_NAME, database_path, resource_path
 from luma.search.catalog import configured
 from luma.search.matcher import FileSearch
+from luma.selection import SHORTCUT_KEY
 
 if TYPE_CHECKING:
     from luma.gui.command_center import CommandCenter
+    from luma.gui.selected_text import CaptureWorker
+    from luma.selection import Capture
+    from luma.selection.shortcut import Shortcut
 
 WINDOW_WIDTH = 240
 WINDOW_HEIGHT = 125
@@ -58,6 +62,8 @@ WINDOW_HEIGHT = 125
 
 class LumaWindow(QMainWindow):
     """GUI shell; WorkerManager owns the microphone and worker lifecycle."""
+
+    selection_invoked = Signal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -68,6 +74,11 @@ class LumaWindow(QMainWindow):
         self._index_dialog: ResponseDialog | None = None
         self._command_center: CommandCenter | None = None
         self._tool_requested_for_voice = False
+        self._selection_worker: CaptureWorker | None = None
+        self._selection_shortcut: Shortcut | None = None
+        self._selection_key = ""
+        self._selection_shortcut_failed = False
+        self.selection_invoked.connect(self._capture_selected_text, Qt.ConnectionType.QueuedConnection)
 
         self.file_worker: FileOpenWorker | None = None
         self._file_dialog: FileSelectionDialog | None = None
@@ -99,6 +110,9 @@ class LumaWindow(QMainWindow):
         self._build_menu(preferences.always_on_top, preferences.wake_word_enabled)
         self._connect_manager()
         self._build_application_menu()
+        saved_shortcut = self.window_settings.settings.value(SHORTCUT_KEY, "", type=str)
+        if isinstance(saved_shortcut, str) and saved_shortcut:
+            self._set_selection_shortcut(saved_shortcut)
         # Reconcile device selection if startup detects a disconnected microphone.
         if self.context_menu.microphone_name != self.manager.microphone_name:
             self._set_microphone(self.context_menu.microphone_name)
@@ -119,6 +133,7 @@ class LumaWindow(QMainWindow):
         command_center.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
         command_center.triggered.connect(self._show_command_center)
         self.addAction(command_center)
+        menu.addAction("Selected Text…").triggered.connect(lambda: self._show_selected_text())
         setup = menu.addAction("Model Setup…")
         setup.triggered.connect(lambda: ModelSetupDialog(self).exec())
         settings = menu.addAction("Setup and Indexed Folders…")
@@ -177,7 +192,65 @@ class LumaWindow(QMainWindow):
                 panel.task_completed.connect(self._on_task_completed)
             self._command_center.dismissed.connect(self._dismiss_response)
             self._command_center.recover_file.connect(self._recover_file)
+            self._command_center.selection_shortcut_requested.connect(self._set_selection_shortcut)
         return self._command_center
+
+    @Slot(str)
+    def _set_selection_shortcut(self, key: str) -> None:
+        if self._selection_worker is not None:
+            self._selection_worker.requestInterruption()
+        if self._selection_shortcut is not None:
+            self._selection_shortcut.close()
+            self._selection_shortcut = None
+        self._selection_key = ""
+        self._selection_shortcut_failed = False
+        if key and not self._closing:
+            from luma.selection.shortcut import register
+
+            try:
+                self._selection_shortcut = register(key, self.selection_invoked.emit)
+                self._selection_key = key
+            except (OSError, ValueError, ImportError):
+                self._selection_shortcut_failed = True
+        self.window_settings.settings.setValue(SHORTCUT_KEY, self._selection_key)
+        panel = self._command_center.selected_text if self._command_center is not None else None
+        if panel is not None:
+            panel.set_shortcut_active(self._selection_key)
+            if self._selection_shortcut_failed:
+                panel.status.setText("The shortcut is unavailable. Choose another chord, or paste a passage.")
+
+    @Slot()
+    def _capture_selected_text(self) -> None:
+        if self._closing or self._selection_worker is not None or not self._selection_key:
+            return
+        from luma.gui.selected_text import CaptureWorker, approved_apps
+
+        worker = CaptureWorker(approved_apps(self.window_settings.settings), self)
+        self._selection_worker = worker
+        worker.completed.connect(self._selection_captured)
+        worker.finished.connect(self._selection_finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    @Slot(object)
+    def _selection_captured(self, capture: Capture) -> None:
+        if self._selection_worker is not None and not self._selection_worker.isInterruptionRequested():
+            self._show_selected_text(capture)
+
+    @Slot()
+    def _selection_finished(self) -> None:
+        self._selection_worker = None
+        self._on_center_job_finished()
+
+    def _show_selected_text(self, capture: Capture | None = None) -> None:
+        if capture is None and self._selection_worker is not None:
+            self._selection_worker.requestInterruption()
+        center = self._ensure_command_center()
+        if center is not None:
+            self.reply.hide()
+            center.show_selected_text(capture, self._selection_key)
+            if self._selection_shortcut_failed and center.selected_text is not None:
+                center.selected_text.status.setText("The shortcut is unavailable. Choose another chord, or paste a passage.")
 
     def _on_tool_requested(self, tool: str) -> None:
         if tool in ("converter", "calendar", "calendar-tomorrow") and not self._closing:
@@ -360,6 +433,7 @@ class LumaWindow(QMainWindow):
         self.context_menu.show_result_requested.connect(self._show_last_result)
         self.context_menu.menu.addSeparator()
         self.context_menu.menu.addAction("Open Luma Panel…").triggered.connect(self._show_command_center)
+        self.context_menu.menu.addAction("Selected Text…").triggered.connect(lambda: self._show_selected_text())
         if sys.platform == "win32":
             self.context_menu.menu.addSeparator()
             self.context_menu.menu.addAction("Model Setup…").triggered.connect(
@@ -573,6 +647,11 @@ class LumaWindow(QMainWindow):
                 QMessageBox.information(self, "Model installation", "Wait for the model download to finish before quitting.")
                 return
         self._closing = True
+        if self._selection_shortcut is not None:
+            self._selection_shortcut.close()
+            self._selection_shortcut = None
+        if self._selection_worker is not None:
+            self._selection_worker.requestInterruption()
         self.automations.shutdown()
         if self._command_center is not None:
             self._command_center.cancel_jobs()
@@ -598,6 +677,7 @@ class LumaWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if (self._shutdown_complete and self._index_stopped and self.file_worker is None and not self.automations.busy
+                and self._selection_worker is None
                 and not self.feedback.shutting_down
                 and (self._command_center is None or not self._command_center.busy)):
             if self._command_center is not None:

@@ -55,6 +55,12 @@ For native permissions, implement `Permission.status()` and `Permission.request(
 
 New command log records include intent, outcome, timing and error codes. Raw input, targets and inference exception details are omitted by default. Existing log records are retained.
 
+## Selected text
+
+Open **Selected Text** from the Luma or orb menu to paste a passage or enable its global shortcut. Choose an available shortcut and approve each supported source app before capture. macOS also needs the Accessibility grant for the Luma process. Capture is limited to supported focused text controls in TextEdit, Safari and Chrome on macOS, or Notepad, Edge and Chrome installed in standard system locations on Windows. Unsupported controls can use manual paste. Protected fields are blocked.
+
+Selection actions use the configured on-device model. Capture and results stay in the compact panel until dismissal or expiry. **Copy result** writes to the clipboard only when selected. The source app handles any subsequent edit.
+
 ## Build a local macOS package
 
 On Apple Silicon, install the release lockfile into the development environment, then build and verify an ad-hoc signed app:

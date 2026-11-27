@@ -65,7 +65,9 @@ from luma.paths import application_settings
 
 if TYPE_CHECKING:
     from luma.gui.macos_glass import MacGlass
+    from luma.gui.selected_text import SelectedTextPanel
     from luma.gui.windows_backdrop import WindowsBackdrop
+    from luma.selection import Capture
 
 
 class ResizeGrip(QSizeGrip):
@@ -117,6 +119,7 @@ class CommandCenter(QMainWindow):
     dismissed = Signal()
     recover_file = Signal()
     voice_cancel_requested = Signal()
+    selection_shortcut_requested = Signal(str)
 
     def __init__(
         self, parent: QWidget | None = None, *, automations: AutomationManager | None = None,
@@ -184,6 +187,7 @@ class CommandCenter(QMainWindow):
 
         self.pages = QStackedWidget()
         self.pages.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.selected_text: SelectedTextPanel | None = None
         self._page_ids: dict[QWidget, int] = {}
         memory = PersonalMemory()
         self.chat = ChatPanel(self, memory=memory, open_tool=self.open_tool)
@@ -217,6 +221,7 @@ class CommandCenter(QMainWindow):
         ):
             self._add_page(name, panel)
         self.navigation.currentIndexChanged.connect(self.pages.setCurrentIndex)
+        self.navigation.activated.connect(lambda _index: self.dismiss_selected_text())
         self.pages.currentChanged.connect(self._page_changed)
         outer.addWidget(self.pages, 1)
         self.resize_grip = ResizeGrip(self.surface)
@@ -243,6 +248,7 @@ class CommandCenter(QMainWindow):
         self.navigation.addItem(name)
 
     def select(self, panel: QWidget) -> None:
+        self.dismiss_selected_text()
         for group in (self.converters, self.settings_group):
             if panel in group.indices:
                 group.select(panel)
@@ -271,7 +277,9 @@ class CommandCenter(QMainWindow):
         self.raise_()
         if activate:
             self.activateWindow()
-            if self.is_selected(self.chat):
+            if self.selected_text is not None and not self.selected_text.isHidden():
+                self.selected_text.focus_input()
+            elif self.is_selected(self.chat):
                 self.chat.question.setFocus(Qt.FocusReason.ShortcutFocusReason)
 
     def reposition(self) -> None:
@@ -287,10 +295,11 @@ class CommandCenter(QMainWindow):
             screen.availableGeometryChanged.connect(self.reposition)
         area = screen.availableGeometry()
         chat_selected = self.is_selected(self.chat)
-        compact_chat = chat_selected and not self.chat.reading_open
+        showing_selection = self.selected_text is not None and not self.selected_text.isHidden()
+        compact_chat = chat_selected and not self.chat.reading_open and not showing_selection
         minimum = QSize(368, 166 if compact_chat else 252).boundedTo(area.size())
         self.setMinimumSize(minimum)
-        height = 184 if compact_chat else 316 if chat_selected else 378
+        height = 390 if showing_selection else 184 if compact_chat else 316 if chat_selected else 378
         size = (self._preferred_size or QSize(424, height)).expandedTo(minimum)
         if target is None:
             size = size.boundedTo(area.size())
@@ -323,6 +332,36 @@ class CommandCenter(QMainWindow):
         self.select(self.chat)
         self.show_status("")
         self.chat.show_orb_result(response, recoverable=recoverable, citation=citation)
+
+    def show_selected_text(self, capture: Capture | None, active_key: str) -> None:
+        self.select(self.chat)
+        self.show_status("")
+        if self.selected_text is None:
+            from luma.gui.selected_text import SelectedTextPanel
+
+            self.selected_text = SelectedTextPanel(self.settings, self.surface)
+            self.selected_text.back_requested.connect(self._back_from_selection)
+            self.selected_text.shortcut_requested.connect(self.selection_shortcut_requested.emit)
+            self.selected_text.job_finished.connect(self.job_finished.emit)
+            layout = self.surface.layout()
+            assert isinstance(layout, QVBoxLayout)
+            layout.addWidget(self.selected_text, 1)
+        self.pages.hide()
+        self.selected_text.show_capture(capture)
+        self.selected_text.set_shortcut_active(active_key)
+        self.selected_text.show()
+        self.present()
+
+    def _back_from_selection(self) -> None:
+        self.dismiss_selected_text()
+        self.chat.question.setFocus(Qt.FocusReason.ShortcutFocusReason)
+
+    def dismiss_selected_text(self) -> None:
+        if self.selected_text is not None and not self.selected_text.isHidden():
+            self.selected_text.clear()
+            self.selected_text.hide()
+            self.pages.show()
+            self.reposition()
 
     def _appearance_settings(self) -> QWidget:
         page = QWidget()
@@ -411,12 +450,13 @@ class CommandCenter(QMainWindow):
 
     @property
     def busy(self) -> bool:
-        return any(panel.busy for panel in (
+        return (self.selected_text is not None and self.selected_text.busy) or any(panel.busy for panel in (
             self.converter, self.chat, self.pdf_converter, self.media, self.cloud, self.calendar, self.automations,
             self.files, self.privacy,
         ))
 
     def cancel_jobs(self) -> None:
+        self.dismiss_selected_text()
         self.chat.talk_button.setDown(False)
         self.voice_cancel_requested.emit()
         self.chat.cancel()
@@ -523,6 +563,7 @@ class CommandCenter(QMainWindow):
             self.voice_cancel_requested.emit()
 
     def hideEvent(self, event: QHideEvent) -> None:
+        self.dismiss_selected_text()
         self._cancel_held_voice()
         if self._stop_display_observer is not None:
             self._stop_display_observer()
@@ -531,7 +572,7 @@ class CommandCenter(QMainWindow):
         super().hideEvent(event)
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        restore_focus = self.isActiveWindow()
+        restore_focus = self.isActiveWindow() and (self.selected_text is None or self.selected_text.isHidden())
         super().closeEvent(event)
         self.dismissed.emit()
         parent = self.parentWidget()

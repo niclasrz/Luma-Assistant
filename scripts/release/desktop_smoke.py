@@ -304,6 +304,38 @@ def desktop_smoke(output: str) -> None:
         closed = not center.isVisible() and not center.surface.native
         window._show_command_center()
         reopened = center.isVisible() and center.material_backend == material_backend
+        center.show_selected_text(None, "")
+        selection = center.selected_text
+        selection_surface = (
+            selection is not None and selection.isVisible() and center.material_backend == material_backend
+            and not selection.shortcut_enabled.isChecked() and center.navigation.count() == 4
+        )
+        if selection is not None:
+            selection.passage.setPlainText("Synthetic selected-text fixture")
+        center.dismiss_selected_text()
+        selection_surface = bool(
+            selection_surface and selection is not None and selection.isHidden()
+            and not selection.passage.toPlainText() and center.pages.isVisible()
+        )
+        if sys.platform == "win32":
+            from luma.selection.windows import create_automation
+
+            automation, uia = create_automation()
+            selection_native = bool(automation) and uia.UIA_IsPasswordPropertyId == 30019 and uia.UIA_TextPatternId == 10014
+            del automation
+        elif sys.platform == "darwin":
+            from luma.selection.macos import MacSelection
+
+            ax = MacSelection().ax
+            value = ax.AXValueCreate(ax.kAXValueCFRangeType, (0, 5))
+            selection_native = ax.AXValueGetValue(value, ax.kAXValueCFRangeType, None) == (True, (0, 5))
+        else:
+            selection_native = True
+        if sys.platform in ("darwin", "win32"):
+            from luma.selection.shortcut import register
+
+            binding = register("J", lambda: None)
+            binding.close()
         source_heif = os.environ.get("LUMA_SMOKE_SOURCE_HEIF")
         if source_heif is None:
             heif_availability_matches = sys.platform != "darwin" or "HEIC" in heif_formats
@@ -333,6 +365,8 @@ def desktop_smoke(output: str) -> None:
             "compact_orb_panel": compact and closed and reopened and empty_assistant and long_response,
             "compact_controls_fit": assistant_controls_fit and calendar_controls_fit and converter_controls_fit,
             "accessible_material_switching": reduced_transparency and high_contrast,
+            "selected_text_surface": selection_surface,
+            "selected_text_native_binding": selection_native,
             "expected_native_material": sys.platform != "darwin"
             or center._display_options.high_contrast or center._display_options.reduce_transparency
             or material_backend == "NSGlassEffectView",

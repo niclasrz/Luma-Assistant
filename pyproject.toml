@@ -24,10 +24,12 @@ dependencies = [
     "keyring>=25.6,<26; sys_platform == 'darwin' or sys_platform == 'win32'",
     "tqdm>=4.66",
     "pyobjc-core>=12.2.2; sys_platform == 'darwin'",
+    "pyobjc-framework-ApplicationServices>=12.2.2; sys_platform == 'darwin'",
     "pyobjc-framework-AVFoundation>=12.2.2; sys_platform == 'darwin'",
     "pyobjc-framework-Cocoa>=12.2.2; sys_platform == 'darwin'",
     "pyobjc-framework-CoreLocation>=12.2.2; sys_platform == 'darwin'",
     "pyobjc-framework-Quartz>=12.2.2; sys_platform == 'darwin'",
+    "comtypes>=1.4.12,<2; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
