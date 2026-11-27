@@ -226,6 +226,13 @@ class SelectedTextPanel(QWidget):
         self._update_controls()
         self._expiry.start()
 
+    def prepare_summary(self) -> None:
+        self.action.setCurrentIndex(self.action.findData(Action.SUMMARIZE.value))
+        if self._capture.status is Status.OK:
+            self._run()
+        elif self._capture.status is Status.UNAVAILABLE:
+            self.status.setText("Return to the source and use the selected-text shortcut, or paste the paragraph here.")
+
     def focus_input(self) -> None:
         for widget in (self.approve, self.permission, self.action if self.passage.isReadOnly() else self.passage):
             if not widget.isHidden():

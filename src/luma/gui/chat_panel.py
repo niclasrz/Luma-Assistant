@@ -97,7 +97,9 @@ class LocalChatWorker(QThread):
                 next_update = now + 0.05
 
         try:
-            if self.cloud is None:
+            if route_command(self.question).intent is Intent.OPEN_FILE:
+                answer = process_command(self.question, source="text", stop_requested=self.isInterruptionRequested)
+            elif self.cloud is None:
                 answer = local_chat_reply(
                     self.question, self.history, on_text=queue_text,
                     on_model_notice=self.model_notice.emit,
@@ -132,6 +134,7 @@ class ChatPanel(QWidget):
     """A deliberately small chat surface; no hidden cloud requests."""
 
     job_finished = Signal()
+    response_started = Signal()
     response_completed = Signal(bool)
     recover_file = Signal()
     talk_pressed = Signal()
@@ -501,14 +504,14 @@ class ChatPanel(QWidget):
         if self.open_tool is not None and intent in (
             Intent.OPEN_CONVERTER, Intent.OPEN_CALENDAR, Intent.CLIPBOARD_HEIC,
             Intent.CLIPBOARD_SEARCH, Intent.CLIPBOARD_PAUSE, Intent.CLIPBOARD_RESUME, Intent.SCREEN, Intent.WINDOW,
-            Intent.DIAGNOSTICS, Intent.MAINTENANCE,
+            Intent.DIAGNOSTICS, Intent.MAINTENANCE, Intent.SELECTED_SUMMARY,
         ):
             self.status.setText(process_command(text, on_tool_opened=self.open_tool))
             self.question.clear()
             return
         cloud = None
         provider = self.reply_source.currentData()
-        if isinstance(provider, CloudProvider) and calculation_reply(text) is None:
+        if intent is not Intent.OPEN_FILE and isinstance(provider, CloudProvider) and calculation_reply(text) is None:
             try:
                 cloud = CloudConfig(provider, str(self.settings.value(model_setting(provider), "")))
             except ValueError:
@@ -559,6 +562,7 @@ class ChatPanel(QWidget):
         worker.text_ready.connect(self._stream_text)
         worker.model_notice.connect(self._show_model_notice)
         worker.answer_ready.connect(self._answer)
+        self.response_started.emit()
         worker.failed.connect(self._error)
         worker.finished.connect(self._finished)
         worker.finished.connect(worker.deleteLater)

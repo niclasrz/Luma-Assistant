@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, Signal, Slot
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QImage, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -114,12 +114,22 @@ class ImageConversionWorker(QThread):
                     preserve_exif=self.preserve_exif,
                     stop_requested=self.isInterruptionRequested,
                 )
+                if isinstance(source, ClipboardImage) and self.output_format == "HEIC":
+                    from luma.converter.heif import read_heif
+
+                    with read_heif(result.output) as decoded:
+                        verified = decoded.size == (result.width, result.height)
+                    output_size = result.output.stat().st_size
+                    if not verified or not output_size or output_size != result.output_bytes:
+                        raise ConversionError("Luma could not verify the HEIC export. Inspect the output folder.")
+                    self.progress.emit(f"Saved verified HEIC · {result.output.absolute()} · {output_size:,} bytes")
+                else:
+                    self.progress.emit(
+                        f"{source.name} → {result.output.name} "
+                        f"({result.source_bytes / 1_000_000:.2f} → "
+                        f"{result.output_bytes / 1_000_000:.2f} MB, {result.width} × {result.height} px)"
+                    )
                 successful += 1
-                self.progress.emit(
-                    f"{source.name} → {result.output.name} "
-                    f"({result.source_bytes / 1_000_000:.2f} → "
-                    f"{result.output_bytes / 1_000_000:.2f} MB, {result.width} × {result.height} px)"
-                )
                 for notice in result.notices:
                     self.progress.emit(f"{source.name}: {notice}")
             except InterruptedError:
@@ -193,6 +203,7 @@ class ImageConverterPanel(QWidget):
 
     job_finished = Signal()
     task_completed = Signal(bool)
+    conversion_progress = Signal(int, int)
     paste_image_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -494,11 +505,17 @@ class ImageConverterPanel(QWidget):
         self.progress_bar.setValue(0)
         self.progress_bar.setVisible(True)
         worker.progress.connect(self._log)
-        worker.file_finished.connect(self.progress_bar.setValue)
+        worker.file_finished.connect(self._on_conversion_progress)
         worker.completed.connect(self.task_completed)
         worker.finished.connect(self._worker_finished)
         worker.finished.connect(worker.deleteLater)
+        self.conversion_progress.emit(0, len(sources))
         worker.start()
+
+    @Slot(int)
+    def _on_conversion_progress(self, completed: int) -> None:
+        self.progress_bar.setValue(completed)
+        self.conversion_progress.emit(completed, self.progress_bar.maximum())
 
     def cancel(self) -> None:
         if self.preview_worker is not None:

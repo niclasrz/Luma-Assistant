@@ -6,7 +6,9 @@ import logging
 import sqlite3
 import sys
 from datetime import datetime
+from importlib import import_module
 from pathlib import Path
+from time import monotonic
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPoint, Qt, QTimer, Signal, Slot
@@ -41,6 +43,7 @@ from luma.gui.orb import OrbState, OrbWidget
 from luma.gui.orb_reply import OrbReply, display_number
 from luma.gui.response_view import ResponseDialog
 from luma.gui.setup import SetupDialog
+from luma.gui.status_pill import PILL_ENABLED, Source, Status, StatusPill
 from luma.gui.typography import install_typography
 from luma.gui.voice_worker import FileOpenWorker
 from luma.gui.window_settings import RESPONSE_DURATIONS, WindowSettings
@@ -50,6 +53,7 @@ from luma.paths import APPLICATION_NAME, database_path, resource_path
 from luma.search.catalog import configured
 from luma.search.matcher import FileSearch
 from luma.selection import SHORTCUT_KEY
+from luma.selection.shortcut import PANEL_SHORTCUT
 
 if TYPE_CHECKING:
     from luma.diagnostics.power import KeepAwake
@@ -69,6 +73,7 @@ class LumaWindow(QMainWindow):
 
     selection_invoked = Signal()
     keep_awake_changed = Signal(object, str)
+    panel_invoked = Signal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -82,12 +87,20 @@ class LumaWindow(QMainWindow):
         self._selection_worker: CaptureWorker | None = None
         self._desktop_worker: DesktopJob | None = None
         self._desktop_report = False
+        self._desktop_voice = False
+        self._summary_capture = False
+        self._summary_until = 0.0
         self._power: KeepAwake | None = None
+        self._notch: StatusPill | None = None
         self._windows: WindowManager | None = None
         self._selection_shortcut: Shortcut | None = None
+        self._panel_shortcut: Shortcut | None = None
+        self._panel_key = ""
+        self._panel_shortcut_failed = False
         self._selection_key = ""
         self._selection_shortcut_failed = False
         self.selection_invoked.connect(self._capture_selected_text, Qt.ConnectionType.QueuedConnection)
+        self.panel_invoked.connect(self._open_global_panel, Qt.ConnectionType.QueuedConnection)
         # Publish GUI-thread requests immediately and queue timer-thread notifications.
         self.keep_awake_changed.connect(self._power_status)
         application = QApplication.instance()
@@ -108,7 +121,9 @@ class LumaWindow(QMainWindow):
         self.window_settings = WindowSettings()
         self.feedback = InteractionFeedback(self.window_settings.settings, self)
         self.feedback.shutdown_finished.connect(self._on_center_job_finished)
+        self.feedback.preferences_changed.connect(self._configure_notch)
         self.automations.task_completed.connect(self._on_task_completed)
+        self.automations.task_completed.connect(self._notch_automation_completed)
         self.automations.reminder.connect(self._show_reminder)
         preferences = self.window_settings.load()
         self.response_seconds = preferences.response_seconds
@@ -127,6 +142,9 @@ class LumaWindow(QMainWindow):
         saved_shortcut = self.window_settings.settings.value(SHORTCUT_KEY, "", type=str)
         if isinstance(saved_shortcut, str) and saved_shortcut:
             self._set_selection_shortcut(saved_shortcut)
+        saved_panel = self.window_settings.settings.value(PANEL_SHORTCUT, "", type=str)
+        if isinstance(saved_panel, str) and saved_panel:
+            self._set_panel_shortcut(saved_panel)
         # Reconcile device selection if startup detects a disconnected microphone.
         if self.context_menu.microphone_name != self.manager.microphone_name:
             self._set_microphone(self.context_menu.microphone_name)
@@ -184,6 +202,17 @@ class LumaWindow(QMainWindow):
         elif not self._closing:
             QMessageBox.warning(self, "Luma panel unavailable", "Luma could not open its local conversation storage.")
 
+    @Slot()
+    def _open_global_panel(self) -> None:
+        if self._closing:
+            return
+        if sys.platform == "darwin":
+            try:
+                import_module("AppKit").NSApplication.sharedApplication().activate()
+            except (ImportError, AttributeError, RuntimeError):
+                pass
+        self._show_command_center()
+
     def _ensure_command_center(self) -> CommandCenter | None:
         if self._closing:
             return None
@@ -205,30 +234,124 @@ class LumaWindow(QMainWindow):
             self._command_center.voice_cancel_requested.connect(self._cancel_desktop_action)
             self._command_center.desktop_action_requested.connect(self._start_desktop_action)
             self._command_center.chat.response_completed.connect(self._on_chat_completed)
+            self._command_center.appearance_changed.connect(self._configure_notch)
+            if sys.platform == "darwin":
+                self._bind_notch_sources(self._command_center)
             for panel in (self._command_center.converter, self._command_center.pdf_converter, self._command_center.media):
                 panel.task_completed.connect(self._on_task_completed)
             self._command_center.dismissed.connect(self._dismiss_response)
+            self._command_center.dismissed.connect(self._cancel_selection_summary)
             self._command_center.recover_file.connect(self._recover_file)
             self._command_center.selection_shortcut_requested.connect(self._set_selection_shortcut)
+            self._command_center.selection_summary_requested.connect(self._summarize_typed_selection)
+            self._command_center.panel_shortcut_requested.connect(self._set_panel_shortcut)
+            self._command_center.set_panel_shortcut(self._panel_key, self._panel_shortcut_failed)
         return self._command_center
+
+    def _bind_notch_sources(self, center: CommandCenter) -> None:
+        center.chat.response_started.connect(self._notch_chat_started)
+        center.chat.job_finished.connect(lambda: self._finish_notch("chat", only_active=True))
+        self._bind_conversion_notch("image", center.converter)
+        self._bind_conversion_notch("pdf", center.pdf_converter)
+        self._bind_conversion_notch("media", center.media)
+
+    def _bind_conversion_notch(self, source: Source, panel) -> None:
+        panel.conversion_progress.connect(lambda done, total: self._begin_notch(source, Status.CONVERTING, done, total))
+        panel.task_completed.connect(
+            lambda success: self._finish_notch(source, Status.CONVERTED if success else Status.ERROR, only_active=True),
+        )
+        panel.job_finished.connect(lambda: self._finish_notch(source, only_active=True))
+
+    @Slot()
+    def _configure_notch(self) -> None:
+        if sys.platform != "darwin":
+            return
+        enabled = (
+            not self._closing and QApplication.platformName() == "cocoa"
+            and self.window_settings.settings.value(PILL_ENABLED, False, type=bool) is True
+            and not self.feedback.enabled("quiet")
+        )
+        if not enabled:
+            self._close_notch()
+            return
+        if self._notch is None:
+            try:
+                from luma.gui.macos_notch import MacNotch
+
+                renderer = MacNotch(self, self.window_settings.settings, self._refresh_notch, self._clear_notch)
+            except (ImportError, AttributeError, RuntimeError):
+                logging.getLogger(__name__).debug("The macOS status overlay is unavailable", exc_info=True)
+                return
+            self._notch = StatusPill(renderer, self)
+        else:
+            self._refresh_notch()
+
+    def _refresh_notch(self) -> None:
+        if self._notch is not None:
+            self._notch.refresh()
+
+    def _clear_notch(self) -> None:
+        if self._notch is not None:
+            self._notch.clear()
+
+    def _close_notch(self) -> None:
+        if self._notch is not None:
+            self._notch.close()
+            self._notch.deleteLater()
+            self._notch = None
+
+    def _begin_notch(self, source: Source, status: Status, done: int = 0, total: int = 0) -> None:
+        if self._notch is not None and not self._closing:
+            self._notch.begin(source, status, done, total)
+
+    def _finish_notch(self, source: Source, status: Status | None = None, *, only_active: bool = False) -> None:
+        if self._notch is not None and not self._closing:
+            self._notch.finish(source, status, only_active=only_active)
+
+    @Slot()
+    def _notch_chat_started(self) -> None:
+        self._begin_notch("chat", Status.THINKING)
+
+    @Slot(bool)
+    def _notch_automation_completed(self, success: bool) -> None:
+        self._finish_notch("automation", Status.AUTOMATION if success else Status.ERROR)
+
+    @Slot(str)
+    def _set_panel_shortcut(self, key: str) -> None:
+        if self._closing:
+            return
+        from luma.selection.shortcut import register
+
+        try:
+            if key != self._panel_key:
+                replacement = register(key, self.panel_invoked.emit, purpose="panel") if key else None
+                if self._panel_shortcut is not None:
+                    self._panel_shortcut.close()
+                self._panel_shortcut, self._panel_key = replacement, key
+            self._panel_shortcut_failed = False
+        except (OSError, ValueError, ImportError):
+            self._panel_shortcut_failed = True
+        self.window_settings.settings.setValue(PANEL_SHORTCUT, self._panel_key)
+        if self._command_center is not None:
+            self._command_center.set_panel_shortcut(self._panel_key, self._panel_shortcut_failed)
 
     @Slot(str)
     def _set_selection_shortcut(self, key: str) -> None:
-        if self._selection_worker is not None:
-            self._selection_worker.requestInterruption()
-        if self._selection_shortcut is not None:
-            self._selection_shortcut.close()
-            self._selection_shortcut = None
-        self._selection_key = ""
-        self._selection_shortcut_failed = False
-        if key and not self._closing:
-            from luma.selection.shortcut import register
+        if self._closing:
+            return
+        from luma.selection.shortcut import register
 
-            try:
-                self._selection_shortcut = register(key, self.selection_invoked.emit)
-                self._selection_key = key
-            except (OSError, ValueError, ImportError):
-                self._selection_shortcut_failed = True
+        try:
+            if key != self._selection_key:
+                replacement = register(key, self.selection_invoked.emit) if key else None
+                if self._selection_worker is not None:
+                    self._selection_worker.requestInterruption()
+                if self._selection_shortcut is not None:
+                    self._selection_shortcut.close()
+                self._selection_shortcut, self._selection_key = replacement, key
+            self._selection_shortcut_failed = False
+        except (OSError, ValueError, ImportError):
+            self._selection_shortcut_failed = True
         self.window_settings.settings.setValue(SHORTCUT_KEY, self._selection_key)
         panel = self._command_center.selected_text if self._command_center is not None else None
         if panel is not None:
@@ -237,11 +360,38 @@ class LumaWindow(QMainWindow):
                 panel.status.setText("The shortcut is unavailable. Choose another chord, or paste a passage.")
 
     @Slot()
+    def _summarize_typed_selection(self) -> None:
+        # Typing in the assistant changes the foreground app. Reacquire the
+        # selection only on a new explicit shortcut press in the source app.
+        self._summary_until = monotonic() + 60
+        self._show_selected_text(summarize=True)
+
+    @Slot()
+    def _cancel_selection_summary(self) -> None:
+        self._summary_until = 0
+        if self._summary_capture and self._selection_worker is not None:
+            self._selection_worker.requestInterruption()
+
+    @Slot()
     def _capture_selected_text(self) -> None:
-        if self._closing or self._selection_worker is not None or not self._selection_key:
+        if not self._selection_key:
+            return
+        self._start_selection_capture(summarize=monotonic() < self._summary_until)
+
+    def _start_selection_capture(self, *, summarize: bool) -> None:
+        if self._closing or self._selection_worker is not None:
             return
         from luma.gui.selected_text import CaptureWorker, approved_apps
 
+        self._summary_until = 0
+        self._summary_capture = summarize
+        if sys.platform == "win32":
+            # First import initializes COM on the GUI thread. The worker uses its own MTA.
+            try:
+                import_module("comtypes")
+            except (ImportError, OSError, RuntimeError):
+                self._show_selected_text(summarize=summarize)
+                return
         worker = CaptureWorker(approved_apps(self.window_settings.settings), self)
         self._selection_worker = worker
         worker.completed.connect(self._selection_captured)
@@ -252,26 +402,31 @@ class LumaWindow(QMainWindow):
     @Slot(object)
     def _selection_captured(self, capture: Capture) -> None:
         if self._selection_worker is not None and not self._selection_worker.isInterruptionRequested():
-            self._show_selected_text(capture)
+            self._show_selected_text(capture, summarize=self._summary_capture)
 
     @Slot()
     def _selection_finished(self) -> None:
         self._selection_worker = None
+        self._summary_capture = False
         self._on_center_job_finished()
 
-    def _show_selected_text(self, capture: Capture | None = None) -> None:
+    def _show_selected_text(self, capture: Capture | None = None, *, summarize: bool = False) -> None:
         if capture is None and self._selection_worker is not None:
             self._selection_worker.requestInterruption()
         center = self._ensure_command_center()
         if center is not None:
             self.reply.hide()
-            center.show_selected_text(capture, self._selection_key)
+            center.show_selected_text(capture, self._selection_key, summarize=summarize)
             if self._selection_shortcut_failed and center.selected_text is not None:
                 center.selected_text.status.setText("The shortcut is unavailable. Choose another chord, or paste a passage.")
 
     def _on_tool_requested(self, tool: str) -> None:
+        if tool == "selected-summary":
+            self._return_to_idle()
+            self._start_selection_capture(summarize=True)
+            return
         if tool.startswith(("window:", "diagnostics:")):
-            self._start_desktop_action(tool)
+            self._start_desktop_action(tool, voice=True)
             return
         if (tool in ("converter", "calendar", "calendar-tomorrow")
                 or tool.startswith(("clipboard-", "screen-", "maintenance-"))) and not self._closing:
@@ -283,7 +438,7 @@ class LumaWindow(QMainWindow):
                 center.present(activate=False)
 
     @Slot(str)
-    def _start_desktop_action(self, tool: str) -> None:
+    def _start_desktop_action(self, tool: str, *, voice: bool = False) -> None:
         from luma.gui.desktop_job import DesktopJob
 
         if self._closing:
@@ -297,6 +452,8 @@ class LumaWindow(QMainWindow):
                 self._display_result("That system action is unavailable.")
                 return
             if measurement.kind in {"keep", "stop"}:
+                if voice:
+                    self._finish_notch("voice")
                 self._request_power(measurement.kind == "keep", measurement.seconds)
                 return
             from luma.diagnostics.measure import report
@@ -318,8 +475,11 @@ class LumaWindow(QMainWindow):
                 return manager.execute(request, cancelled)
         if self._desktop_worker is not None:
             self._display_result("Wait for the current desktop action to finish.")
+            if voice:
+                self._finish_notch("voice", Status.ERROR)
             return
         self._desktop_report = diagnostic
+        self._desktop_voice = voice
         worker = DesktopJob(operation, self)
         self._desktop_worker = worker
         worker.completed.connect(self._desktop_result)
@@ -337,6 +497,8 @@ class LumaWindow(QMainWindow):
                 and center.is_selected(center.chat)):
             center.chat.show_orb_result(result, recoverable=False, heading="System diagnostics")
         self.feedback.play(Cue.ERROR if error else Cue.TASK)
+        if self._desktop_voice:
+            self._finish_notch("voice", Status.ERROR if error else Status.READY)
         if error == "accessibility" and sys.platform == "darwin":
             from luma.window_management.macos import request_permission
 
@@ -385,6 +547,7 @@ class LumaWindow(QMainWindow):
             text = "Keep Awake · " + datetime.fromtimestamp(deadline).strftime("%H:%M")
             self.keep_awake_label.setText(text)
             self.keep_awake_label.show()
+        self._finish_notch("power", Status.AWAKE if deadline is not None else Status.AWAKE_ENDED)
         if message:
             self._display_result(message)
             self.feedback.play(Cue.TASK if deadline is None else Cue.ERROR)
@@ -398,10 +561,13 @@ class LumaWindow(QMainWindow):
     def _cancel_desktop_action(self) -> None:
         if self._desktop_worker is not None:
             self._desktop_worker.requestInterruption()
+            if self._desktop_voice:
+                self._finish_notch("voice")
 
     @Slot()
     def _desktop_finished(self) -> None:
         self._desktop_worker = None
+        self._desktop_voice = False
         self._on_center_job_finished()
 
     def _show_screen_understanding(self) -> None:
@@ -412,6 +578,7 @@ class LumaWindow(QMainWindow):
     def _start_services(self):
         if self._closing:
             return
+        self._configure_notch()
         self.feedback.play(Cue.STARTUP)
         if not configured(self.index_manager.db_path):
             self._show_setup()
@@ -668,6 +835,7 @@ class LumaWindow(QMainWindow):
     def _on_wake_detected(self) -> None:
         self.feedback.stop()
         self.feedback.play(Cue.WAKE)
+        self._finish_notch("voice", Status.WAKE)
 
     def _on_listening_started(self) -> None:
         self._file_recovery = None
@@ -677,6 +845,7 @@ class LumaWindow(QMainWindow):
             self._file_dialog.status.setText("Listening for your selection…")
         self._dismiss_response()
         self.orb.set_state(OrbState.LISTENING)
+        self._begin_notch("voice", Status.LISTENING)
         self.feedback.capture_active(True)
         self.feedback.play(Cue.LISTENING)
         if self._command_center is not None and self._command_center.isVisible():
@@ -685,6 +854,7 @@ class LumaWindow(QMainWindow):
     def _on_processing_started(self) -> None:
         self.feedback.capture_active(False)
         self.orb.set_state(OrbState.PROCESSING)
+        self._begin_notch("voice", Status.THINKING)
         self.show_status("Transcribing...")
 
     def _on_transcript_ready(self, _transcript: str) -> None:
@@ -693,6 +863,7 @@ class LumaWindow(QMainWindow):
     def _on_result_ready(self, result: str) -> None:
         source = self.manager.result_citation if self.sender() is self.manager else None
         self._display_result(result, citation=source)
+        self._finish_notch("voice", Status.READY, only_active=True)
         if not self._closing:
             self.feedback.play(Cue.RESPONSE)
 
@@ -738,12 +909,15 @@ class LumaWindow(QMainWindow):
             self._return_to_idle()
             return
         self._display_result(error)
+        self._finish_notch("voice", Status.ERROR)
 
     def _on_wake_word_error(self, error: str) -> None:
         self._display_result(error)
+        self._finish_notch("voice", Status.ERROR)
         self.feedback.play(Cue.ERROR)
 
     def _on_chat_completed(self, success: bool) -> None:
+        self._finish_notch("chat", Status.READY if success else Status.ERROR)
         if not self._closing:
             self.feedback.play(Cue.RESPONSE if success else Cue.ERROR)
 
@@ -793,6 +967,7 @@ class LumaWindow(QMainWindow):
             self._return_to_idle()
 
     def _return_to_idle(self) -> None:
+        self._finish_notch("voice")
         self.feedback.capture_active(False)
         self.orb.set_state(OrbState.IDLE)
         self.reply.hide()
@@ -806,12 +981,16 @@ class LumaWindow(QMainWindow):
                 QMessageBox.information(self, "Model installation", "Wait for the model download to finish before quitting.")
                 return
         self._closing = True
+        self._close_notch()
         self._cancel_desktop_action()
         if self._power is not None:
             self._power.shutdown()
         if self._selection_shortcut is not None:
             self._selection_shortcut.close()
             self._selection_shortcut = None
+        if self._panel_shortcut is not None:
+            self._panel_shortcut.close()
+            self._panel_shortcut = None
         if self._selection_worker is not None:
             self._selection_worker.requestInterruption()
         self.automations.shutdown()

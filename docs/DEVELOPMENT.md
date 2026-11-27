@@ -55,7 +55,13 @@ For native permissions, implement `Permission.status()` and `Permission.request(
 
 New command log records include intent, outcome, timing and error codes. Raw input, targets and inference exception details are omitted by default. Existing log records are retained.
 
+## Command entry
+
+Use the existing Assistant input or voice for utility commands. Under **Settings → Appearance**, **Open Luma globally** registers only the chosen chord. A conflict leaves the previous chord working. The application menu remains an alternative when global registration is unavailable.
+
 ## Selected text
+
+Say **Summarize this selected paragraph** while the source app is focused. Luma checks the same app and OS permissions as the selected-text shortcut, then summarizes on-device. Typing that command opens the selected-text panel and prepares the action for the next shortcut press within 60 seconds. A pasted paragraph requires **Run on-device**.
 
 Open **Selected Text** from the Luma or orb menu to paste a passage or enable its global shortcut. Choose an available shortcut and approve each supported source app before capture. macOS also needs the Accessibility grant for the Luma process. Capture is limited to supported focused text controls in TextEdit, Safari and Chrome on macOS, or Notepad, Edge and Chrome installed in standard system locations on Windows. Unsupported controls can use manual paste. Protected fields are blocked.
 
@@ -108,6 +114,12 @@ Choose a specific local folder inside your home directory for each review. File-
 Select individual files, preview exact source and destination names, then approve the move. Each batch covers up to 50 files and stops before its next move on cancellation. Downloads groups items into Images, Documents, Archives, Videos, Audio and Other. Cleanup moves selected files to a recovery folder on the same volume and immediately frees zero bytes. **Review undo** shows the latest restorable batch in a folder you approve again. **Open recovery folder** lets you review staged items in Finder or Explorer and use the system Trash or Recycle Bin yourself. Luma writes its execution journal locally. Undo also protects any file that now occupies the original name.
 
 Luma excludes protected, hidden, incomplete, hard-linked and symlinked files and known cloud-backed locations, placeholders or reparse points. Other fully local sync providers can be indistinguishable from ordinary folders. Recent writes and files locked by applications that enforce locking can also block moves. The preview shows exact names and stale entries are skipped.
+
+## macOS notch status overlay
+
+Enable **Notch status overlay** in **Settings → Appearance**. The pill follows the orb’s display and sits below the menu bar. Enable **Show on displays without a notch** to use it at the top of a notchless display. Quiet mode hides it, and Windows retains the orb and compact panel.
+
+The pill can show listening, thinking, conversion progress, completion, errors and Keep Awake. It uses fixed captions and bounded conversion counts. Screenshots and screen sharing may include the pill, so answers, error details, paths, transcripts and captured content stay in the original Luma surfaces. The pill never accepts mouse or keyboard input. It hides in fullscreen and stops its fullscreen guard when hidden.
 
 ## Build a local macOS package
 

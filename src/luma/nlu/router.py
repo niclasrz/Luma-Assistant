@@ -51,6 +51,11 @@ def route_command(text: str) -> Command:
         "wandle das kopierte bild in heic um",
     }:
         return Command(Intent.CLIPBOARD_HEIC)
+    if tool_request in {
+        "summarize this selected paragraph", "summarize this selected text", "summarize the selection",
+        "fasse den ausgewählten absatz zusammen", "fasse den ausgewählten text zusammen",
+    }:
+        return Command(Intent.SELECTED_SUMMARY)
     screen = {
         "extract the text from this screenshot": "extract", "extract text from this screenshot": "extract",
         "capture screen": "extract", "screen capture": "extract",

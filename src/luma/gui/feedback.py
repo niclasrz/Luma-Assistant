@@ -60,6 +60,7 @@ def write_tone(path: Path, cue: Cue) -> None:
 
 class InteractionFeedback(QObject):
     shutdown_finished = Signal()
+    preferences_changed = Signal()
 
     def __init__(self, settings: QSettings, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -151,6 +152,7 @@ class InteractionFeedback(QObject):
             sound.play()
 
     def settings_changed(self) -> None:
+        self.preferences_changed.emit()
         if self._sound is None:
             return
         self._sound.setVolume(self.volume / 100)

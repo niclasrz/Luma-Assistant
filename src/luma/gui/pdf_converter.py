@@ -79,6 +79,7 @@ class PdfExportWorker(QThread):
 class PdfConverterPanel(QWidget):
     job_finished = Signal()
     task_completed = Signal(bool)
+    conversion_progress = Signal(int, int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -182,6 +183,7 @@ class PdfConverterPanel(QWidget):
         worker.result.connect(self.status.setText)
         worker.completed.connect(self.task_completed)
         worker.progress.connect(self._on_progress)
+        self.conversion_progress.emit(0, 0)
         worker.finished.connect(self._finished)
         worker.finished.connect(worker.deleteLater)
         worker.start()
@@ -189,6 +191,7 @@ class PdfConverterPanel(QWidget):
     def _on_progress(self, page: int, total: int) -> None:
         self.progress.setRange(0, total)
         self.progress.setValue(page)
+        self.conversion_progress.emit(page, total)
 
     def cancel(self) -> None:
         if self.worker is not None and self.stop.isEnabled():

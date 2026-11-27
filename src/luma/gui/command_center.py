@@ -60,10 +60,12 @@ from luma.gui.panel_position import anchored_panel
 from luma.gui.panel_style import PANEL_CORNER_RADIUS, PanelColors, PanelSurface
 from luma.gui.pdf_converter import PdfConverterPanel
 from luma.gui.privacy_settings import PrivacySettings
+from luma.gui.status_pill import PILL_ENABLED, PILL_WITHOUT_NOTCH
 from luma.knowledge import Citation
 from luma.maintenance import COMMANDS
 from luma.memory.personal import PersonalMemory
 from luma.paths import application_settings
+from luma.selection.shortcut import PANEL_KEYS, PANEL_SHORTCUT
 
 if TYPE_CHECKING:
     from luma.gui.clipboard_history import ClipboardHistoryPanel
@@ -123,11 +125,14 @@ class PanelGroup(QWidget):
 
 class CommandCenter(QMainWindow):
     job_finished = Signal()
+    appearance_changed = Signal()
     desktop_action_requested = Signal(str)
     dismissed = Signal()
     recover_file = Signal()
     voice_cancel_requested = Signal()
     selection_shortcut_requested = Signal(str)
+    selection_summary_requested = Signal()
+    panel_shortcut_requested = Signal(str)
 
     def __init__(
         self, parent: QWidget | None = None, *, automations: AutomationManager | None = None,
@@ -145,6 +150,8 @@ class CommandCenter(QMainWindow):
         self.setWindowTitle("Luma Assistant")
         self.setAccessibleName("Luma Assistant panel")
         self.settings = application_settings()
+        self.panel_shortcut: QComboBox | None = None
+        self.panel_shortcut_status: QLabel | None = None
         self.feedback = feedback
         self.anchor = anchor
         self._layout_screen: QScreen | None = None
@@ -368,7 +375,9 @@ class CommandCenter(QMainWindow):
         self.show_status("")
         self.chat.show_orb_result(response, recoverable=recoverable, citation=citation)
 
-    def show_selected_text(self, capture: Capture | None, active_key: str) -> None:
+    def show_selected_text(
+        self, capture: Capture | None, active_key: str, *, summarize: bool = False,
+    ) -> None:
         self.select(self.chat)
         self.show_status("")
         if self.selected_text is None:
@@ -386,6 +395,8 @@ class CommandCenter(QMainWindow):
         self.selected_text.set_shortcut_active(active_key)
         self.selected_text.show()
         self.present()
+        if summarize:
+            self.selected_text.prepare_summary()
 
     def _back_from_selection(self) -> None:
         self.dismiss_selected_text()
@@ -529,9 +540,46 @@ class CommandCenter(QMainWindow):
         self.theme.setCurrentText(chosen if chosen in ("System", "Light", "Dark") else "System")
         self.theme.currentTextChanged.connect(self._save_theme)
         form.addRow("Color theme", self.theme)
+        platform = QGuiApplication.platformName()
+        if platform in {"cocoa", "windows"}:
+            shortcut = self.panel_shortcut = QComboBox()
+            shortcut.setAccessibleName("Global Open Luma shortcut")
+            shortcut.addItem("Off", "")
+            prefix = "⌘⇧" if platform == "cocoa" else "Ctrl+Shift+"
+            for key in PANEL_KEYS:
+                shortcut.addItem(prefix + key, key)
+            saved = self.settings.value(PANEL_SHORTCUT, "", type=str)
+            shortcut.setCurrentIndex(max(0, shortcut.findData(saved)))
+            shortcut.activated.connect(lambda _index: self.panel_shortcut_requested.emit(shortcut.currentData()))
+            form.addRow("Open Luma globally", shortcut)
+            self.panel_shortcut_status = QLabel("That shortcut is unavailable. Choose another.")
+            self.panel_shortcut_status.setWordWrap(True)
+            self.panel_shortcut_status.hide()
+            form.addRow(self.panel_shortcut_status)
+        if QGuiApplication.platformName() == "cocoa":
+            overlay = QCheckBox("Notch status overlay")
+            fallback = QCheckBox("Show on displays without a notch")
+            overlay.setToolTip("Show brief status captions. Quiet mode hides the overlay.")
+            overlay.setChecked(self.settings.value(PILL_ENABLED, False, type=bool) is True)
+            fallback.setChecked(self.settings.value(PILL_WITHOUT_NOTCH, False, type=bool) is True)
+            fallback.setEnabled(overlay.isChecked())
+            overlay.toggled.connect(fallback.setEnabled)
+            overlay.toggled.connect(lambda value: self._save_overlay_option(PILL_ENABLED, value))
+            fallback.toggled.connect(lambda value: self._save_overlay_option(PILL_WITHOUT_NOTCH, value))
+            form.addRow(overlay)
+            form.addRow(fallback)
         layout.addLayout(form)
         layout.addStretch()
         return page
+
+    def set_panel_shortcut(self, key: str, failed: bool) -> None:
+        if self.panel_shortcut is not None and self.panel_shortcut_status is not None:
+            self.panel_shortcut.setCurrentIndex(max(0, self.panel_shortcut.findData(key)))
+            self.panel_shortcut_status.setVisible(failed)
+
+    def _save_overlay_option(self, key: str, enabled: bool) -> None:
+        self.settings.setValue(key, enabled)
+        self.appearance_changed.emit()
 
     def _transcription_settings(self) -> QWidget:
         page = QWidget()
@@ -637,6 +685,8 @@ class CommandCenter(QMainWindow):
     def open_tool(self, tool: str) -> None:
         if tool.startswith(("window:", "diagnostics:")):
             self.desktop_action_requested.emit(tool)
+        elif tool == "selected-summary":
+            self.selection_summary_requested.emit()
         elif tool == "converter":
             self.select(self.converter)
             self._clipboard_heic = False
@@ -679,6 +729,7 @@ class CommandCenter(QMainWindow):
     def _save_theme(self, value: str) -> None:
         self.settings.setValue("command_center_theme", value)
         self._apply_theme()
+        self.appearance_changed.emit()
 
     def changeEvent(self, event: QEvent) -> None:
         super().changeEvent(event)

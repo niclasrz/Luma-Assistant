@@ -178,6 +178,14 @@ def _command_registry(
         return ActionResult("Choose a screen source or image in Luma.", True, log=False)
 
     registry.register(Capability(Intent.SCREEN, "Open screen understanding"), screen)
+
+    def selected_summary(_item: ActionRequest) -> ActionResult:
+        if on_tool_opened is None:
+            return ActionResult("Open the Luma desktop panel to summarize a selection.", False, "ui_unavailable", log=False)
+        on_tool_opened("selected-summary")
+        return ActionResult("Opened the on-device selection tool.", True, log=False)
+
+    registry.register(Capability(Intent.SELECTED_SUMMARY, "Summarize explicitly selected text"), selected_summary)
     def window(item: ActionRequest) -> ActionResult:
         if on_tool_opened is None:
             return ActionResult("Open Luma's desktop panel to manage windows.", False, "ui_unavailable", log=False)

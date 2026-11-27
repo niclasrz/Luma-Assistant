@@ -5,6 +5,10 @@ PYTHON="${LUMA_PYTHON:-.venv/bin/python}"
 [[ $# -eq 0 || ( $# -eq 1 && "$1" == --local ) ]] || { echo "Usage: $0 [--local]" >&2; exit 1; }
 [[ "$(uname -m)" == arm64 ]] || { echo 'An Apple Silicon host is required.' >&2; exit 1; }
 if [[ "${1:-}" != --local ]]; then
+    if [[ -n "$(git status --porcelain)" ]]; then
+        echo "Distribution builds require a clean checkout." >&2
+        exit 1
+    fi
     : "${LUMA_SIGNING_IDENTITY:?Set a valid Developer ID Application identity, or use --local for an ad-hoc test build}"
     [[ "$LUMA_SIGNING_IDENTITY" == 'Developer ID Application: '* ]] || { echo 'Developer ID Application required' >&2; exit 1; }
     security find-identity -v -p codesigning | grep -F "\"$LUMA_SIGNING_IDENTITY\"" >/dev/null

@@ -29,7 +29,7 @@ def desktop_smoke(output: str) -> None:
     from luma.converter.images import convert_image
     from luma.core.command import Intent
     from luma.documents import read_document
-    from luma.gui import clipboard_history
+    from luma.gui import clipboard_history, selected_text
     from luma.gui import window as desktop
     from luma.gui.display_options import DisplayOptions
     from luma.gui.feedback import Cue, write_tone
@@ -39,6 +39,7 @@ def desktop_smoke(output: str) -> None:
     from luma.maintenance.scope import Scope
     from luma.memory.conversations import ConversationStore
     from luma.search.catalog import save_folders
+    from luma.selection import Capture, Source, Status
     from luma.window_management import adapter
 
     app = QApplication([])
@@ -346,7 +347,29 @@ def desktop_smoke(output: str) -> None:
             from luma.selection.shortcut import register
 
             binding = register("J", lambda: None)
-            binding.close()
+            try:
+                command_binding = register("L", lambda: None, purpose="panel")
+                command_binding.close()
+            finally:
+                binding.close()
+        summary_source = Source("synthetic.editor", "Test Editor", 1)
+        settings.setValue(selected_text.APPROVALS_KEY, [summary_source.identifier])
+        captured = Capture(Status.OK, "Disposable selected paragraph", summary_source)
+        with patch.object(selected_text, "capture_selection", return_value=captured) as capture, patch.object(
+            selected_text, "answer_selection", return_value="Disposable on-device summary.",
+        ):
+            window.manager.tool_requested.emit("selected-summary")
+            app.processEvents()
+            deadline = time.monotonic() + 10
+            while window._selection_worker is not None and time.monotonic() < deadline:
+                app.processEvents()
+                time.sleep(0.01)
+            wait_for_jobs()
+        summarized = (
+            center.selected_text is not None and center.selected_text.result.toPlainText() == "Disposable on-device summary."
+            and capture.call_args is not None and capture.call_args.args[0] == {summary_source.identifier}
+        )
+        center.dismiss_selected_text()
         center.open_tool("clipboard-search:")
         history = center.clipboard_history
         clipboard_surface = (
@@ -423,6 +446,9 @@ def desktop_smoke(output: str) -> None:
             outputs = list(clipboard_exports.glob("*.heic"))
             clipboard_heic = clipboard_heic and len(outputs) == 1
             if outputs:
+                details = center.converter.log.toPlainText()
+                clipboard_heic = (clipboard_heic and str(outputs[0]) in details
+                                  and f"{outputs[0].stat().st_size:,} bytes" in details)
                 with read_heif(outputs[0]) as converted_clipboard:
                     clipboard_heic = clipboard_heic and converted_clipboard.size == (32, 24)
         else:
@@ -539,7 +565,17 @@ def desktop_smoke(output: str) -> None:
             center.chat.question.setText("Keep the computer awake for one minute.")
             center.chat.send_button.click()
             app.processEvents()
+        if platform == "darwin":
+            from notch_smoke import macos_notch_smoke
+
+            notch_checks = macos_notch_smoke(window, center)
+        else:
+            from luma.gui.status_pill import PILL_ENABLED
+
+            center._save_overlay_option(PILL_ENABLED, True)
+            notch_checks = {"notch_windows_unchanged": window._notch is None and center.navigation.count() == 4}
         results = {
+            **notch_checks,
             "geist_font_available": geist_available,
             "offline_preferences_isolated": not initial_online_lookup
             and Path(center.chat.settings.fileName()).is_relative_to(root),
@@ -564,6 +600,7 @@ def desktop_smoke(output: str) -> None:
             "compact_controls_fit": assistant_controls_fit and calendar_controls_fit and converter_controls_fit,
             "accessible_material_switching": reduced_transparency and high_contrast,
             "selected_text_surface": selection_surface,
+            "selected_text_voice_summary": summarized,
             "selected_text_native_binding": selection_native,
             "clipboard_surface": clipboard_surface,
             "clipboard_encrypted_store": clipboard_encrypted,
@@ -586,6 +623,7 @@ def desktop_smoke(output: str) -> None:
         code = app.exec()
         results["shutdown"] = code == 0 and window._shutdown_complete and not center.busy
         results["keep_awake_released_on_shutdown"] = awake is not None and awake.deadline is None
+        results["notch_released_on_shutdown"] = window._notch is None
 
         diagnostics = {
             **results, "native_glass": material_backend == "NSGlassEffectView",

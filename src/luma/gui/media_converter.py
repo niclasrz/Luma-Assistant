@@ -76,6 +76,7 @@ class MediaWorker(QThread):
 class MediaConverterPanel(QWidget):
     job_finished = Signal()
     task_completed = Signal(bool)
+    conversion_progress = Signal(int, int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -223,6 +224,8 @@ class MediaConverterPanel(QWidget):
         worker.completed.connect(self.task_completed)
         worker.finished.connect(self._finished)
         worker.finished.connect(worker.deleteLater)
+        if worker.request is not None:
+            self.conversion_progress.emit(0, 0)
         worker.start()
 
     def _on_progress(self, seconds: int) -> None:
