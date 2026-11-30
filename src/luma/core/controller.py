@@ -12,6 +12,8 @@ from luma.actions.schedules import Confirm, run_schedule
 from luma.ai.service import get_interpreter
 from luma.core.command import Intent, file_selection_command
 from luma.core.execution import ActionRegistry, ActionRequest, ActionResult, Capability
+from luma.core.presentation import ResultCard
+from luma.knowledge import OPEN_METEO_SOURCE, Citation
 from luma.location.provider import LocationError
 from luma.nlu.router import route_command
 from luma.paths import database_path
@@ -22,7 +24,7 @@ from luma.search.matcher import (
     search_files,
 )
 from luma.services.logger import log_command
-from luma.weather.formatter import format_weather
+from luma.weather.formatter import describe_weather_code, format_weather
 from luma.weather.models import WeatherPeriod
 from luma.weather.open_meteo import OpenMeteoProvider
 from luma.weather.provider import WeatherError
@@ -104,13 +106,22 @@ def _calculate(request: ActionRequest) -> ActionResult:
     result = answer_calculation(target, context=request.input_text)
     if not result.success:
         return ActionResult(result.text, False, "calculation_failed")
-    return ActionResult(f"Result: {result.text}", True)
+    text = f"Result: {result.text}"
+    # The calculator emits normalized output. Only its first line is shown over other apps.
+    return ActionResult(text, True, card=ResultCard("Calculator", (result.text.splitlines()[0],)))
 
 
 def _weather(request: ActionRequest) -> ActionResult:
-    period = _parse_period(request.command.target) if request.command.target else None
+    target, _, place = (request.command.target or "").partition(":")
+    period = _parse_period(target)
     if period is None:
         return ActionResult("Unknown weather period.", False, "invalid_weather_period")
+    if place:
+        return _named_weather(place, period, request)
+    if request.source in {"voice", "chat"}:
+        return ActionResult(
+            "Name a city, for example ‘Weather in Zürich, Switzerland’.", False, "weather_location_required",
+        )
     try:
         day = get_weather_service().get_weather(period)
     except LocationError:
@@ -119,6 +130,43 @@ def _weather(request: ActionRequest) -> ActionResult:
         return ActionResult("Weather unavailable.", False, "weather_failed")
     return ActionResult(format_weather(day, period), True)
 
+
+
+def _named_weather(place: str, period: WeatherPeriod, request: ActionRequest) -> ActionResult:
+    try:
+        forecast = OpenMeteoProvider(stop_requested=request.stop_requested).get_named_forecast(place)
+    except WeatherError as error:
+        return ActionResult(str(error), False, "weather_failed")
+    request.check_cancel()
+    index = tuple(WeatherPeriod).index(period)
+    day = forecast.days[index]
+    temperature = f"↓ {round(day.temperature_min_c)}°  ↑ {round(day.temperature_max_c)}°"
+    current = ""
+    if period is WeatherPeriod.TODAY:
+        if forecast.current_c is None or forecast.current_code is None or forecast.current_time is None:
+            current = "Current conditions unavailable"
+        else:
+            condition = describe_weather_code(forecast.current_code)
+            icon = {0: "☀", 1: "☀", 2: "☁", 3: "☁"}.get(forecast.current_code, "")
+            time_label = forecast.current_time.strftime("%H:%M")
+            current = f"{icon} {round(forecast.current_c)} °C · {condition} · {time_label} local".strip()
+    elif period is WeatherPeriod.TOMORROW:
+        current = describe_weather_code(day.weather_code).capitalize()
+    outlook = f"{day.date:%a %d %b} · {temperature} · {day.precipitation_probability}% precipitation"
+    tomorrow = forecast.days[-1]
+    next_day = (
+        f"Tomorrow · {round(tomorrow.temperature_min_c)}–{round(tomorrow.temperature_max_c)} °C"
+        f" · {describe_weather_code(tomorrow.weather_code)}"
+        if period is WeatherPeriod.TODAY else ""
+    )
+    rows = tuple(row for row in (current, outlook, next_day, "Open-Meteo · CC BY 4.0") if row)
+    text = "\n".join((forecast.location, format_weather(day, period), *rows))
+    parts = forecast.location.split(", ")
+    short_location = ", ".join((parts[0], parts[-1])) if len(parts) > 2 else forecast.location
+    return ActionResult(
+        text, True, card=ResultCard(f"Weather · {short_location}", rows),
+        citation=Citation("Weather data by Open-Meteo · CC BY 4.0", OPEN_METEO_SOURCE),
+    )
 
 def _open_tool(tool: str, title: str, on_tool_opened: Callable[[str], None] | None) -> ActionResult:
     if on_tool_opened is None:
@@ -146,7 +194,8 @@ def _command_registry(
     registry.register(
         Capability(Intent.OPEN_CALENDAR, "Open Calendar"),
         lambda item: _open_tool(
-            "calendar-tomorrow" if item.command.target == "tomorrow" else "calendar", "Calendar", on_tool_opened,
+            f"calendar-{item.command.target}" if item.command.target in ("today", "tomorrow") else "calendar",
+            "Calendar", on_tool_opened,
         ),
     )
     def clipboard(tool: str, message: str) -> ActionResult:
@@ -208,6 +257,34 @@ def _command_registry(
         return ActionResult("Opened a maintenance review in Luma.", True, log=False)
 
     registry.register(Capability(Intent.MAINTENANCE, "Review app updates and approved local files"), maintenance)
+
+    def convert(item: ActionRequest) -> ActionResult:
+        if on_tool_opened is None:
+            return ActionResult("Open Luma's desktop panel to convert files.", False, "ui_unavailable", log=False)
+        category, output, name = (item.command.target or "image::").split(":", 2)
+        path, note = "", ""
+        if name:
+            # Named files resolve only through the folders the user approved for indexing.
+            db_path = database_path()
+            item.check_cancel()
+            search = search_files(name, db_path)
+            if search.direct is not None and can_open_indexed(search.direct.path, db_path):
+                path = str(search.direct.path)
+            else:
+                note = f" Add {name} with Add files or by dropping it; it has no single match in your indexed folders."
+        on_tool_opened(f"convert:{category}:{output}:{path}")
+        return ActionResult(f"Opened the Converter for {output}.{note}", True, log=False)
+
+    registry.register(Capability(Intent.CONVERT, "Prepare a local file conversion"), convert)
+
+    def find_files(item: ActionRequest) -> ActionResult:
+        if on_tool_opened is None:
+            return ActionResult("Open Luma's desktop panel to search files.", False, "ui_unavailable", log=False)
+        query = item.command.target or ""
+        on_tool_opened(f"files:{query}")
+        return ActionResult(f"Searching approved files for {query}." if query else "Type a file name to search.", True, log=False)
+
+    registry.register(Capability(Intent.SEARCH_FILES, "Search indexed file names"), find_files)
     return registry
 
 
@@ -219,6 +296,8 @@ def process_command(
     *,
     stop_requested: Callable[[], bool] | None = None,
     on_outcome: Callable[[bool], None] | None = None,
+    on_card: Callable[[ResultCard], None] | None = None,
+    on_source: Callable[[Citation], None] | None = None,
     confirm_schedule: Confirm | None = None,
 ) -> str:
     """Preserve the CLI and orb response text, disambiguation, and logging."""
@@ -254,6 +333,8 @@ def process_command(
             logging.getLogger(__name__).debug("AI fallback failed", exc_info=True)
             ai_error = f"{type(error).__name__}: {error}"
 
+    if ai_used and command.intent is Intent.WEATHER and source in {"voice", "chat"}:
+        command.target = None
     registry = _command_registry(on_file_opened, on_tool_opened)
     result = registry.dispatch(
         ActionRequest(command=command, input_text=input_text, source=source, stop_requested=stop_requested),
@@ -275,4 +356,8 @@ def process_command(
         )
     if on_outcome is not None:
         on_outcome(result.success)
+    if on_card is not None and result.card is not None:
+        on_card(result.card)
+    if on_source is not None and result.citation is not None:
+        on_source(result.citation)
     return result.text

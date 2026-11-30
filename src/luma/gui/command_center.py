@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import (
@@ -45,11 +46,11 @@ from PySide6.QtWidgets import (
 )
 
 from luma.audio.speech_to_text import TRANSCRIPTION_LANGUAGE_KEY
+from luma.converter.detect import CATEGORY_NAMES, Category, UnsupportedFile, detect
 from luma.converter.images import ClipboardImage
 from luma.gui.automations import AutomationManager
 from luma.gui.calendar_panel import CalendarPanel
 from luma.gui.chat_panel import ChatPanel
-from luma.gui.cloud_settings import CloudSettings
 from luma.gui.converter import ImageConverterPanel
 from luma.gui.display_options import system_display_options, watch_display_options
 from luma.gui.feedback import Cue, InteractionFeedback
@@ -60,7 +61,7 @@ from luma.gui.panel_position import anchored_panel
 from luma.gui.panel_style import PANEL_CORNER_RADIUS, PanelColors, PanelSurface
 from luma.gui.pdf_converter import PdfConverterPanel
 from luma.gui.privacy_settings import PrivacySettings
-from luma.gui.status_pill import PILL_ENABLED, PILL_WITHOUT_NOTCH
+from luma.gui.status_pill import PILL_ENABLED, PILL_PUBLIC_RESULTS, PILL_WITHOUT_NOTCH
 from luma.knowledge import Citation
 from luma.maintenance import COMMANDS
 from luma.memory.personal import PersonalMemory
@@ -125,6 +126,8 @@ class PanelGroup(QWidget):
 
 class CommandCenter(QMainWindow):
     job_finished = Signal()
+    # Source, stage and count of an operation, relayed for the status island.
+    activity = Signal(str, str, int)
     appearance_changed = Signal()
     desktop_action_requested = Signal(str)
     dismissed = Signal()
@@ -217,9 +220,10 @@ class CommandCenter(QMainWindow):
         self.calendar = CalendarPanel(self)
         self.automations = automations if automations is not None else AutomationManager(self)
         self.files = FilesPanel(self.automations.index, self, configure=configure_folders)
-        self.cloud = CloudSettings(self)
         self.privacy = PrivacySettings(self.chat, memory)
         self.privacy.clipboard_requested.connect(self.show_clipboard_history)
+        for panel in (self.converter, self.pdf_converter, self.media, self.files):
+            panel.router = lambda paths, origin=panel: self.route_files(paths, origin)
         self.converters = PanelGroup("Conversion category", (
             ("Images", self.converter), ("PDF", self.pdf_converter),
             ("Files and documents", self.files), ("Audio and video", self.media),
@@ -233,7 +237,7 @@ class CommandCenter(QMainWindow):
         models_layout.addStretch()
         self.settings_group = PanelGroup("Settings category", (
             ("Appearance", self._appearance_settings()), ("Voice input", self._transcription_settings()),
-            ("Models", model_settings), ("Integrations", self.cloud), ("Privacy", self.privacy),
+            ("Models", model_settings), ("Privacy", self.privacy),
             ("Sounds", self._sound_settings()),
         ))
         for name, panel in (
@@ -246,6 +250,14 @@ class CommandCenter(QMainWindow):
         self.navigation.activated.connect(lambda _index: self.dismiss_screen())
         self.navigation.activated.connect(lambda _index: self.dismiss_maintenance())
         self.navigation.activated.connect(lambda _index: self.dismiss_clipboard_history())
+        self.navigation.activated.connect(lambda _index: self.show_status(""))
+        self.converters.navigation.activated.connect(lambda _index: self.show_status(""))
+        saved_category = self.settings.value("converter/category", 0, type=int)
+        if isinstance(saved_category, int) and 0 <= saved_category < self.converters.navigation.count():
+            self.converters.navigation.setCurrentIndex(saved_category)
+        self.converters.navigation.currentIndexChanged.connect(
+            lambda index: self.settings.setValue("converter/category", index)
+        )
         self.pages.currentChanged.connect(self._page_changed)
         outer.addWidget(self.pages, 1)
         self.resize_grip = ResizeGrip(self.surface)
@@ -253,14 +265,17 @@ class CommandCenter(QMainWindow):
         self.resize_grip.finished.connect(self._remember_size)
         self.chat.recover_file.connect(self.recover_file)
         self.chat.reading_changed.connect(self.reposition)
+        self.chat.options_button.toggled.connect(self.reposition)
+        self.chat.history_button.toggled.connect(self.reposition)
         self.chat.job_finished.connect(self.job_finished)
+        for source, panel in (("chat", self.chat), ("calendar", self.calendar), ("files", self.files)):
+            panel.activity.connect(lambda stage, count, source=source: self.activity.emit(source, stage, count))
         self.converter.job_finished.connect(self.job_finished)
         self.pdf_converter.job_finished.connect(self.job_finished)
         self.media.job_finished.connect(self.job_finished)
         self.calendar.job_finished.connect(self.job_finished)
         self.automations.finished.connect(self.job_finished)
         self.files.job_finished.connect(self.job_finished)
-        self.cloud.job_finished.connect(self.job_finished)
         self.privacy.job_finished.connect(self.job_finished)
         self._install_shortcuts()
         self._theme_ready = False
@@ -318,6 +333,12 @@ class CommandCenter(QMainWindow):
                 self.maintenance.focus_input()
             elif self.is_selected(self.chat):
                 self.chat.question.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            else:
+                current = next((panel for panel in (
+                    self.converter, self.pdf_converter, self.media, self.files, self.calendar,
+                ) if self.is_selected(panel)), None)
+                if current is not None:
+                    self._focus_panel(current)
 
     def reposition(self) -> None:
         anchor = self.anchor
@@ -339,7 +360,7 @@ class CommandCenter(QMainWindow):
             or (self.maintenance is not None and not self.maintenance.isHidden())
         )
         compact_chat = chat_selected and not self.chat.reading_open and not showing_transient
-        minimum = QSize(368, 166 if compact_chat else 252).boundedTo(area.size())
+        minimum = QSize(368, max(166 if compact_chat else 252, self._content_height(chat_selected))).boundedTo(area.size())
         self.setMinimumSize(minimum)
         height = 390 if showing_transient else 184 if compact_chat else 316 if chat_selected else 378
         size = (self._preferred_size or QSize(424, height)).expandedTo(minimum)
@@ -352,6 +373,18 @@ class CommandCenter(QMainWindow):
             self.setMinimumHeight(placement.height())
         if self.geometry() != placement:
             self.setGeometry(placement)
+
+    def _content_height(self, chat_selected: bool) -> int:
+        """Return the height the visible controls need without being compressed."""
+        layout = self.surface.layout()
+        if layout is None:
+            return 0
+        # Pages ignore their size hints so scrollable tools stay compact. The
+        # chat page is not scrollable and must not be squeezed below its minimum.
+        needed = layout.minimumSize().height()
+        if chat_selected and not self.pages.isHidden():
+            needed += self.chat.minimumSizeHint().height()
+        return needed
 
     def _remember_size(self) -> None:
         self._preferred_size = self.size()
@@ -387,6 +420,7 @@ class CommandCenter(QMainWindow):
             self.selected_text.back_requested.connect(self._back_from_selection)
             self.selected_text.shortcut_requested.connect(self.selection_shortcut_requested.emit)
             self.selected_text.job_finished.connect(self.job_finished.emit)
+            self.selected_text.activity.connect(lambda stage, count: self.activity.emit("selection", stage, count))
             layout = self.surface.layout()
             assert isinstance(layout, QVBoxLayout)
             layout.addWidget(self.selected_text, 1)
@@ -410,6 +444,7 @@ class CommandCenter(QMainWindow):
             self.screen_panel = ScreenPanel(self.settings, self.surface)
             self.screen_panel.back_requested.connect(lambda: self.select(self.chat))
             self.screen_panel.job_finished.connect(self.job_finished.emit)
+            self.screen_panel.activity.connect(lambda stage, count: self.activity.emit("screen", stage, count))
             layout = self.surface.layout()
             assert isinstance(layout, QVBoxLayout)
             layout.addWidget(self.screen_panel, 1)
@@ -556,18 +591,28 @@ class CommandCenter(QMainWindow):
             self.panel_shortcut_status.setWordWrap(True)
             self.panel_shortcut_status.hide()
             form.addRow(self.panel_shortcut_status)
-        if QGuiApplication.platformName() == "cocoa":
-            overlay = QCheckBox("Notch status overlay")
-            fallback = QCheckBox("Show on displays without a notch")
-            overlay.setToolTip("Show brief status captions. Quiet mode hides the overlay.")
-            overlay.setChecked(self.settings.value(PILL_ENABLED, False, type=bool) is True)
-            fallback.setChecked(self.settings.value(PILL_WITHOUT_NOTCH, False, type=bool) is True)
-            fallback.setEnabled(overlay.isChecked())
-            overlay.toggled.connect(fallback.setEnabled)
+        platform = QGuiApplication.platformName()
+        if platform in ("cocoa", "windows"):
+            overlay = QCheckBox("Notch status overlay" if platform == "cocoa" else "Top-edge status overlay")
+            enabled = self.settings.value(PILL_ENABLED, False, type=bool) is True
+            overlay.setChecked(enabled)
+            overlay.setToolTip("Show activity and results. Quiet mode hides the overlay.")
             overlay.toggled.connect(lambda value: self._save_overlay_option(PILL_ENABLED, value))
-            fallback.toggled.connect(lambda value: self._save_overlay_option(PILL_WITHOUT_NOTCH, value))
             form.addRow(overlay)
-            form.addRow(fallback)
+            if platform == "cocoa":
+                fallback = QCheckBox("Show on displays without a notch")
+                fallback.setChecked(self.settings.value(PILL_WITHOUT_NOTCH, False, type=bool) is True)
+                fallback.setEnabled(enabled)
+                overlay.toggled.connect(fallback.setEnabled)
+                fallback.toggled.connect(lambda value: self._save_overlay_option(PILL_WITHOUT_NOTCH, value))
+                form.addRow(fallback)
+            previews = QCheckBox("Preview answers from public sources")
+            previews.setToolTip("Public answers can be visible over other apps and during screen sharing.")
+            previews.setChecked(self.settings.value(PILL_PUBLIC_RESULTS, False, type=bool) is True)
+            previews.setEnabled(enabled)
+            overlay.toggled.connect(previews.setEnabled)
+            previews.toggled.connect(lambda value: self._save_overlay_option(PILL_PUBLIC_RESULTS, value))
+            form.addRow(previews)
         layout.addLayout(form)
         layout.addStretch()
         return page
@@ -660,7 +705,7 @@ class CommandCenter(QMainWindow):
         if self.clipboard_history is not None and self.clipboard_history.busy:
             return True
         return (self.selected_text is not None and self.selected_text.busy) or any(panel.busy for panel in (
-            self.converter, self.chat, self.pdf_converter, self.media, self.cloud, self.calendar, self.automations,
+            self.converter, self.chat, self.pdf_converter, self.media, self.calendar, self.automations,
             self.files, self.privacy,
         ))
 
@@ -715,12 +760,105 @@ class CommandCenter(QMainWindow):
             self.show_screen("summarize")
         elif tool == "screen-visual":
             self.show_screen("visual")
-        elif tool in ("calendar", "calendar-tomorrow"):
+        elif tool in ("calendar", "calendar-today", "calendar-tomorrow"):
             self.select(self.calendar)
-            if tool == "calendar-tomorrow":
-                self.calendar.days.setCurrentIndex(0)
+            if tool != "calendar":
+                self.calendar.days.setCurrentIndex(self.calendar.days.findText(tool.removeprefix("calendar-").title()))
                 self.calendar.search.clear()
                 self.calendar.refresh()
+        elif tool.startswith("files:"):
+            self.select(self.files)
+            self.files.search_for(tool.removeprefix("files:"))
+        elif tool.startswith("convert:"):
+            _prefix, category, output, raw = tool.split(":", 3)
+            self.prepare_conversion(category, output, Path(raw) if raw else None)
+
+    def route_files(self, paths: list[Path], origin: QWidget | None = None) -> None:
+        """Send each chosen or dropped file to the Converter category that accepts its content."""
+        groups: dict[Category, list[Path]] = {}
+        problems: list[str] = []
+        for path in paths[:200]:
+            try:
+                kind = detect(path)
+            except UnsupportedFile as error:
+                problems.append(str(error))
+                continue
+            category: Category = "document" if kind.category == "pdf" and origin is self.files else kind.category
+            groups.setdefault(category, []).append(path)
+        notes: list[str] = []
+        targets: list[QWidget] = []
+        for category, found in groups.items():
+            panel = {"image": self.converter, "pdf": self.pdf_converter, "media": self.media, "document": self.files}[category]
+            if panel.busy:
+                notes.append(f"{CATEGORY_NAMES[category]} is busy. Add {found[0].name} when it finishes.")
+                continue
+            targets.append(panel)
+            if panel is self.converter:
+                self.converter.add_files(found)
+            elif panel is self.pdf_converter:
+                self.pdf_converter.set_source(found[0])
+            elif panel is self.media:
+                self.media.set_source(found[0])
+            else:
+                self.files.open_document(found[0])
+            if len(found) > 1 and panel is not self.converter:
+                notes.append(f"{CATEGORY_NAMES[category]} takes one file at a time; {found[0].name} is ready.")
+        if targets:
+            self.select(origin if origin in targets else targets[0])
+        if problems:
+            more = len(problems) - 1
+            notes.insert(0, problems[0] + (f" ({more} more {'file was' if more == 1 else 'files were'} skipped.)" if more else ""))
+        elif targets and origin not in targets:
+            notes.append(f"Opened {CATEGORY_NAMES[self._category(targets[0])]} for {paths[0].name}.")
+        self.show_status(" ".join(notes))
+
+    def _category(self, panel: QWidget) -> Category:
+        categories: dict[QWidget, Category] = {self.converter: "image", self.pdf_converter: "pdf", self.media: "media"}
+        return categories.get(panel, "document")
+
+    def prepare_conversion(self, category: str, output: str, path: Path | None) -> None:
+        """Open the matching Converter category with a requested output, as asked in chat or by voice."""
+        from luma.gui.pdf_converter import PdfOperation
+
+        panel: QWidget
+        message = ""
+        if category == "pdf":
+            panel = self.pdf_converter
+            self.pdf_converter.operation.setCurrentIndex(self.pdf_converter.operation.findData(PdfOperation.PAGES))
+            if output != "PNG":
+                message = f"PDF pages are exported as PNG. Convert those images to {output} in Images afterwards."
+        elif category == "media":
+            panel = self.media
+            if not self.media.request_format(output) and self.media.format.count():
+                available = ", ".join(self.media.format.itemText(index) for index in range(self.media.format.count()))
+                message = f"{output} is not an audio or video output here. Available: {available}."
+        elif category == "document":
+            panel = self.files
+            if output != "TXT":
+                message = "Documents can be read and exported as text. Choose Export text after reading."
+        else:
+            panel = self.converter
+            if not self.converter.request_format(output):
+                message = f"{output} export is unavailable on this computer. Choose another format."
+        self.select(panel)
+        if path is not None:
+            self.route_files([path], panel)
+            if message:
+                self.show_status(message)
+            return
+        if not message:
+            message = f"{output} is selected. Drop the file here or choose it with Add files or Browse."
+        self.show_status(message)
+        self._focus_panel(panel)
+
+    def _focus_panel(self, panel: QWidget) -> None:
+        field = {
+            self.converter: self.converter.add_button, self.pdf_converter: self.pdf_converter.source,
+            self.media: self.media.source, self.files: self.files.query, self.calendar: self.calendar.search,
+            self.chat: self.chat.question,
+        }.get(panel)
+        if field is not None and field.isEnabled():
+            field.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def show_converter(self) -> None:
         self.select(self.converter)
@@ -798,6 +936,8 @@ class CommandCenter(QMainWindow):
 
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
+        if self._stop_display_observer is not None:
+            self._stop_display_observer()
         self._stop_display_observer = watch_display_options(self._refresh_display_options)
         self._refresh_display_options()
         self._apply_material()

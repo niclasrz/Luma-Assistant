@@ -34,6 +34,10 @@ a = Analysis(
         "numba.np.ufunc.omppool",  # The runtime hook disables Whisper's optional Numba JIT.
     ],
 )
+# The Qt GUI hook picks up the optional GPL/commercial virtual keyboard.
+# Luma uses the operating system's input methods and has no Qt keyboard UI.
+a.binaries = [item for item in a.binaries if "qtvirtualkeyboard" not in item[0].casefold()]
+a.datas = [item for item in a.datas if "qtvirtualkeyboard" not in item[0].casefold()]
 # dyld can load libmlx.dylib from the bundle root or from mlx/lib.
 # Expose the shader beside both locations without storing a second copy.
 a.datas.append(("mlx.metallib", "mlx/lib/mlx.metallib", "SYMLINK"))

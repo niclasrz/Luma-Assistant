@@ -87,6 +87,11 @@ jobs:
             --exclude-module mlx_whisper `
             --exclude-module pillow_heif `
             scripts/release/entry.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Luma uses Windows input methods. The optional Qt keyboard plugin has separate licensing.
+          Get-ChildItem -LiteralPath 'dist/LumaAssistant' -File -Recurse |
+            Where-Object { $_.Name -match 'qtvirtualkeyboard' } |
+            Remove-Item -ErrorAction Stop
       - name: Smoke test packaged command center
         shell: pwsh
         env:

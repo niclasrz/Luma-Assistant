@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable
+from functools import cache
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-from luma.audio.microphone import record_from_stream
+from luma.audio.microphone import input_blocks, record_from_stream
 from luma.models import WAKE_FILES, wake_directory
 from luma.paths import resource_path
 
@@ -15,13 +17,11 @@ if TYPE_CHECKING:
 KEYWORDS_FILE = resource_path("audio", "keywords.txt")
 
 
-def create_keyword_spotter() -> sherpa_onnx.KeywordSpotter:
-    """Create the keyword spotter used for wake-word detection."""
-
-    model_dir = wake_directory()
+@cache
+def _keyword_spotter(model_dir: str) -> sherpa_onnx.KeywordSpotter:
     import sherpa_onnx
 
-    tokens, encoder, decoder, joiner = (str(model_dir / filename) for filename in WAKE_FILES)
+    tokens, encoder, decoder, joiner = (str(Path(model_dir) / filename) for filename in WAKE_FILES)
     return sherpa_onnx.KeywordSpotter(
         tokens=tokens,
         encoder=encoder,
@@ -37,6 +37,15 @@ def create_keyword_spotter() -> sherpa_onnx.KeywordSpotter:
     )
 
 
+def create_keyword_spotter() -> sherpa_onnx.KeywordSpotter:
+    """Return the keyword spotter, loading the model once per process.
+
+    Listening restarts after every command, so each session creates a fresh
+    stream on the shared spotter instead of loading the model again.
+    """
+    return _keyword_spotter(str(wake_directory()))
+
+
 def listen_for_wake_word(
     device_name: str | None = None,
     stop_requested: Callable[[], bool] | None = None,
@@ -46,49 +55,27 @@ def listen_for_wake_word(
     """Listen until the wake word is detected or listening is interrupted."""
 
     spotter = create_keyword_spotter()
-    import sounddevice as sd
-
     sherpa_stream = spotter.create_stream()
 
     sample_rate = 16000
     block_duration = 0.1
     block_size = int(sample_rate * block_duration)
-
-    device = device_name if device_name else None
     recent = deque(maxlen=3)
 
-    with sd.InputStream(
-        device=device,
-        samplerate=sample_rate,
-        channels=1,
-        dtype="float32",
-        blocksize=block_size,
-    ) as audio_stream:
+    with input_blocks(device_name, sample_rate, block_size, stop_requested) as audio_stream:
         while True:
             if stop_requested is not None and stop_requested():
-                raise InterruptedError(
-                    "Wake word listening interrupted."
-                )
+                raise InterruptedError("Wake word listening interrupted.")
 
             chunk, _ = audio_stream.read(block_size)
             audio_chunk = chunk.flatten()
             recent.append(audio_chunk)
 
-            sherpa_stream.accept_waveform(
-                sample_rate,
-                audio_chunk,
-            )
+            sherpa_stream.accept_waveform(sample_rate, audio_chunk)
 
             while spotter.is_ready(sherpa_stream):
-                spotter.decode_stream(
-                    sherpa_stream
-                )
-
-                result = spotter.get_result(
-                    sherpa_stream
-                )
-
-                if result:
+                spotter.decode_stream(sherpa_stream)
+                if spotter.get_result(sherpa_stream):
                     if detected is not None:
                         detected()
                     if capture is not None:

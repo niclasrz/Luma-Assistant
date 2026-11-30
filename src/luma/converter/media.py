@@ -98,6 +98,38 @@ def _check_cancel(stop_requested: Callable[[], bool] | None) -> None:
         raise InterruptedError("Media conversion cancelled.")
 
 
+def source_demuxer(source: Path) -> str | None:
+    """The allowlisted demuxer for the file's content, falling back to its extension."""
+    from luma.converter.detect import UnsupportedFile, detect
+
+    try:
+        kind = detect(source)
+    except UnsupportedFile:
+        return INPUT_FORMATS.get(source.suffix.casefold())
+    if kind.category != "media":
+        return None
+    return kind.demuxer if kind.demuxer in INPUT_FORMATS.values() else None
+
+
+def media_duration(executable: Path, source: Path, demuxer: str) -> float | None:
+    """Read the container duration so progress can be shown as a fraction."""
+    try:
+        result = subprocess.run(
+            [str(executable), "-hide_banner", "-nostdin", "-protocol_whitelist", "file", "-f", demuxer,
+             *(["-enable_drefs", "0"] if demuxer == "mov" else []), "-i", str(source)],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=5, env=_environment(), check=False,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    match = re.search(r"Duration: (\d+):(\d\d):(\d\d(?:\.\d+)?)", result.stderr)
+    if match is None:
+        return None
+    seconds = int(match[1]) * 3600 + int(match[2]) * 60 + float(match[3])
+    return seconds if seconds > 0 else None
+
+
 def _conversion_args(source: Path, demuxer: str, output: Path, options: MediaOptions) -> list[str]:
     fmt = options.format
     args = [
@@ -137,7 +169,7 @@ def convert_media(
 ) -> MediaResult:
     _check_cancel(stop_requested)
     source = source.absolute()
-    demuxer = INPUT_FORMATS.get(source.suffix.casefold())
+    demuxer = source_demuxer(source)
     if demuxer is None or source.is_symlink() or not source.is_file():
         raise ConversionError("Choose an existing audio or video file in a supported format.")
     size = source.stat().st_size

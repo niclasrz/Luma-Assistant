@@ -23,8 +23,19 @@ from PySide6.QtWidgets import (
 )
 
 from luma.gui.chat_panel import ChatPanel
+from luma.integrations.credentials import CredentialError, remove_secret, save_secret
 from luma.memory.conversations import RETENTION_DAYS, ConversationStore
 from luma.memory.personal import PersonalMemory
+from luma.paths import application_settings
+from luma.web.configuration import (
+    BRAVE,
+    BRAVE_SLOT,
+    BUILT_IN,
+    PROVIDER_KEY,
+    SEARXNG,
+    SEARXNG_KEY,
+    searxng_address,
+)
 
 
 class HistoryArchiveWorker(QThread):
@@ -107,6 +118,8 @@ class PrivacySettings(QWidget):
         history_form.addRow(self.clear_history)
         layout.addWidget(history)
 
+        layout.addWidget(self._web_search())
+
         saved = QGroupBox("Long-term memory")
         memory_layout = QVBoxLayout(saved)
         self.enabled = QCheckBox("Use saved notes in local chat")
@@ -136,6 +149,71 @@ class PrivacySettings(QWidget):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self._refresh()
+
+    def _web_search(self) -> QGroupBox:
+        group = QGroupBox("Web search")
+        form = QFormLayout(group)
+        description = QLabel(
+            "Online lookup uses Wikipedia, news, package and developer sources that need no account. "
+            "For general web results, add your own Brave Search API key or a SearXNG instance. "
+            "Only the short search query is sent."
+        )
+        description.setWordWrap(True)
+        form.addRow(description)
+        self.search_provider = QComboBox()
+        self.search_provider.setAccessibleName("General web search provider")
+        for label, value in (("Built-in sources", BUILT_IN), ("Brave Search API", BRAVE), ("SearXNG instance", SEARXNG)):
+            self.search_provider.addItem(label, value)
+        settings = application_settings()
+        self.search_provider.setCurrentIndex(max(0, self.search_provider.findData(settings.value(PROVIDER_KEY, BUILT_IN))))
+        self.search_provider.currentIndexChanged.connect(self._show_search_field)
+        form.addRow("&Provider", self.search_provider)
+        self.search_detail = QLineEdit()
+        self.search_detail.setMaxLength(300)
+        form.addRow(self.search_detail)
+        self.search_save = QPushButton("Save web search")
+        self.search_save.clicked.connect(self._save_web_search)
+        form.addRow(self.search_save)
+        self._show_search_field()
+        return group
+
+    def _show_search_field(self) -> None:
+        choice = self.search_provider.currentData()
+        self.search_detail.clear()
+        self.search_detail.setVisible(choice != BUILT_IN)
+        brave = choice == BRAVE
+        self.search_detail.setEchoMode(QLineEdit.EchoMode.Password if brave else QLineEdit.EchoMode.Normal)
+        self.search_detail.setAccessibleName("Brave Search API key" if brave else "SearXNG address")
+        self.search_detail.setPlaceholderText(
+            "API key · leave blank to keep the saved key" if brave else "https://search.example.org"
+        )
+        if choice == SEARXNG:
+            self.search_detail.setText(str(application_settings().value(SEARXNG_KEY, "")))
+
+    def _save_web_search(self) -> None:
+        settings = application_settings()
+        choice = self.search_provider.currentData()
+        detail = self.search_detail.text().strip()
+        try:
+            if choice == SEARXNG:
+                settings.setValue(SEARXNG_KEY, searxng_address(detail))
+            elif choice == BRAVE and detail:
+                if not detail.isascii() or not detail.isprintable() or not 16 <= len(detail) <= 200:
+                    raise ValueError("Enter the API key from your Brave Search API dashboard.")
+                save_secret(BRAVE_SLOT, detail)
+            elif choice == BUILT_IN:
+                remove_secret(BRAVE_SLOT)
+        except (ValueError, CredentialError) as error:
+            self.status.setText(str(error))
+            return
+        settings.setValue(PROVIDER_KEY, choice)
+        if choice == BRAVE:
+            self.search_detail.clear()
+        self.status.setText({
+            BUILT_IN: "Web search uses built-in sources. Any saved Brave key was removed.",
+            BRAVE: "Brave Search is used for general web results. The key is stored in the system credential vault.",
+            SEARXNG: "Your SearXNG instance is used for general web results.",
+        }[choice])
 
     @property
     def busy(self) -> bool:

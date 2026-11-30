@@ -11,6 +11,12 @@ from PySide6.QtWidgets import QApplication, QWidget
 from luma.paths import application_settings
 
 RESPONSE_DURATIONS = (4, 8, 15, 30, 0)
+# Preferences left by the removed OpenAI and Anthropic integrations. Saved API keys
+# stay in the system credential vault; no code reads them.
+RETIRED_KEYS = (
+    "integrations/cloud-openai/model", "integrations/cloud-anthropic/model",
+    "screen/cloud_provider", "screen/cloud_model",
+)
 
 
 @dataclass(frozen=True)
@@ -26,6 +32,8 @@ class WindowSettings:
         self.settings = settings if settings is not None else application_settings()
 
     def load(self) -> WindowPreferences:
+        for key in RETIRED_KEYS:
+            self.settings.remove(key)
         saved_name = cast(str, self.settings.value("microphone_name", "", type=str))
         duration = self.settings.value("response_seconds", 8, type=int)
         return WindowPreferences(

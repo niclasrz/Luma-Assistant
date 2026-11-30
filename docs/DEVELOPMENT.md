@@ -85,8 +85,6 @@ Choose English, German, or both. macOS uses Apple Vision. Windows uses local Tes
 
 **Copy text** writes the extracted text to the clipboard. **Save text** exports it to the chosen file. Summarization uses the configured local text model and labels its result as based on extracted text. For local visual analysis, use a source install with `python -m pip install -e ".[local-vision]"`, then choose an installed LLaVA 1.5 GGUF and its matching projector under **Local vision setup**. The default packages omit that optional runtime and model weights.
 
-Cloud vision is optional. Set a separate provider and image-capable model under **Cloud vision setup**, using the API key saved in Integrations. **Review cloud upload** shows the selected crop and names the destination. Each send requires confirmation. OCR and local answers stay on-device.
-
 The source frame stays in memory during cropping. Luma releases it when processing begins and clears the crop and results on cancellation, panel dismissal or expiry. Inactive previews and results expire after 60 seconds. Luma keeps them out of conversation history and memory. OS-protected content can appear blank or be refused, and ordinary visible pixels can still contain sensitive material. Review the crop before sharing it.
 
 ## Window management
@@ -115,11 +113,13 @@ Select individual files, preview exact source and destination names, then approv
 
 Luma excludes protected, hidden, incomplete, hard-linked and symlinked files and known cloud-backed locations, placeholders or reparse points. Other fully local sync providers can be indistinguishable from ordinary folders. Recent writes and files locked by applications that enforce locking can also block moves. The preview shows exact names and stale entries are skipped.
 
-## macOS notch status overlay
+## Optional status overlay
 
-Enable **Notch status overlay** in **Settings → Appearance**. The pill follows the orb’s display and sits below the menu bar. Enable **Show on displays without a notch** to use it at the top of a notchless display. Quiet mode hides it, and Windows retains the orb and compact panel.
+Enable **Notch status overlay** in **Settings → Appearance** on macOS. It follows the orb's display and expands below the menu bar to fit operation details and structured results. **Show on displays without a notch** enables the floating variant. On Windows, the equivalent setting is **Top-edge status overlay**.
 
-The pill can show listening, thinking, conversion progress, completion, errors and Keep Awake. It uses fixed captions and bounded conversion counts. Screenshots and screen sharing may include the pill, so answers, error details, paths, transcripts and captured content stay in the original Luma surfaces. The pill never accepts mouse or keyboard input. It hides in fullscreen and stops its fullscreen guard when hidden.
+The overlay shows activity, progress when measured, and results such as calculations, named-city weather, Calendar counts or times, and conversion output sizes. **Preview answers from public sources** is a separate opt-in. Full answers and source links remain in Luma. Clipboard contents, screen captures, selected text, file paths and event titles stay off the overlay.
+
+Quiet mode hides the overlay. It does not take focus or intercept input, and respects the system's motion preferences. macOS hides it over fullscreen windows and on Space changes. Windows uses its notification-state API to suppress the overlay in fullscreen and presentation modes.
 
 ## Build a local macOS package
 
@@ -134,6 +134,12 @@ python scripts/release/release.py dmg --local
 ```
 
 The app declares macOS 26.2 as its minimum. Launch `dist/LumaAssistant.app` from Finder and click the orb to test its microphone permission. The app requests access before opening the audio stream and can quit while the prompt is pending. Source launches can inherit a different macOS permission identity. Developer ID signing and notarization are required for public distribution.
+
+## Quitting and long sessions
+
+**Quit Luma** cancels running work, releases the microphone, global shortcuts, Keep Awake and the status overlay, and closes the panel. Closing the panel with **Done** or Escape only dismisses it. Quitting normally completes within a second. A native call that cannot observe cancellation, such as OCR, a scan of a stalled network volume or audio-device start-up, can delay it. After six seconds Luma saves its settings, logs which tasks were still stopping and ends the process.
+
+Microphone capture uses PortAudio callback streams with bounded waits. If the input device stops delivering audio, for example after sleep or when a headset disconnects, a recording reports the stalled microphone. Wake-word listening restarts after a growing pause of up to one minute. Luma reloads the audio device list before the next recording.
 
 ## Interaction feedback
 

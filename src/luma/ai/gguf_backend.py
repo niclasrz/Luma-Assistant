@@ -14,6 +14,10 @@ class GGUFBackend:
         self.config = config
         self.model = None
 
+    @property
+    def loaded(self) -> bool:
+        return self.model is not None
+
     def generate(self, prompt: str) -> str:
         return "".join(self.stream_chat([{"role": "user", "content": prompt}], max_tokens=128)).strip()
 

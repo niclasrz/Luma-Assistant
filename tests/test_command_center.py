@@ -94,7 +94,7 @@ def test_command_center_contains_integrated_converter(app):
         ]
         center.show_converter()
         assert center.is_selected(center.converter)
-        for page in (center.pdf_converter, center.media, center.files, center.cloud, center.privacy):
+        for page in (center.pdf_converter, center.media, center.files, center.privacy):
             center.select(page)
             assert center.is_selected(page)
         deadline = monotonic() + 3

@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import logging
+import sys
+from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal, Slot
+from PySide6.QtCore import QSettings, QStandardPaths, Qt, QThread, Signal, Slot
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QImage, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -27,6 +30,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from luma.actions.files import reveal_file
+from luma.converter.detect import UnsupportedFile, detect, dialog_filter, image_suffixes
 from luma.converter.images import (
     LOSSY_FORMATS,
     ClipboardImage,
@@ -36,6 +41,55 @@ from luma.converter.images import (
     load_image_source,
 )
 from luma.converter.pdf import images_to_pdf
+from luma.core.presentation import ResultCard
+from luma.paths import application_settings
+
+FOLDER_KEY = "converter/folder"
+IMAGE_FORMAT_KEY = "converter/image_format"
+# A sensible output when every queued image already has the selected format.
+_ALTERNATIVE = {"HEIC": "JPEG", "HEIF": "JPEG", "AVIF": "JPEG", "WEBP": "JPEG", "JPEG": "PNG", "PNG": "JPEG"}
+_DETECTED_FORMAT = {"HEIC image": "HEIC", "AVIF image": "AVIF", "WebP image": "WEBP", "PNG image": "PNG",
+                    "JPEG image": "JPEG", "GIF image": "GIF", "TIFF image": "TIFF", "BMP image": "BMP"}
+
+
+def remembered_folder(settings: QSettings | None = None) -> str:
+    """The last export folder the user converted into, or Downloads."""
+    value = (settings or application_settings()).value(FOLDER_KEY, "", type=str)
+    if isinstance(value, str) and value and Path(value).expanduser().is_dir():
+        return value
+    downloads = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation)
+    return downloads or str(Path.home() / "Downloads")
+
+
+def remember_folder(folder: Path, settings: QSettings | None = None) -> None:
+    if folder.is_dir():
+        (settings or application_settings()).setValue(FOLDER_KEY, str(folder))
+
+
+def reveal_label() -> str:
+    return {"darwin": "Show in Finder", "win32": "Show in Explorer"}.get(sys.platform, "Show folder")
+
+
+class RevealButton(QPushButton):
+    """Appears after a successful export and selects the newest output file."""
+
+    def __init__(self) -> None:
+        super().__init__(reveal_label())
+        self.setAccessibleName("Show the converted file")
+        self.path: Path | None = None
+        self.hide()
+        self.clicked.connect(self._reveal)
+
+    def show_for(self, path: Path | None) -> None:
+        self.path = path
+        self.setEnabled(True)
+        self.setToolTip(str(path) if path is not None else "")
+        self.setVisible(path is not None)
+
+    def _reveal(self) -> None:
+        if self.path is not None and not reveal_file(self.path):
+            self.setEnabled(False)
+            self.setToolTip("The converted file was moved or deleted.")
 
 
 class FileDropLabel(QLabel):
@@ -44,7 +98,7 @@ class FileDropLabel(QLabel):
     files_dropped = Signal(object)
 
     def __init__(self) -> None:
-        super().__init__("Drop images here")
+        super().__init__("Drop files here")
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setMinimumHeight(52)
         self.setAcceptDrops(True)
@@ -67,6 +121,7 @@ class FileDropLabel(QLabel):
 
 class ImageConversionWorker(QThread):
     progress = Signal(str)
+    saved = Signal(str, object)
     file_finished = Signal(int)
     completed = Signal(bool)
 
@@ -130,6 +185,7 @@ class ImageConversionWorker(QThread):
                         f"{result.output_bytes / 1_000_000:.2f} MB, {result.width} × {result.height} px)"
                     )
                 successful += 1
+                self.saved.emit(str(result.output), result.output_bytes)
                 for notice in result.notices:
                     self.progress.emit(f"{source.name}: {notice}")
             except InterruptedError:
@@ -156,9 +212,9 @@ class ImageConversionWorker(QThread):
                 on_page=lambda page, _total: self.file_finished.emit(page),
                 stop_requested=self.isInterruptionRequested,
             )
-            self.progress.emit(
-                f"{result.name} · {len(self.sources)} A4 pages · {result.stat().st_size / 1_000_000:.2f} MB"
-            )
+            output_bytes = result.stat().st_size
+            self.progress.emit(f"{result.name} · {len(self.sources)} A4 pages · {output_bytes / 1_000_000:.2f} MB")
+            self.saved.emit(str(result), output_bytes)
         except InterruptedError:
             self.progress.emit("PDF creation cancelled.")
             return
@@ -186,12 +242,13 @@ class ImagePreviewWorker(QThread):
     def run(self) -> None:
         try:
             image, size = load_image_source(self.source)
-            dimensions = f"{image.width:,} × {image.height:,} px · {size:,} bytes"
-            image.thumbnail((224, 136))
-            rgba = image.convert("RGBA")
-            preview = QImage(
-                rgba.tobytes(), rgba.width, rgba.height, rgba.width * 4, QImage.Format.Format_RGBA8888,
-            ).copy()
+            with closing(image):
+                dimensions = f"{image.width:,} × {image.height:,} px · {size:,} bytes"
+                image.thumbnail((224, 136))
+                with closing(image.convert("RGBA")) as rgba:
+                    preview = QImage(
+                        rgba.tobytes(), rgba.width, rgba.height, rgba.width * 4, QImage.Format.Format_RGBA8888,
+                    ).copy()
             if not self.isInterruptionRequested():
                 self.ready.emit(preview, dimensions)
         except (ConversionError, OSError, ValueError) as error:
@@ -210,13 +267,19 @@ class ImageConverterPanel(QWidget):
         super().__init__(parent)
         self.worker: ImageConversionWorker | None = None
         self.preview_worker: ImagePreviewWorker | None = None
+        # The command center sends files of other types to the matching category.
+        self.router: Callable[[list[Path]], None] | None = None
+        self.settings = application_settings()
+        self._saved: list[Path] = []
+        self._output_bytes = 0
+        self._format_requested = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
 
         self.drop_area = FileDropLabel()
-        self.drop_area.files_dropped.connect(self.add_files)
+        self.drop_area.files_dropped.connect(self.receive_files)
         layout.addWidget(self.drop_area)
 
         file_controls = QHBoxLayout()
@@ -224,9 +287,10 @@ class ImageConverterPanel(QWidget):
         file_controls.addWidget(self.file_count)
         file_controls.addStretch()
         paste = QPushButton("Paste image")
+        paste.setToolTip("Read the image on the clipboard once.")
         paste.clicked.connect(self.paste_image_requested.emit)
         file_controls.addWidget(paste)
-        add = QPushButton("Add files…")
+        self.add_button = add = QPushButton("Add files…")
         add.clicked.connect(self._choose_files)
         file_controls.addWidget(add)
         layout.addLayout(file_controls)
@@ -276,8 +340,11 @@ class ImageConverterPanel(QWidget):
         self.format.setAccessibleName("Image output format")
         self.format.addItems(available_output_formats())
         self.format.addItem("PDF")
-        if self.format.findText("WEBP") >= 0:
-            self.format.setCurrentText("WEBP")
+        saved_format = self.settings.value(IMAGE_FORMAT_KEY, "", type=str)
+        for preferred in (saved_format, "WEBP"):
+            if isinstance(preferred, str) and preferred and self.format.findText(preferred) >= 0:
+                self.format.setCurrentText(preferred)
+                break
         format_row.addWidget(self.format)
         format_row.addStretch()
         self.options_button = QToolButton()
@@ -318,8 +385,9 @@ class ImageConverterPanel(QWidget):
         form.addRow(self.keep_exif)
 
         folder_row = QHBoxLayout()
-        self.folder = QLineEdit(str(Path.home() / "Downloads"))
+        self.folder = QLineEdit(remembered_folder(self.settings))
         self.folder.setAccessibleName("Image conversion output folder")
+        self.folder.setToolTip("Converted files are saved here. Originals are never changed.")
         folder_row.addWidget(self.folder)
         browse = QPushButton("Browse")
         browse.clicked.connect(self._choose_folder)
@@ -339,6 +407,9 @@ class ImageConverterPanel(QWidget):
         self.cancel_button.hide()
         self.cancel_button.clicked.connect(self.cancel)
         controls.addWidget(self.cancel_button)
+        self.reveal_button = RevealButton()
+        controls.addWidget(self.reveal_button)
+        controls.addStretch()
         self.progress_bar = QProgressBar()
         self.progress_bar.setAccessibleName("Image conversion progress")
         self.progress_bar.setVisible(False)
@@ -353,6 +424,7 @@ class ImageConverterPanel(QWidget):
         layout.addWidget(self.log)
         layout.addStretch()
         self.format.currentTextChanged.connect(self._update_format_controls)
+        self.format.activated.connect(lambda _index: setattr(self, "_format_requested", True))
         self._update_format_controls(self.format.currentText())
 
     @property
@@ -402,6 +474,16 @@ class ImageConverterPanel(QWidget):
         self.cancel_button.hide()
         self.job_finished.emit()
 
+    def receive_files(self, files: object) -> None:
+        """Files from the drop area or the file dialog; other types go to their category."""
+        if not isinstance(files, (list, tuple)):
+            return
+        paths = [Path(raw) for raw in files]
+        if self.router is not None:
+            self.router(paths)
+        else:
+            self.add_files(paths)
+
     def add_files(self, files: object) -> None:
         if not isinstance(files, (list, tuple)):
             return
@@ -415,6 +497,35 @@ class ImageConverterPanel(QWidget):
                 self.files.addItem(item)
                 existing.add(str(path))
         self._update_queue()
+        self._suggest_format()
+
+    def request_format(self, output_format: str) -> bool:
+        """Select an output named in a typed or spoken request."""
+        index = self.format.findText(output_format)
+        if index < 0 or self.busy:
+            return False
+        self.format.setCurrentIndex(index)
+        self._format_requested = True
+        return True
+
+    def _suggest_format(self) -> None:
+        """Avoid a no-op conversion when every queued image already has the chosen format."""
+        if self._format_requested or self.busy:
+            return
+        current = self.format.currentText()
+        formats = set()
+        for index in range(self.files.count()):
+            source = self._source(self.files.item(index))
+            if not isinstance(source, Path):
+                return
+            try:
+                formats.add(_DETECTED_FORMAT.get(detect(source).name))
+            except UnsupportedFile:
+                return
+        alternative = _ALTERNATIVE.get(current)
+        if formats == {current} and alternative and self.format.findText(alternative) >= 0:
+            self.format.setCurrentText(alternative)
+            self._log(f"The files are already {current}. Output format set to {alternative}.")
 
     @staticmethod
     def _source(item: QListWidgetItem) -> Path | ClipboardImage:
@@ -447,9 +558,9 @@ class ImageConverterPanel(QWidget):
 
     def _choose_files(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(
-            self, "Choose images", str(Path.home()), "Images (*.*)"
+            self, "Choose files to convert", str(Path.home()), dialog_filter("Images", image_suffixes()),
         )
-        self.add_files(files)
+        self.receive_files(files)
 
     def _remove_selected(self) -> None:
         if self.busy:
@@ -464,6 +575,7 @@ class ImageConverterPanel(QWidget):
         )
         if selected:
             self.folder.setText(selected)
+            remember_folder(Path(selected), self.settings)
 
     def _update_format_controls(self, output_format: str) -> None:
         is_pdf = output_format == "PDF"
@@ -489,6 +601,14 @@ class ImageConverterPanel(QWidget):
             self._log("No image encoders are available.")
             return
         directory = Path(self.folder.text()).expanduser()
+        if directory.exists() and not directory.is_dir():
+            self._log("The export folder is a file. Choose Browse in Options to pick a folder.")
+            self.options_button.setChecked(True)
+            return
+        self.settings.setValue(IMAGE_FORMAT_KEY, output_format)
+        self._saved.clear()
+        self._output_bytes = 0
+        self.reveal_button.show_for(None)
         ceiling = (self.max_mb.value() or None) if self.max_mb.isEnabled() else None
         worker = ImageConversionWorker(
             sources, directory, output_format, ceiling,
@@ -505,12 +625,28 @@ class ImageConverterPanel(QWidget):
         self.progress_bar.setValue(0)
         self.progress_bar.setVisible(True)
         worker.progress.connect(self._log)
+        worker.saved.connect(self._on_saved)
         worker.file_finished.connect(self._on_conversion_progress)
         worker.completed.connect(self.task_completed)
         worker.finished.connect(self._worker_finished)
         worker.finished.connect(worker.deleteLater)
         self.conversion_progress.emit(0, len(sources))
         worker.start()
+
+    @Slot(str, object)
+    def _on_saved(self, path: str, output_bytes: int) -> None:
+        self._saved.append(Path(path))
+        self._output_bytes += output_bytes
+
+    @property
+    def last_result_card(self) -> ResultCard | None:
+        if self.worker is None or not self._saved:
+            return None
+        count = len(self._saved)
+        return ResultCard("Conversion complete", (
+            f"{count} {self.worker.output_format} {'file' if count == 1 else 'files'}",
+            f"{self._output_bytes:,} bytes written",
+        ))
 
     @Slot(int)
     def _on_conversion_progress(self, completed: int) -> None:
@@ -535,5 +671,12 @@ class ImageConverterPanel(QWidget):
         self.cancel_button.setEnabled(False)
         self.cancel_button.hide()
         self.progress_bar.hide()
-        self._log("Conversion job finished.")
+        if self._saved:
+            folder = self._saved[-1].parent
+            remember_folder(folder, self.settings)
+            count = len(self._saved)
+            self._log(f"Saved {count} {'file' if count == 1 else 'files'} in {folder}")
+            self.reveal_button.show_for(self._saved[-1])
+        else:
+            self._log("Conversion job finished.")
         self.job_finished.emit()

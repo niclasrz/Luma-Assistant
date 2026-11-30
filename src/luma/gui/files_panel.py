@@ -8,8 +8,10 @@ from pathlib import Path
 from typing import Literal
 
 from PySide6.QtCore import QIODevice, QSaveFile, Qt, QThread, Signal
+from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QFileDialog,
+    QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -33,6 +35,7 @@ from luma.actions.files import open_file_error
 from luma.ai.backend import LocalRuntimeUnavailableError
 from luma.ai.context import ContextLimitError
 from luma.ai.document_summary import summarize
+from luma.converter.detect import dialog_filter
 from luma.documents import (
     SUPPORTED_DOCUMENTS,
     DocumentError,
@@ -124,6 +127,7 @@ class FilesWorker(QThread):
 
 class FilesPanel(QWidget):
     job_finished = Signal()
+    activity = Signal(str, int)
 
     def __init__(
         self, db_path: Path, parent: QWidget | None = None, *, configure: Callable[[], None] | None = None,
@@ -133,6 +137,8 @@ class FilesPanel(QWidget):
         self.worker: FilesWorker | None = None
         self.selected: Path | None = None
         self.indexed = False
+        self.router: Callable[[list[Path]], None] | None = None
+        self.setAcceptDrops(True)
         layout = QVBoxLayout(self)
         search = QHBoxLayout()
         self.query = QLineEdit()
@@ -144,15 +150,18 @@ class FilesPanel(QWidget):
         self.find_button = QPushButton("Find")
         self.find_button.clicked.connect(self._search)
         search.addWidget(self.find_button)
+        layout.addLayout(search)
+        index_actions = QHBoxLayout()
         if configure is not None:
             folders = QPushButton("Indexed folders…")
             folders.clicked.connect(configure)
-            search.addWidget(folders)
+            index_actions.addWidget(folders)
         self.rename_button = QPushButton("Rename…")
         self.rename_button.setAccessibleName("Rename the selected indexed file")
         self.rename_button.clicked.connect(self._rename)
-        search.addWidget(self.rename_button)
-        layout.addLayout(search)
+        index_actions.addWidget(self.rename_button)
+        index_actions.addStretch()
+        layout.addLayout(index_actions)
         splitter = QSplitter(Qt.Orientation.Horizontal)
         self.results = QListWidget()
         self.results.setAccessibleName("Found files")
@@ -165,20 +174,21 @@ class FilesPanel(QWidget):
         splitter.addWidget(self.preview)
         splitter.setSizes([300, 450])
         layout.addWidget(splitter, 1)
-        row = QHBoxLayout()
+        # Two rows keep every action inside the compact panel's width.
+        row = QGridLayout()
         self.choose = QPushButton("Choose document…")
         self.open = QPushButton("Open")
         self.read = QPushButton("Read text")
         self.summary = QPushButton("Summarize locally")
         self.export = QPushButton("Export text…")
         self.stop = QPushButton("Cancel")
-        for button, slot in (
+        for index, (button, slot) in enumerate((
             (self.choose, self._choose), (self.open, lambda: self._act("open")),
             (self.read, lambda: self._act("read")), (self.summary, lambda: self._act("summarize")),
             (self.export, self._export), (self.stop, self.cancel),
-        ):
+        )):
             button.clicked.connect(slot)
-            row.addWidget(button)
+            row.addWidget(button, index // 3, index % 3)
         layout.addLayout(row)
         self.status = QLabel()
         self.status.setTextFormat(Qt.TextFormat.PlainText)
@@ -211,6 +221,7 @@ class FilesPanel(QWidget):
         self._update_buttons()
 
     def _show_matches(self, matches: tuple[FileMatch, ...]) -> None:
+        self.activity.emit("files-found", len(matches))
         self.results.clear()
         for match in matches:
             item = QListWidgetItem(match.path.name)
@@ -221,12 +232,44 @@ class FilesPanel(QWidget):
             self.results.setCurrentRow(0)
 
     def _choose(self) -> None:
-        extensions = " ".join(f"*{suffix}" for suffix in SUPPORTED_DOCUMENTS)
-        source, _ = QFileDialog.getOpenFileName(self, "Choose a local document", "", f"Documents ({extensions})")
+        source, _ = QFileDialog.getOpenFileName(
+            self, "Choose a local document", "", dialog_filter("Documents", SUPPORTED_DOCUMENTS),
+        )
         if source:
-            self.results.setCurrentRow(-1)
-            self.selected, self.indexed = Path(source), False
-            self._act("read")
+            self._receive([Path(source)])
+
+    def _receive(self, paths: list[Path]) -> None:
+        if self.router is not None:
+            self.router(paths)
+        elif paths:
+            self.open_document(paths[0])
+
+    def open_document(self, path: Path) -> None:
+        """Read a document the user chose or dropped; it is not added to the index."""
+        if self.busy:
+            return
+        self.results.setCurrentRow(-1)
+        self.selected, self.indexed = path, False
+        self._act("read")
+
+    def search_for(self, query: str) -> None:
+        """Fill the search field from a typed or spoken request and run it."""
+        self.query.setText(query[:200])
+        self.query.setFocus(Qt.FocusReason.OtherFocusReason)
+        if query.strip() and not self.busy:
+            self._search()
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if not self.busy and any(url.isLocalFile() for url in event.mimeData().urls()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        paths = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
+        if paths:
+            event.acceptProposedAction()
+            self._receive(paths)
 
     def _search(self) -> None:
         query = self.query.text().strip()
@@ -270,6 +313,8 @@ class FilesPanel(QWidget):
         if action != "open":
             self.preview.clear()
         self.status.setText("Summarizing on-device…" if action == "summarize" else "Working…")
+        if action in ("search", "summarize"):
+            self.activity.emit("searching-files" if action == "search" else "generating", 0)
         worker.matches.connect(self._show_matches)
         worker.document.connect(self._display_document)
         worker.renamed.connect(self.results.clear)

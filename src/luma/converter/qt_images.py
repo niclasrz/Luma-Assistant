@@ -40,7 +40,7 @@ def _to_pillow(image: QImage) -> Image.Image:
     pixels = rgba.constBits()
     if pixels is None:
         raise ConversionError("Could not allocate memory for the decoded image.")
-    frame = Image.frombytes("RGBA", (rgba.width(), rgba.height()), bytes(pixels))
+    frame = Image.frombytes("RGBA", (rgba.width(), rgba.height()), pixels, "raw", "RGBA", rgba.bytesPerLine())
     profile = rgba.colorSpace().iccProfile().data()
     if profile:
         frame.info["icc_profile"] = bytes(profile)
@@ -49,8 +49,10 @@ def _to_pillow(image: QImage) -> Image.Image:
 
 def load_heif(source: Path) -> Image.Image:
     supported = {bytes(fmt.data()).lower() for fmt in QImageReader.supportedImageFormats()}
-    codec = source.suffix.removeprefix(".").lower().encode("ascii")
-    if codec not in supported:
+    # Content detection already identified HEIF, so a misleading extension must not pick the plugin.
+    named = source.suffix.removeprefix(".").lower().encode("ascii", "ignore")
+    codec = next((name for name in (named, b"heic", b"heif") if name in (b"heic", b"heif") and name in supported), None)
+    if codec is None:
         raise ConversionError("A local HEIC/HEIF decoder is unavailable.")
     reader = QImageReader(str(source), QByteArray(codec))
     reader.setAutoTransform(True)

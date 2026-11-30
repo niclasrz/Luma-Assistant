@@ -1,20 +1,14 @@
-"""Tests für den Open-Meteo-Provider.
+"""Exercise weather parsing and network errors without calling Open-Meteo."""
 
-Kein Test kontaktiert das echte Open-Meteo. Netzwerkzugriffe werden
-entweder über ein gepatchtes `_fetch` (für Parsing-Tests) oder über
-ein gepatchtes `urllib.request.urlopen` (für HTTP-Fehler) ersetzt.
-"""
-
-import urllib.error
 from datetime import date
-from email.message import Message
-from typing import Self
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 from luma.weather.models import WeatherDay
 from luma.weather.open_meteo import OpenMeteoProvider
 from luma.weather.provider import WeatherError
+from luma.web import network
 
 #Helpers
 
@@ -41,46 +35,11 @@ def _provider_with_response(
     return provider
 
 
-class _FakeResponse:
-    """Minimaler Ersatz für den Rückgabewert von urlopen.
+def _patch_fetch_body(monkeypatch: pytest.MonkeyPatch, body: bytes) -> None:
+    def fetch(url, **_options):
+        return network.Response(url, "application/json", "utf-8", body)
 
-    Wird als Context Manager benutzt (`with urlopen(...) as r`),
-    also brauchen wir `__enter__`/`__exit__`.
-    """
-
-    def __init__(self, body: bytes) -> None:
-        self._body = body
-
-    def read(self) -> bytes:
-        return self._body
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(self, *args) -> bool:
-        return False
-
-
-def _patch_urlopen_body(
-    monkeypatch: pytest.MonkeyPatch,
-    body: bytes,
-) -> None:
-    """Lässt urlopen eine feste Byte-Antwort liefern."""
-    monkeypatch.setattr(
-        "urllib.request.urlopen",
-        lambda url, timeout: _FakeResponse(body),
-    )
-
-
-def _patch_urlopen_error(
-    monkeypatch: pytest.MonkeyPatch,
-    error: Exception,
-) -> None:
-    """Lässt urlopen die gegebene Exception werfen."""
-    def fake_urlopen(url, timeout):
-        raise error
-
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr(network, "fetch", fetch)
 
 
 #Erfolgreiche Antwort 
@@ -155,53 +114,24 @@ def test_request_contains_expected_parameters(monkeypatch):
 
 #Netzwerk- und HTTP-Fehler
 
-def test_network_error_raises_weather_error(monkeypatch):
-    _patch_urlopen_error(
-        monkeypatch,
-        urllib.error.URLError("connection refused"),
-    )
+@pytest.mark.parametrize("reason", ["Connection refused", "HTTP error", "Request timed out"])
+def test_network_error_raises_weather_error(monkeypatch, reason):
+    def fetch(_url, **_options):
+        raise network.FetchError(reason)
 
-    with pytest.raises(WeatherError):
-        OpenMeteoProvider().get_weather(52.52, 13.405)
-
-
-def test_http_error_raises_weather_error(monkeypatch):
-    _patch_urlopen_error(
-        monkeypatch,
-        urllib.error.HTTPError(
-            url="https://api.open-meteo.com",
-            code=500,
-            msg="Server Error",
-            hdrs=Message(),
-            fp=None,
-        ),
-    )
-
-    with pytest.raises(WeatherError):
-        OpenMeteoProvider().get_weather(52.52, 13.405)
-
-
-def test_timeout_raises_weather_error(monkeypatch):
-    _patch_urlopen_error(
-        monkeypatch,
-        TimeoutError("timed out"),
-    )
-
+    monkeypatch.setattr(network, "fetch", fetch)
     with pytest.raises(WeatherError):
         OpenMeteoProvider().get_weather(52.52, 13.405)
 
 
 def test_invalid_json_raises_weather_error(monkeypatch):
-    _patch_urlopen_body(monkeypatch, b"this is not json")
-
+    _patch_fetch_body(monkeypatch, b"this is not json")
     with pytest.raises(WeatherError):
         OpenMeteoProvider().get_weather(52.52, 13.405)
 
 
 def test_json_not_an_object_raises_weather_error(monkeypatch):
-    # Gültiges JSON, aber kein Dict (leere Liste).
-    _patch_urlopen_body(monkeypatch, b"[]")
-
+    _patch_fetch_body(monkeypatch, b"[]")
     with pytest.raises(WeatherError):
         OpenMeteoProvider().get_weather(52.52, 13.405)
 
@@ -303,3 +233,44 @@ def test_invalid_longitude_raises_before_fetch(monkeypatch):
 
     with pytest.raises(WeatherError):
         provider.get_weather(52.52, 181.0)
+
+def test_named_forecast_sends_only_explicit_city_and_uses_local_timestamp(monkeypatch):
+    forecast = _valid_response()
+    forecast["current"] = {"time": "2026-10-02T14:30", "temperature_2m": 15.4, "weather_code": 1}
+    calls = []
+    def stop():
+        return False
+
+    def fetch(url, **options):
+        url = urlsplit(url)
+        calls.append((url.hostname, parse_qs(url.query), options))
+        if url.hostname == "geocoding-api.open-meteo.com":
+            return {"results": [{"name": "Zürich", "country": "Switzerland", "country_code": "CH",
+                                 "feature_code": "PPLA", "latitude": 47.378, "longitude": 8.539}]}
+        return forecast
+
+    monkeypatch.setattr("luma.weather.open_meteo.fetch_json", fetch)
+    result = OpenMeteoProvider(stop_requested=stop).get_named_forecast("Zürich, Switzerland")
+    assert result.location == "Zürich, Switzerland"
+    assert result.current_c == 15.4
+    assert result.current_time is not None and result.current_time.isoformat() == "2026-10-02T14:30:00"
+    assert calls[0][1]["name"] == ["Zürich"]
+    assert calls[1][1]["latitude"] == ["47.38"] and calls[1][1]["longitude"] == ["8.54"]
+    assert all(options["stop"] is stop and options["follow"] is False for _, _, options in calls)
+
+
+def test_named_forecast_reports_ambiguity_without_requesting_forecast(monkeypatch):
+    urls = []
+
+    def fetch(url):
+        urls.append(url)
+        return {"results": [
+            {"name": "Springfield", "feature_code": "PPL", "admin1": "Illinois"},
+            {"name": "Springfield", "feature_code": "PPL", "admin1": "Missouri"},
+        ]}
+
+    provider = OpenMeteoProvider()
+    monkeypatch.setattr(provider, "_fetch", fetch)
+    with pytest.raises(WeatherError, match="Several cities match"):
+        provider.get_named_forecast("Springfield")
+    assert len(urls) == 1

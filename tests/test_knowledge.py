@@ -31,8 +31,8 @@ def test_online_is_opt_in_and_general_knowledge_stays_local(monkeypatch):
     assert current_answer("What is the capital of Germany?", enabled=True) is None
     assert current_answer("What is electric current in a circuit?", enabled=True) is None
     assert current_answer("What is an exchange rate?", enabled=True) is None
-    unsupported = current_answer("What is the current stock price?", enabled=True)
-    assert unsupported and unsupported.citation is None
+    # Current questions outside the curated sources continue to the general web lookup.
+    assert current_answer("What is the current stock price?", enabled=True) is None
 
 
 def test_population_sends_only_allowlisted_parameters_and_selects_latest_year(monkeypatch):

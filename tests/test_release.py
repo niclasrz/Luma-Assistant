@@ -389,3 +389,23 @@ def test_entry_initializes_frozen_helpers_before_application(
         "helpers",
         "result.json",
     ]
+
+
+def test_release_verifier_rejects_unused_qt_virtual_keyboard(tmp_path, monkeypatch):
+    import plistlib
+
+    release = _load_release_module()
+    bundle = tmp_path / "LumaAssistant.app"
+    contents = bundle / "Contents"
+    contents.mkdir(parents=True)
+    (contents / "Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleIdentifier": "com.niclasrz.lumaassistant",
+        "CFBundleShortVersionString": "0.1.0",
+        "CFBundleVersion": "1",
+        "LSMinimumSystemVersion": "26.2",
+    }))
+    (contents / "QtVirtualKeyboard.framework").mkdir()
+    monkeypatch.setattr(release, "APP", bundle)
+    monkeypatch.setattr(release, "run", Mock(return_value="arm64"))
+    with pytest.raises(RuntimeError, match="Unexpected Qt Virtual Keyboard component"):
+        release.verify(distribution=False)

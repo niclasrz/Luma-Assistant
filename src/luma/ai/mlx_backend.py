@@ -20,6 +20,10 @@ class MLXBackend:
         self.model: nn.Module | None = None
         self.tokenizer: TokenizerWrapper | None = None
 
+    @property
+    def loaded(self) -> bool:
+        return self.model is not None and self.tokenizer is not None
+
     def _load_model(self) -> None:
         """Load the model and tokenizer on first use."""
 

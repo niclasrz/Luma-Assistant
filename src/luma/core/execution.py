@@ -8,8 +8,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from luma.core.command import Command, Intent
+from luma.core.presentation import ResultCard
+
+if TYPE_CHECKING:
+    from luma.knowledge import Citation
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +36,8 @@ class ActionResult:
     error_code: str | None = None
     # Preserve the existing interactive file-selection logging behavior.
     log: bool = True
+    card: ResultCard | None = None
+    citation: Citation | None = None
 
 
 ActionHandler = Callable[[ActionRequest], ActionResult]

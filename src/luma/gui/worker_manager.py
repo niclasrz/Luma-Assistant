@@ -6,14 +6,19 @@ Worker senden ausschliesslich Qt-Signale; sie greifen nie direkt auf Widgets zu.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, Qt, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 
 from luma.audio.permissions import microphone_permission
 from luma.audio.speech_to_text import TRANSCRIPTION_LANGUAGE_KEY
+from luma.core.presentation import ResultCard
 from luma.gui.voice_worker import VoiceWorker
 from luma.gui.wake_word_worker import WakeWordWorker
 from luma.knowledge import Citation
 from luma.paths import application_settings
+
+# A stalled input device (sleep, wake or a disconnected headset) restarts the
+# wake-word listener after a growing pause instead of disabling it.
+WAKE_RESTART_MS = (1_000, 2_000, 5_000, 10_000, 30_000, 60_000)
 
 
 class WorkerManager(QObject):
@@ -27,6 +32,7 @@ class WorkerManager(QObject):
     listening_started = Signal()
     processing_started = Signal()
     transcript_ready = Signal(str)
+    progress = Signal(str, int)
     result_ready = Signal(str)
     voice_cancelled = Signal()
     voice_error = Signal(str)
@@ -44,6 +50,8 @@ class WorkerManager(QObject):
         self.voice_worker: VoiceWorker | None = None
         self.wake_word_worker: WakeWordWorker | None = None
         self.result_citation: Citation | None = None
+        self.result_card: ResultCard | None = None
+        self.public_preview = False
         self.microphone_name = microphone_name
         self.wake_word_enabled = wake_word_enabled
         self._shutting_down = False
@@ -54,6 +62,11 @@ class WorkerManager(QObject):
         self._wake_capturing = False
         self._wake_failed = False
         self._wake_stopping = False
+        self._wake_stalled = False
+        self._wake_stalls = 0
+        self._wake_restart = QTimer(self)
+        self._wake_restart.setSingleShot(True)
+        self._wake_restart.timeout.connect(self._start_wake_worker)
         self._microphone_permission_pending = False
         self.selection_context = None
         self._wake_audio = None
@@ -119,6 +132,7 @@ class WorkerManager(QObject):
             return
         self.wake_word_enabled = enabled
         if not enabled:
+            self._wake_restart.stop()
             self._request_stop_wake()
             return
         self._wake_failed = False  # bewusste Reaktivierung erlaubt Retry
@@ -143,6 +157,7 @@ class WorkerManager(QObject):
             return
         self._shutting_down = True
         self._pending_voice_start = False
+        self._wake_restart.stop()
         self._request_stop_wake()
         if self.voice_worker is not None:
             self.voice_worker.requestInterruption()
@@ -173,6 +188,10 @@ class WorkerManager(QObject):
             audio=self._wake_audio, push_to_talk=self._pending_push_to_talk,
             language=language if isinstance(language, str) and language in {"de", "en"} else None,
         )
+        # Qt ownership keeps deletion on this thread through deleteLater. A
+        # Python-owned thread object could be freed by the garbage collector
+        # on any thread while Qt still delivers its queued events.
+        worker.setParent(self)
         self._wake_audio = None
         self._pending_push_to_talk = False
         self._voice_cancelled = False
@@ -182,6 +201,7 @@ class WorkerManager(QObject):
         worker.files_ready.connect(self._on_files_ready)
         worker.processing_started.connect(self._on_processing_started)
         worker.transcript_ready.connect(self._on_transcript_ready)
+        worker.progress.connect(self._on_progress)
         worker.result_ready.connect(self._on_result_ready)
         worker.error_occurred.connect(self._on_voice_error)
         worker.finished.connect(self._on_voice_finished)
@@ -202,15 +222,19 @@ class WorkerManager(QObject):
         if not self._can_record():
             return
 
+        self._wake_restart.stop()
         worker = WakeWordWorker(microphone_name=self.microphone_name)
+        worker.setParent(self)
         worker.wake_word_detected.connect(self._on_wake_detected)
         worker.audio_ready.connect(self._on_wake_audio)
         worker.command_timed_out.connect(self._on_wake_command_timeout)
+        worker.stalled.connect(self._on_wake_stalled)
         worker.error_occurred.connect(self._on_wake_error)
         worker.finished.connect(self._on_wake_finished)
         worker.finished.connect(worker.deleteLater)
         self.wake_word_worker = worker
         self._wake_stopping = False
+        self._wake_stalled = False
         worker.start()
 
     def _can_record(self) -> bool:
@@ -281,10 +305,17 @@ class WorkerManager(QObject):
         if self._receiving_voice_result():
             self.transcript_ready.emit(transcript)
 
+    @Slot(str, int)
+    def _on_progress(self, stage: str, count: int) -> None:
+        if self._receiving_voice_result():
+            self.progress.emit(stage, count)
+
     @Slot(str)
     def _on_result_ready(self, result: str) -> None:
         if self._receiving_voice_result():
             self.result_citation = getattr(self.voice_worker, "citation", None)
+            self.result_card = getattr(self.voice_worker, "result_card", None)
+            self.public_preview = getattr(self.voice_worker, "public_preview", False)
             self.result_ready.emit(result)
 
     @Slot(str)
@@ -297,6 +328,9 @@ class WorkerManager(QObject):
         if self.sender() is not self.voice_worker:
             return
         self.voice_worker = None
+        self.result_citation = None
+        self.result_card = None
+        self.public_preview = False
         if self._shutting_down:
             self._finish_shutdown_if_possible()
         elif self._pending_voice_start:
@@ -310,6 +344,7 @@ class WorkerManager(QObject):
             return
         if self.sender() is not self.wake_word_worker:
             return
+        self._wake_stalls = 0
         self._wake_capturing = True
         self.wake_detected.emit()
         self.listening_started.emit()
@@ -327,6 +362,11 @@ class WorkerManager(QObject):
         if self.sender() is self.wake_word_worker and not self._shutting_down and not self._wake_stopping:
             self.wake_word_error.emit("No command detected after the wake word.")
 
+    @Slot()
+    def _on_wake_stalled(self) -> None:
+        if self.sender() is self.wake_word_worker and not self._shutting_down and not self._wake_stopping:
+            self._wake_stalled = True
+
     @Slot(str)
     def _on_wake_error(self, error: str) -> None:
         if self.sender() is not self.wake_word_worker or self._shutting_down or self._wake_stopping:
@@ -340,10 +380,14 @@ class WorkerManager(QObject):
             return
         self.wake_word_worker = None
         self._wake_capturing = False
+        stalled, self._wake_stalled = self._wake_stalled, False
         if self._shutting_down:
             self._finish_shutdown_if_possible()
         elif self._pending_voice_start:
             self._launch_pending_voice()
+        elif stalled and self.wake_word_enabled:
+            self._wake_restart.start(WAKE_RESTART_MS[min(self._wake_stalls, len(WAKE_RESTART_MS) - 1)])
+            self._wake_stalls += 1
         elif self.wake_word_enabled:
             self._start_wake_worker()
 

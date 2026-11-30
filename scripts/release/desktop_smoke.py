@@ -45,6 +45,8 @@ def desktop_smoke(output: str) -> None:
     app = QApplication([])
     geist_available = install_typography(app) and QFontInfo(app.font()).family() == "Geist"
     app.setApplicationName(paths.APPLICATION_NAME)
+    native_hardware = app.platformName() == "cocoa" and os.environ.get("LUMA_SMOKE_HARDWARE") == "1"
+    existing_models = paths.data_directory() / "models" if native_hardware else None
     with TemporaryDirectory(prefix="luma-desktop-smoke-") as temporary:
         root = Path(temporary)
         paths.QStandardPaths.writableLocation = lambda _location: str(root)
@@ -169,7 +171,7 @@ def desktop_smoke(output: str) -> None:
         center.theme.setCurrentText("Light")
         center.select(center.calendar)
         capture("05-calendar-connection")
-        calendar_controls_fit = controls_fit(center.calendar.connect_button, center.calendar.open_web)
+        calendar_controls_fit = controls_fit(center.calendar.connect_button)
         center.select(center.chat)
         # A live-data question exercises the offline chat path and SQLite
         # without installing a model or making a network request.
@@ -565,6 +567,20 @@ def desktop_smoke(output: str) -> None:
             center.chat.question.setText("Keep the computer awake for one minute.")
             center.chat.send_button.click()
             app.processEvents()
+        # Everyday requests reach the same validated tools from typed text.
+        center.chat.question.setText("Convert this image to PNG.")
+        center.chat.send_button.click()
+        unknown = root / "unknown.bin"
+        unknown.write_bytes(bytes(range(256)))
+        center.route_files([unknown], center.converter)
+        everyday = (
+            center.is_selected(center.converter) and center.converter.format.currentText() == "PNG"
+            and "Choose an image" in center.voice_status.text()
+        )
+        center.chat.question.setText("What is on my calendar today?")
+        center.chat.send_button.click()
+        everyday = everyday and center.is_selected(center.calendar) and center.calendar.days.currentText() == "Today"
+        center.show_status("")
         if platform == "darwin":
             from notch_smoke import macos_notch_smoke
 
@@ -572,8 +588,23 @@ def desktop_smoke(output: str) -> None:
         else:
             from luma.gui.status_pill import PILL_ENABLED
 
+            initially_hidden = window._notch is None
             center._save_overlay_option(PILL_ENABLED, True)
-            notch_checks = {"notch_windows_unchanged": window._notch is None and center.navigation.count() == 4}
+            notch_checks = {"status_overlay_optional": initially_hidden and center.navigation.count() == 4}
+            if app.platformName() == "windows":
+                from luma.gui.windows_overlay import WindowsOverlay
+
+                overlay = window._notch.renderer if window._notch is not None else None
+                notch_checks["windows_overlay_passive"] = bool(
+                    isinstance(overlay, WindowsOverlay)
+                    and overlay.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus
+                    and overlay.windowFlags() & Qt.WindowType.WindowTransparentForInput
+                )
+        hardware = None
+        if existing_models is not None:
+            from hardware_smoke import exercise
+
+            hardware = exercise(window, root, existing_models)
         results = {
             **notch_checks,
             "geist_font_available": geist_available,
@@ -591,7 +622,9 @@ def desktop_smoke(output: str) -> None:
             "scheduled_calculation": any(
                 run.status == "completed" and "8 + 4 = 12" in run.detail for run in schedules.history(workflow)
             ),
-            "cloud_disabled_by_default": center.chat.reply_source.currentText() == "On-device",
+            "on_device_chat_only": not hasattr(center.chat, "reply_source") and "Integrations" not in [
+                center.settings_group.navigation.itemText(index) for index in range(center.settings_group.navigation.count())
+            ],
             "calendar_disconnected_by_default": not center.calendar.connected,
             "local_calculation": len(calculated) == 2 and calculated[-1].content == "x = 6",
             "interaction_feedback": feedback_available,
@@ -614,6 +647,7 @@ def desktop_smoke(output: str) -> None:
             "on_demand_diagnostics": diagnostic,
             "maintenance_preview_approve_undo": maintenance,
             "native_keep_awake_start_and_stop": power_started and power_stopped,
+            "everyday_commands_and_file_routing": everyday,
             "expected_native_material": sys.platform != "darwin"
             or center._display_options.high_contrast or center._display_options.reduce_transparency
             or material_backend == "NSGlassEffectView",
@@ -633,6 +667,18 @@ def desktop_smoke(output: str) -> None:
             "pdf_tools_exercised": pdf_tools, "audio_output_available": audio_output,
             "audio_preview_playback": audio_preview,
         }
+        if app.platformName() == "cocoa" and getattr(sys, "frozen", False):
+            from luma.audio.macos_permissions import MacOSMicrophonePermission
+
+            quartz = import_module("Quartz")
+            services = import_module("ApplicationServices")
+            diagnostics["installed_permissions"] = {
+                "microphone": MacOSMicrophonePermission().status().name,
+                "screen_recording": bool(quartz.CGPreflightScreenCaptureAccess()),
+                "accessibility": bool(services.AXIsProcessTrusted()),
+            }
+        if hardware is not None:
+            diagnostics["hardware"] = hardware
         if not results["conversation_roundtrip"]:
             diagnostics["chat_detail"] = chat_detail
         Path(output).write_text(json.dumps(diagnostics, indent=2), encoding="utf-8")

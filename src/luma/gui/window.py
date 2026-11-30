@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import logging
+import os
+import re
 import sqlite3
 import sys
+from collections.abc import Callable
 from datetime import datetime
 from importlib import import_module
 from pathlib import Path
 from time import monotonic
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast, get_args
 
-from PySide6.QtCore import QPoint, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QPoint, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -32,6 +35,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from luma.core.presentation import ResultCard
 from luma.gui.automations import AutomationManager
 from luma.gui.context_menu import LumaContextMenu
 from luma.gui.display_options import system_display_options
@@ -43,13 +47,25 @@ from luma.gui.orb import OrbState, OrbWidget
 from luma.gui.orb_reply import OrbReply, display_number
 from luma.gui.response_view import ResponseDialog
 from luma.gui.setup import SetupDialog
-from luma.gui.status_pill import PILL_ENABLED, Source, Status, StatusPill
+from luma.gui.status_pill import (
+    PILL_ENABLED,
+    PILL_PUBLIC_RESULTS,
+    Source,
+    Status,
+    StatusPill,
+    activity_text,
+)
 from luma.gui.typography import install_typography
 from luma.gui.voice_worker import FileOpenWorker
 from luma.gui.window_settings import RESPONSE_DURATIONS, WindowSettings
 from luma.gui.worker_manager import WorkerManager
 from luma.knowledge import Citation
-from luma.paths import APPLICATION_NAME, database_path, resource_path
+from luma.paths import (
+    APPLICATION_NAME,
+    application_settings,
+    database_path,
+    resource_path,
+)
 from luma.search.catalog import configured
 from luma.search.matcher import FileSearch
 from luma.selection import SHORTCUT_KEY
@@ -66,6 +82,27 @@ if TYPE_CHECKING:
 
 WINDOW_WIDTH = 240
 WINDOW_HEIGHT = 125
+# Cooperative shutdown normally completes within a second. Native calls such as
+# OCR, audio-device start-up or a scan of a stalled volume cannot be interrupted,
+# so quitting never waits longer than this.
+SHUTDOWN_GRACE_MS = 6000
+# Operation stages reported by workers and panels, shown in the status island.
+_ACTIVE_STAGES = {
+    "searching": Status.SEARCHING_WEB, "reading": Status.READING_SOURCES, "loading": Status.LOADING_MODEL,
+    "generating": Status.GENERATING, "weather": Status.WEATHER, "ocr": Status.OCR, "selected-text": Status.SELECTED_TEXT,
+    "searching-files": Status.SEARCHING_FILES, "calendar": Status.CALENDAR,
+}
+_FINAL_STAGES = {
+    "done": Status.DONE, "error": Status.ERROR, "offline": Status.OFFLINE, "cancelled": Status.CANCELLED,
+    "files-found": Status.FILES_FOUND, "events": Status.EVENTS, "next-event": Status.NEXT_EVENT,
+}
+
+
+def exit_process(code: int = 0) -> None:
+    """End the process without destroying threads that are still inside native calls."""
+    # Graceful quit uses normal interpreter cleanup. At the deadline another
+    # thread may hold a logging or stream lock, so do not wait for either.
+    os._exit(code)
 
 
 class LumaWindow(QMainWindow):
@@ -75,9 +112,10 @@ class LumaWindow(QMainWindow):
     keep_awake_changed = Signal(object, str)
     panel_invoked = Signal()
 
-    def __init__(self) -> None:
+    def __init__(self, *, exit_process: Callable[[int], None] | None = None) -> None:
         super().__init__()
         self._closing = False
+        self._exit_process = exit_process
         self._shutdown_complete = False
         self._last_response: str | None = None
         self._last_citation: Citation | None = None
@@ -90,6 +128,8 @@ class LumaWindow(QMainWindow):
         self._desktop_voice = False
         self._summary_capture = False
         self._summary_until = 0.0
+        self._desktop_kind = ""
+        self._web_offline: set[str] = set()
         self._power: KeepAwake | None = None
         self._notch: StatusPill | None = None
         self._windows: WindowManager | None = None
@@ -106,6 +146,7 @@ class LumaWindow(QMainWindow):
         application = QApplication.instance()
         if isinstance(application, QApplication):
             application.applicationStateChanged.connect(self._check_power_deadline)
+            application.focusWindowChanged.connect(self._track_confirmation)
 
         self.file_worker: FileOpenWorker | None = None
         self._file_dialog: FileSelectionDialog | None = None
@@ -149,6 +190,13 @@ class LumaWindow(QMainWindow):
         if self.context_menu.microphone_name != self.manager.microphone_name:
             self._set_microphone(self.context_menu.microphone_name)
         self.window_settings.restore_position(self)
+        self._shutdown_poll = QTimer(self)
+        self._shutdown_poll.setInterval(100)
+        self._shutdown_poll.timeout.connect(self._finish_shutdown_if_ready)
+        self._shutdown_deadline = QTimer(self)
+        self._shutdown_deadline.setSingleShot(True)
+        self._shutdown_deadline.setInterval(SHUTDOWN_GRACE_MS)
+        self._shutdown_deadline.timeout.connect(self._shutdown_timed_out)
         QTimer.singleShot(0, self._start_services)
 
     def _build_application_menu(self) -> None:
@@ -235,7 +283,7 @@ class LumaWindow(QMainWindow):
             self._command_center.desktop_action_requested.connect(self._start_desktop_action)
             self._command_center.chat.response_completed.connect(self._on_chat_completed)
             self._command_center.appearance_changed.connect(self._configure_notch)
-            if sys.platform == "darwin":
+            if sys.platform in ("darwin", "win32"):
                 self._bind_notch_sources(self._command_center)
             for panel in (self._command_center.converter, self._command_center.pdf_converter, self._command_center.media):
                 panel.task_completed.connect(self._on_task_completed)
@@ -250,24 +298,81 @@ class LumaWindow(QMainWindow):
 
     def _bind_notch_sources(self, center: CommandCenter) -> None:
         center.chat.response_started.connect(self._notch_chat_started)
+        center.chat.result_presented.connect(self._notch_chat_result)
         center.chat.job_finished.connect(lambda: self._finish_notch("chat", only_active=True))
+        center.activity.connect(self._panel_activity)
+        center.job_finished.connect(self._clear_finished_activity)
         self._bind_conversion_notch("image", center.converter)
         self._bind_conversion_notch("pdf", center.pdf_converter)
         self._bind_conversion_notch("media", center.media)
 
+    @Slot(str, str, int)
+    def _panel_activity(self, name: str, stage: str, count: int) -> None:
+        if name not in get_args(Source):
+            return
+        source = cast("Source", name)
+        if stage == "offline" and source in ("chat", "voice"):
+            # The answer still arrives; it reports that no source could be reached.
+            self._web_offline.add(source)
+            return
+        if (status := _ACTIVE_STAGES.get(stage)) is not None:
+            self._begin_notch(source, status, total=count if stage == "reading" else 0)
+        elif (status := _FINAL_STAGES.get(stage)) is not None:
+            value = f"{count // 60:02d}:{count % 60:02d}" if stage == "next-event" and 0 <= count < 1440 else ""
+            card = None
+            if status is Status.EVENTS:
+                card = ResultCard("Calendar", (f"{count} upcoming {'event' if count == 1 else 'events'}",))
+            elif status is Status.NEXT_EVENT and value:
+                card = ResultCard("Calendar", (f"Next event · {value}",))
+            self._finish_notch(
+                source, status, total=count if stage in ("files-found", "events") else 0, value=value, card=card,
+            )
+
+    @Slot()
+    def _clear_finished_activity(self) -> None:
+        # Panels can stop without a completion, for example on cancellation. Drop stale progress.
+        center = self._command_center
+        if center is None:
+            return
+        panels: tuple[tuple[Source, QWidget | None], ...] = (
+            ("calendar", center.calendar), ("files", center.files), ("screen", center.screen_panel),
+            ("selection", center.selected_text),
+        )
+        for source, panel in panels:
+            if panel is not None and not panel.busy:
+                self._finish_notch(source, only_active=True)
+
+    @Slot()
+    def _track_confirmation(self, _window: object = None) -> None:
+        modal = QApplication.activeModalWidget()
+        if isinstance(modal, QMessageBox) and len(modal.buttons()) > 1:
+            self._begin_notch("confirm", Status.CONFIRMATION)
+        else:
+            self._finish_notch("confirm", only_active=True)
+
     def _bind_conversion_notch(self, source: Source, panel) -> None:
-        panel.conversion_progress.connect(lambda done, total: self._begin_notch(source, Status.CONVERTING, done, total))
+        def progress(done: int, total: int) -> None:
+            selector = getattr(panel, "format", None)
+            target = selector.currentText().upper() if selector is not None else ""
+            value = "%" if source == "media" and total == 100 else target
+            if value != "%" and not re.fullmatch(r"[A-Z0-9]{2,5}", value):
+                value = ""
+            self._begin_notch(source, Status.CONVERTING, done, total, value=value)
+
+        panel.conversion_progress.connect(progress)
         panel.task_completed.connect(
-            lambda success: self._finish_notch(source, Status.CONVERTED if success else Status.ERROR, only_active=True),
+            lambda success: self._finish_notch(
+                source, Status.CONVERTED if success else Status.ERROR, only_active=True,
+                card=panel.last_result_card if success else None,
+            ),
         )
         panel.job_finished.connect(lambda: self._finish_notch(source, only_active=True))
 
     @Slot()
     def _configure_notch(self) -> None:
-        if sys.platform != "darwin":
-            return
+        platform = QApplication.platformName()
         enabled = (
-            not self._closing and QApplication.platformName() == "cocoa"
+            not self._closing and platform in ("cocoa", "windows")
             and self.window_settings.settings.value(PILL_ENABLED, False, type=bool) is True
             and not self.feedback.enabled("quiet")
         )
@@ -275,12 +380,20 @@ class LumaWindow(QMainWindow):
             self._close_notch()
             return
         if self._notch is None:
-            try:
-                from luma.gui.macos_notch import MacNotch
+            from luma.gui.status_pill import Renderer
 
-                renderer = MacNotch(self, self.window_settings.settings, self._refresh_notch, self._clear_notch)
+            try:
+                renderer: Renderer
+                if platform == "cocoa":
+                    from luma.gui.macos_notch import MacNotch
+
+                    renderer = MacNotch(self, self.window_settings.settings, self._refresh_notch, self._clear_notch)
+                else:
+                    from luma.gui.windows_overlay import WindowsOverlay
+
+                    renderer = WindowsOverlay(self, self.window_settings.settings, self._clear_notch)
             except (ImportError, AttributeError, RuntimeError):
-                logging.getLogger(__name__).debug("The macOS status overlay is unavailable", exc_info=True)
+                logging.getLogger(__name__).debug("The status overlay is unavailable", exc_info=True)
                 return
             self._notch = StatusPill(renderer, self)
         else:
@@ -288,7 +401,7 @@ class LumaWindow(QMainWindow):
 
     def _refresh_notch(self) -> None:
         if self._notch is not None:
-            self._notch.refresh()
+            self._notch.refresh(public_results=self._public_notch_results())
 
     def _clear_notch(self) -> None:
         if self._notch is not None:
@@ -300,16 +413,26 @@ class LumaWindow(QMainWindow):
             self._notch.deleteLater()
             self._notch = None
 
-    def _begin_notch(self, source: Source, status: Status, done: int = 0, total: int = 0) -> None:
+    def _begin_notch(self, source: Source, status: Status, done: int = 0, total: int = 0, value: str = "") -> None:
         if self._notch is not None and not self._closing:
-            self._notch.begin(source, status, done, total)
+            self._notch.begin(source, status, done, total, value)
 
-    def _finish_notch(self, source: Source, status: Status | None = None, *, only_active: bool = False) -> None:
+    def _finish_notch(
+        self, source: Source, status: Status | None = None, *, only_active: bool = False, total: int = 0, value: str = "",
+        text: str = "", card: ResultCard | None = None,
+    ) -> None:
         if self._notch is not None and not self._closing:
-            self._notch.finish(source, status, only_active=only_active)
+            self._notch.finish(
+                source, status, only_active=only_active, total=total, value=value,
+                text=text if text and self._public_notch_results() else "", card=card,
+            )
+
+    def _public_notch_results(self) -> bool:
+        return self.window_settings.settings.value(PILL_PUBLIC_RESULTS, False, type=bool) is True
 
     @Slot()
     def _notch_chat_started(self) -> None:
+        self._web_offline.discard("chat")
         self._begin_notch("chat", Status.THINKING)
 
     @Slot(bool)
@@ -428,8 +551,8 @@ class LumaWindow(QMainWindow):
         if tool.startswith(("window:", "diagnostics:")):
             self._start_desktop_action(tool, voice=True)
             return
-        if (tool in ("converter", "calendar", "calendar-tomorrow")
-                or tool.startswith(("clipboard-", "screen-", "maintenance-"))) and not self._closing:
+        if (tool in ("converter", "calendar", "calendar-today", "calendar-tomorrow")
+                or tool.startswith(("clipboard-", "screen-", "maintenance-", "convert:", "files:"))) and not self._closing:
             center = self._ensure_command_center()
             if center is not None:
                 self.reply.hide()
@@ -480,6 +603,8 @@ class LumaWindow(QMainWindow):
             return
         self._desktop_report = diagnostic
         self._desktop_voice = voice
+        self._desktop_kind = measurement.kind if diagnostic else "window"
+        self._begin_notch("desktop", Status.SYSTEM_CHECK if diagnostic else Status.WINDOWS)
         worker = DesktopJob(operation, self)
         self._desktop_worker = worker
         worker.completed.connect(self._desktop_result)
@@ -497,8 +622,13 @@ class LumaWindow(QMainWindow):
                 and center.is_selected(center.chat)):
             center.chat.show_orb_result(result, recoverable=False, heading="System diagnostics")
         self.feedback.play(Cue.ERROR if error else Cue.TASK)
+        battery = re.search(r"\b(100|[1-9]?[0-9])\s?%", result) if self._desktop_kind == "battery" and not error else None
+        status, value = (Status.ERROR, "") if error else (Status.BATTERY, f"{battery[1]}%") if battery else (Status.DONE, "")
         if self._desktop_voice:
-            self._finish_notch("voice", Status.ERROR if error else Status.READY)
+            self._finish_notch("desktop", only_active=True)
+            self._finish_notch("voice", Status.READY if status is Status.DONE else status, value=value)
+        else:
+            self._finish_notch("desktop", status, value=value)
         if error == "accessibility" and sys.platform == "darwin":
             from luma.window_management.macos import request_permission
 
@@ -568,6 +698,7 @@ class LumaWindow(QMainWindow):
     def _desktop_finished(self) -> None:
         self._desktop_worker = None
         self._desktop_voice = False
+        self._finish_notch("desktop", only_active=True)
         self._on_center_job_finished()
 
     def _show_screen_understanding(self) -> None:
@@ -675,13 +806,11 @@ class LumaWindow(QMainWindow):
             return
         self.file_worker = None
         worker.deleteLater()
-        if self._closing:
-            self.close()
+        self._on_center_job_finished()
 
     def _on_index_stopped(self):
         self._index_stopped = True
-        if self._shutdown_complete:
-            QTimer.singleShot(0, self.close)
+        self._on_center_job_finished()
 
     def _configure_window(self, always_on_top: bool) -> None:
         self.setWindowTitle("Luma Assistant")
@@ -691,7 +820,10 @@ class LumaWindow(QMainWindow):
         if always_on_top:
             self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setStyleSheet("background: transparent;")
+        # Scope the transparency to the orb window. An unscoped rule cascades into
+        # every child panel, popup and dialog and leaves them without a background.
+        self.setObjectName("lumaOrbWindow")
+        self.setStyleSheet("QMainWindow#lumaOrbWindow { background: transparent; }")
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
     def _build_ui(self) -> None:
@@ -783,6 +915,7 @@ class LumaWindow(QMainWindow):
         self.manager.listening_started.connect(self._on_listening_started)
         self.manager.processing_started.connect(self._on_processing_started)
         self.manager.transcript_ready.connect(self._on_transcript_ready)
+        self.manager.progress.connect(self._on_voice_progress)
         self.manager.result_ready.connect(self._on_result_ready)
         self.manager.voice_cancelled.connect(self._on_voice_cancelled)
         self.manager.voice_error.connect(self._on_voice_error)
@@ -854,16 +987,34 @@ class LumaWindow(QMainWindow):
     def _on_processing_started(self) -> None:
         self.feedback.capture_active(False)
         self.orb.set_state(OrbState.PROCESSING)
-        self._begin_notch("voice", Status.THINKING)
+        self._web_offline.discard("voice")
+        self._begin_notch("voice", Status.RECOGNIZING)
         self.show_status("Transcribing...")
 
     def _on_transcript_ready(self, _transcript: str) -> None:
+        self._begin_notch("voice", Status.UNDERSTANDING)
         self.show_status("Processing command...")
 
+    @Slot(str, int)
+    def _on_voice_progress(self, stage: str, count: int) -> None:
+        if self._closing:
+            return
+        if text := activity_text(stage, count):
+            self.show_status(text)
+        self._panel_activity("voice", stage, count)
+
     def _on_result_ready(self, result: str) -> None:
-        source = self.manager.result_citation if self.sender() is self.manager else None
+        from_voice = self.sender() is self.manager
+        source = self.manager.result_citation if from_voice else None
         self._display_result(result, citation=source)
-        self._finish_notch("voice", Status.READY, only_active=True)
+        offline = "voice" in self._web_offline
+        self._web_offline.discard("voice")
+        if offline:
+            self._finish_notch("voice", Status.OFFLINE, only_active=True)
+        else:
+            card = self.manager.result_card if from_voice else None
+            text = result if from_voice and self.manager.public_preview else ""
+            self._finish_notch("voice", Status.RESULT if card else Status.READY, only_active=True, card=card, text=text)
         if not self._closing:
             self.feedback.play(Cue.RESPONSE)
 
@@ -871,6 +1022,7 @@ class LumaWindow(QMainWindow):
         if self._closing:
             return
         self._return_to_idle()
+        self._finish_notch("voice", Status.CANCELLED)
         if self._file_dialog is not None:
             self._file_dialog.listen.setEnabled(True)
             self._file_dialog.status.setText("Voice cancelled.")
@@ -916,8 +1068,18 @@ class LumaWindow(QMainWindow):
         self._finish_notch("voice", Status.ERROR)
         self.feedback.play(Cue.ERROR)
 
+    @Slot(object, str)
+    def _notch_chat_result(self, card: ResultCard | None, text: str) -> None:
+        if "chat" not in self._web_offline:
+            self._finish_notch("chat", Status.READY, only_active=True, card=card, text=text)
+
     def _on_chat_completed(self, success: bool) -> None:
-        self._finish_notch("chat", Status.READY if success else Status.ERROR)
+        offline = "chat" in self._web_offline
+        self._web_offline.discard("chat")
+        self._finish_notch(
+            "chat", Status.OFFLINE if offline else Status.READY if success else Status.ERROR,
+            only_active=success,
+        )
         if not self._closing:
             self.feedback.play(Cue.RESPONSE if success else Cue.ERROR)
 
@@ -973,14 +1135,30 @@ class LumaWindow(QMainWindow):
         self.reply.hide()
         self.hide_status()
 
+    def _stop_model_operations(self) -> bool:
+        dialogs = [
+            widget for widget in QApplication.allWidgets()
+            if isinstance(widget, ModelSetupDialog) and widget.worker is not None
+        ]
+        if not dialogs:
+            return True
+        answer = QMessageBox.question(
+            self, "Model installation", "Stop the model download and quit Luma? You can install the model again later.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        for dialog in dialogs:
+            dialog.cancel_download()
+        return True
+
     def _quit_luma(self) -> None:
-        if self._closing:
+        if self._closing or not self._stop_model_operations():
             return
-        for widget in QApplication.allWidgets():
-            if isinstance(widget, ModelSetupDialog) and widget.worker is not None:
-                QMessageBox.information(self, "Model installation", "Wait for the model download to finish before quitting.")
-                return
         self._closing = True
+        logging.getLogger(__name__).debug("Application quit requested")
+        self._shutdown_deadline.start()
+        self._shutdown_poll.start()
         self._close_notch()
         self._cancel_desktop_action()
         if self._power is not None:
@@ -997,6 +1175,7 @@ class LumaWindow(QMainWindow):
         if self._command_center is not None:
             self._command_center.cancel_jobs()
             self._command_center.setEnabled(False)
+            self._command_center.hide()
         for widget in QApplication.allWidgets():
             if isinstance(widget, (SetupDialog, ModelSetupDialog, FileSelectionDialog)):
                 widget.reject()
@@ -1006,22 +1185,60 @@ class LumaWindow(QMainWindow):
         self.index_manager.shutdown()
         self.manager.request_shutdown()
         self.feedback.begin_shutdown()
+        self._finish_shutdown_if_ready()
 
     def _on_shutdown_finished(self) -> None:
         self._shutdown_complete = True
-        if self._index_stopped:
-            QTimer.singleShot(0, self.close)
+        self._on_center_job_finished()
 
     def _on_center_job_finished(self) -> None:
         if self._closing:
-            QTimer.singleShot(0, self.close)
+            # Let the finishing thread return from run() before checking it.
+            QTimer.singleShot(0, self, self._finish_shutdown_if_ready)
+
+    def shutdown_pending(self) -> list[str]:
+        """Name the work that still prevents an orderly exit."""
+        pending = []
+        for busy, name in (
+            (not self._shutdown_complete, "voice input"), (not self._index_stopped, "file indexing"),
+            (self.file_worker is not None, "opening a file"), (self.automations.busy, "scheduled workflow"),
+            (self._selection_worker is not None, "selected text"), (self._desktop_worker is not None, "desktop action"),
+            (self.feedback.shutting_down, "shutdown sound"),
+            (self._command_center is not None and self._command_center.busy, "panel task"),
+        ):
+            if busy:
+                pending.append(name)
+        # Destroying a running QThread aborts the process, including threads no flag tracks.
+        pending.extend(type(thread).__name__ for thread in self.findChildren(QThread) if thread.isRunning())
+        return list(dict.fromkeys(pending))
+
+    def _finish_shutdown_if_ready(self) -> None:
+        if self._closing and not self.shutdown_pending():
+            self._shutdown_poll.stop()
+            self._shutdown_deadline.stop()
+            self.close()
+
+    def _persist_state(self) -> None:
+        self.window_settings.settings.sync()
+        application_settings().sync()
+
+    def _shutdown_timed_out(self) -> None:
+        pending = self.shutdown_pending()
+        if not pending:
+            self._finish_shutdown_if_ready()
+            return
+        logging.getLogger(__name__).warning(
+            "Quitting after %.0f seconds; still stopping: %s", SHUTDOWN_GRACE_MS / 1000, ", ".join(pending),
+        )
+        if self._exit_process is None:
+            return
+        self._shutdown_poll.stop()
+        self._persist_state()
+        self._exit_process(0)
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if (self._shutdown_complete and self._index_stopped and self.file_worker is None and not self.automations.busy
-                and self._selection_worker is None
-                and self._desktop_worker is None
-                and not self.feedback.shutting_down
-                and (self._command_center is None or not self._command_center.busy)):
+        if self._closing and not self.shutdown_pending():
+            self._persist_state()
             if self._command_center is not None:
                 self._command_center.close()
             event.accept()
@@ -1045,7 +1262,7 @@ def main() -> None:
     app.setApplicationVersion("0.1.0")
     icon_path = resource_path("assets", "luma_icon.png")
     app.setWindowIcon(QIcon(str(icon_path)))
-    window = LumaWindow()
+    window = LumaWindow(exit_process=exit_process)
     window.show()
     window.raise_()
     window.activateWindow()

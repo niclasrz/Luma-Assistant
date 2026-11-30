@@ -31,10 +31,18 @@ def _pillow_heif() -> ModuleType | None:
     return None
 
 
-def _qt_image(frame: Image.Image, profile: bytes | None = None) -> QImage:
-    rgba = frame.convert("RGBA")
-    data = rgba.tobytes()
-    image = QImage(data, rgba.width, rgba.height, rgba.width * 4, QImage.Format.Format_RGBA8888).copy()
+def _write_qt_image(writer: QImageWriter, frame: Image.Image, profile: bytes | None) -> bool:
+    alpha = "A" in frame.getbands()
+    mode = "RGBA" if alpha else "RGB"
+    pixel_format = QImage.Format.Format_RGBA8888 if alpha else QImage.Format.Format_RGB888
+    if frame.mode == mode:
+        data = frame.tobytes()
+    else:
+        with frame.convert(mode) as converted:
+            data = converted.tobytes()
+    # The writer is synchronous. Keep the immutable pixel buffer alive until
+    # it returns so Qt can read it without making a second full-size copy.
+    image = QImage(data, frame.width, frame.height, frame.width * len(mode), pixel_format)
     if image.isNull():
         raise ConversionError("Could not allocate an image for HEIC/HEIF encoding.")
     if profile:
@@ -42,7 +50,7 @@ def _qt_image(frame: Image.Image, profile: bytes | None = None) -> QImage:
         if not color.isValid():
             raise ConversionError("The image contains an invalid color profile.")
         image.setColorSpace(color)
-    return image
+    return writer.write(image)
 
 
 @cache
@@ -98,7 +106,9 @@ def read_heif(source: Path) -> Image.Image:
         width, height = image.size
         if width < 1 or height < 1 or width * height > MAX_IMAGE_PIXELS:
             raise ConversionError("The image has invalid dimensions or exceeds the 40-megapixel processing limit.")
-        return ImageOps.exif_transpose(image.to_pillow())
+        frame = image.to_pillow()
+        ImageOps.exif_transpose(frame, in_place=True)
+        return frame
     except ConversionError:
         raise
     except (OSError, ValueError, RuntimeError, EOFError) as error:
@@ -112,7 +122,7 @@ def export_heif(
     if backend == "qt":
         writer = QImageWriter(str(path), QByteArray(format_name.lower().encode("ascii")))
         writer.setQuality(quality)
-        if not writer.write(_qt_image(frame, metadata.get("icc_profile"))):
+        if not _write_qt_image(writer, frame, metadata.get("icc_profile")):
             raise ConversionError("The system codec could not encode this HEIC/HEIF image.")
     elif backend == "pillow" and (codec := _pillow_heif()) is not None:
         codec.from_pillow(frame).save(path, quality=quality, **metadata)

@@ -23,10 +23,16 @@ _ACCOUNT_SLOT = "google-calendar"
 _AUTHORIZE = "https://accounts.google.com/o/oauth2/v2/auth"
 _TOKEN = "https://oauth2.googleapis.com/token"
 _REVOKE = "https://oauth2.googleapis.com/revoke"
+# Sign-in can include two-step verification and Google's unverified-app notice.
+SIGN_IN_SECONDS = 600
 
 
 class GoogleAuthError(RuntimeError):
     """Calendar authorization could not be completed."""
+
+
+class ReauthorizationRequired(GoogleAuthError):
+    """Google no longer accepts the saved grant; the user must sign in again."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,7 +163,7 @@ def _receive_grant(
         redirect = f"http://{authority}/oauth2/callback"
         server.timeout = 0.25
         open_browser(_authorization_url(client, redirect, state, verifier, writable))
-        deadline = time.monotonic() + 180
+        deadline = time.monotonic() + SIGN_IN_SECONDS
         while not code and not declined:
             check_cancel(stop_requested)
             if time.monotonic() >= deadline:
@@ -197,7 +203,9 @@ def access_token(connection: GoogleConnection, stop_requested: Callable[[], bool
         }, stop_requested=stop_requested)
     except HttpError as error:
         if error.status in (400, 401):
-            raise GoogleAuthError("Google Calendar access expired or was revoked. Reconnect your account.") from error
+            raise ReauthorizationRequired(
+                "Google Calendar access expired or was revoked. Select Reconnect Google Calendar to sign in again."
+            ) from error
         raise
     token = result.get("access_token")
     lifetime = result.get("expires_in")

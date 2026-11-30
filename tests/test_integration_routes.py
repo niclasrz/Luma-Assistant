@@ -121,11 +121,11 @@ def test_typed_summary_waits_for_a_fresh_source_gesture(desktop, monkeypatch):
     assert "No text selected" in center.selected_text.status.text()
 
 
-def test_typed_indexed_open_skips_the_model_and_cloud(app, monkeypatch):
+def test_typed_indexed_open_skips_the_model(app, monkeypatch):
     command = Mock(return_value="Opened approved file.")
     monkeypatch.setattr(chat_panel, "process_command", command)
-    cloud = Mock(side_effect=AssertionError("Cloud must not handle an open action"))
-    monkeypatch.setattr(chat_panel, "cloud_reply", cloud)
+    model = Mock(side_effect=AssertionError("The model must not handle an open action"))
+    monkeypatch.setattr(chat_panel, "local_chat_reply", model)
     panel = chat_panel.ChatPanel()
     try:
         panel.question.setText("Open approved.txt")
@@ -137,7 +137,7 @@ def test_typed_indexed_open_skips_the_model_and_cloud(app, monkeypatch):
         assert command.call_args.args == ("Open approved.txt",)
         assert command.call_args.kwargs["source"] == "text"
         assert "Opened approved file." in panel.transcript.toPlainText()
-        cloud.assert_not_called()
+        model.assert_not_called()
     finally:
         panel.close()
 
@@ -166,7 +166,7 @@ def test_desktop_voice_result_replaces_thinking_even_with_sticky_orb_response(de
     desktop.response_seconds = 0
     desktop._desktop_voice = True
     desktop.manager.processing_started.emit()
-    renderer.present.assert_called_with(Indication(Status.THINKING))
+    renderer.present.assert_called_with(Indication(Status.RECOGNIZING))
     desktop._desktop_result("Synthetic completed action", "")
     renderer.present.assert_called_with(Indication(Status.READY))
     assert desktop._notch._expiry.isActive()

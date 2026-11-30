@@ -33,9 +33,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
-    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
@@ -44,9 +42,6 @@ from PySide6.QtWidgets import (
 
 from luma.clipboard import ClipboardError, read_current
 from luma.gui.clipboard_history import _EXCLUDED, _app_ids
-from luma.integrations.cloud_ai import CloudConfig, CloudError, CloudProvider
-from luma.integrations.credentials import CredentialError
-from luma.integrations.http import NetworkError
 from luma.screen import (
     Cancelled,
     Capture,
@@ -59,7 +54,7 @@ from luma.screen import (
     summarize,
     validate_capture,
 )
-from luma.screen.vision import ApprovedImageRequest, LocalVision, vision_image
+from luma.screen.vision import LocalVision
 from luma.selection import MAX_SELECTION_UNITS
 
 _FULL = (0.0, 0.0, 1.0, 1.0)
@@ -201,7 +196,7 @@ class ScreenJob(QThread):
             self.completed.emit(result, "")
         except InterruptedError:
             return
-        except (ScreenError, ClipboardError, CloudError, CredentialError, NetworkError) as error:
+        except (ScreenError, ClipboardError) as error:
             if not self.isInterruptionRequested():
                 self.completed.emit(None, str(error))
         except (ImportError, RuntimeError, OSError, ValueError, TypeError, AttributeError, KeyError, IndexError, MemoryError):
@@ -212,6 +207,7 @@ class ScreenJob(QThread):
 class ScreenPanel(QWidget):
     back_requested = Signal()
     job_finished = Signal()
+    activity = Signal(str, int)
     native_ready = Signal(int, object, str)
 
     def __init__(self, settings: QSettings, parent: QWidget) -> None:
@@ -288,12 +284,6 @@ class ScreenPanel(QWidget):
         self.local = QPushButton("Local vision setup…")
         self.local.clicked.connect(self._configure_local)
         vision_controls.addWidget(self.local)
-        self.cloud_config = QPushButton("Cloud vision setup…")
-        self.cloud_config.clicked.connect(self._configure_cloud)
-        vision_controls.addWidget(self.cloud_config)
-        self.cloud = QPushButton("Review cloud upload…")
-        self.cloud.clicked.connect(self._cloud)
-        vision_controls.addWidget(self.cloud)
         layout.addLayout(vision_controls)
 
         controls = QHBoxLayout()
@@ -325,7 +315,7 @@ class ScreenPanel(QWidget):
         available = not self.busy
         image = self._image is not None
         visual = self.mode == "visual"
-        for button in (self.capture, self.choose, self.paste, self.language, self.local, self.cloud_config):
+        for button in (self.capture, self.choose, self.paste, self.language, self.local):
             button.setEnabled(available)
         self.preview.setVisible(image)
         self.language.setVisible(image)
@@ -334,12 +324,9 @@ class ScreenPanel(QWidget):
         self.extract.setText(
             "Summarize area" if self.mode == "summarize" else "Explain visible text" if visual else "Extract text",
         )
-        for button in (self.local, self.cloud_config):
-            button.setVisible(visual)
+        self.local.setVisible(visual)
         self.analyze.setVisible(image and visual and self._local_config() is not None)
-        self.cloud.setVisible(image and visual and self._cloud_config() is not None)
         self.analyze.setEnabled(available)
-        self.cloud.setEnabled(available)
         self.output.setVisible(bool(self._text or self._answer))
         for button in (self.copy, self.save):
             button.setVisible(bool(self._text))
@@ -358,14 +345,6 @@ class ScreenPanel(QWidget):
                 return config
         return None
 
-    def _cloud_config(self) -> CloudConfig | None:
-        provider = str(self.settings.value("screen/cloud_provider", ""))
-        model = str(self.settings.value("screen/cloud_model", ""))
-        try:
-            return CloudConfig(CloudProvider[provider], model) if provider and model else None
-        except (KeyError, ValueError):
-            return None
-
     def _configure_local(self) -> None:
         model, _ = QFileDialog.getOpenFileName(self, "Choose the LLaVA 1.5 GGUF model", "", "Models (*.gguf)")
         if not model:
@@ -380,24 +359,6 @@ class ScreenPanel(QWidget):
         self.settings.setValue("screen/local_model", model)
         self.settings.setValue("screen/local_projector", projector)
         self.status.setText("Local vision configured. The model and projector must match.")
-        self._controls()
-
-    def _configure_cloud(self) -> None:
-        providers = {provider.label: provider for provider in CloudProvider}
-        label, approved = QInputDialog.getItem(self, "Cloud vision", "Provider", list(providers), editable=False)
-        if not approved:
-            return
-        model, approved = QInputDialog.getText(self, "Cloud vision", "Image-capable model ID")
-        if not approved:
-            return
-        try:
-            config = CloudConfig(providers[label], model.strip())
-        except ValueError as error:
-            self.status.setText(str(error))
-            return
-        self.settings.setValue("screen/cloud_provider", config.provider.name)
-        self.settings.setValue("screen/cloud_model", config.model)
-        self.status.setText("Cloud vision configured. Save the provider key in Integrations. Each upload requires approval.")
         self._controls()
 
     def _pick(self) -> None:
@@ -467,16 +428,22 @@ class ScreenPanel(QWidget):
 
         self._start(load, "Reading pasted image…", self._image_result)
 
-    def _start(self, job: Callable[[Cancelled], object], status: str, complete: Callable[[object], None]) -> None:
+    def _start(
+        self, job: Callable[[Cancelled], object], status: str, complete: Callable[[object], None], *, stage: str = "",
+    ) -> None:
         if self.worker is not None:
             return
         generation = self._generation
         self.status.setText(status)
         worker = ScreenJob(job, self)
         self.worker = worker
+        if stage:
+            self.activity.emit(stage, 0)
 
         def show(result: object, error: str) -> None:
             if generation == self._generation and not worker.isInterruptionRequested():
+                if stage:
+                    self.activity.emit("error" if error else "done", 0)
                 if error:
                     self.status.setText(error)
                 else:
@@ -524,7 +491,7 @@ class ScreenPanel(QWidget):
             with crop:
                 return recognize(crop, language, cancelled)
 
-        self._start(ocr, "Reading text on-device…", self._ocr_result)
+        self._start(ocr, "Reading text on-device…", self._ocr_result, stage="ocr")
 
     def _take_crop(self) -> Image.Image:
         assert self._image is not None
@@ -551,7 +518,7 @@ class ScreenPanel(QWidget):
         explain = self.mode == "visual"
         self._start(
             lambda cancelled: summarize(text, cancelled, explain=explain),
-            "Explaining text on-device…" if explain else "Summarizing on-device…", self._summary_result,
+            "Explaining text on-device…" if explain else "Summarizing on-device…", self._summary_result, stage="generating",
         )
 
     def _summary_result(self, result: object) -> None:
@@ -570,41 +537,8 @@ class ScreenPanel(QWidget):
             with crop:
                 return config.answer(crop, cancelled)
 
-        self._start(infer, "Analyzing the image on-device…", lambda result: self._show_answer(str(result), "Local visual analysis"))
-
-    def _cloud(self) -> None:
-        config = self._cloud_config()
-        if config is None or self._image is None or self.busy:
-            return
-        generation = self._generation
-        try:
-            with self._image.crop(crop_box(self._image.size, self.preview.region)) as crop:
-                encoded = vision_image(crop)
-        except ScreenError as error:
-            self.status.setText(str(error))
-            return
-        preview = QPixmap()
-        if not preview.loadFromData(encoded):
-            self.status.setText("The upload preview could not be generated.")
-            return
-        confirmation = QMessageBox(self)
-        confirmation.setWindowTitle("Send this screenshot crop?")
-        confirmation.setTextFormat(Qt.TextFormat.PlainText)
-        confirmation.setText(
-            f"Send this image to {config.provider.label} ({config.model}) to explain it? "
-            "The provider may retain the image under its terms and charge for the request."
-        )
-        confirmation.setIconPixmap(preview.scaled(280, 170, Qt.AspectRatioMode.KeepAspectRatio))
-        confirmation.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-        confirmation.setDefaultButton(QMessageBox.StandardButton.No)
-        decision = confirmation.exec()
-        confirmation.deleteLater()
-        if decision != QMessageBox.StandardButton.Yes or generation != self._generation:
-            return
-        upload = ApprovedImageRequest(config, encoded)
-        self._clear_image()
-        self._start(upload.send, f"Sending the approved crop to {config.provider.label}…",
-                    lambda result: self._show_answer(str(result), f"{config.provider.label} visual analysis"))
+        self._start(infer, "Analyzing the image on-device…", lambda result: self._show_answer(str(result), "Local visual analysis"),
+                    stage="generating")
 
     def _show_answer(self, answer: str, label: str) -> None:
         self._answer = answer

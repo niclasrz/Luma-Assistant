@@ -2,6 +2,12 @@
 
 Drop images on **Converter** or use **Add files**, choose a format, then select **Convert**. The export folder and encoding controls are under **Options**. Luma lists available encoders, gives each output a unique name, and preserves the originals.
 
+Every file dialog offers the supported formats and **All files**. Luma identifies a chosen or dropped file from its content, not only its extension, and opens the category that handles it: images, PDF, audio and video, or documents. A HEIC photo saved with a `.jpg` name still converts. Files Luma cannot convert are skipped with a message that names them. **All files** lets you pick any file; it does not make every format convertible.
+
+Luma remembers the last output format of each category and the last export folder you converted into. When every queued image already has the selected format, Luma switches to a useful alternative, for example HEIC to JPEG, and says so. After a successful export, **Show in Finder** (or **Show in Explorer**) selects the new file.
+
+You can also say or type requests such as **Convert this image to HEIC**, **Convert this PDF into PNG images**, **Convert the video to MP3**, or **Wandle dieses Bild in HEIC um**. Luma opens the matching category with that output selected. A named file, such as **Convert holiday.heic to JPEG**, is added only when it has a single match in your indexed folders. Otherwise, drop the file or choose it. Nothing converts until you select **Convert** or **Export**.
+
 Choose one image and select **Preview** to check its dimensions and input size. The converter can read and export single-image HEIC and HEIF with a working local codec. Static SVG import supports self-contained vector shapes and local gradients. Luma rasterizes SVG inputs.
 
 - **Quality** controls JPEG, WebP, AVIF, HEIC and HEIF encoding.
@@ -33,7 +39,7 @@ Choose **Extract embedded images** to save standalone images and their masks as 
 
 **Converter → Audio and video** uses a separately installed FFmpeg executable. Install FFmpeg for your platform and select **Check FFmpeg**. Luma lists outputs whose encoders and container muxers are present. Depending on your installation, these include WAV, FLAC, MP3, M4A, Opus, H.264 MP4 and VP9 WebM. The input picker lists supported audio and video containers. [FFmpeg downloads](https://ffmpeg.org/download.html)
 
-Choose an input, output directory and encoding options. Use the bitrate, sample rate and channel controls for audio. Video can be scaled down proportionally and uses a configurable target bitrate. Luma keeps the first stream of each requested type. Subtitle and data streams, additional tracks, chapters and copied metadata are excluded during conversion. Output files use unique names. The converter accepts sources up to 2 GB and stops conversions after 30 minutes.
+Choose an input, output directory and encoding options. For a source without video, such as a WAV or M4A recording, video outputs are unavailable. When FFmpeg reports the source duration, progress is shown as a percentage. Use the bitrate, sample rate and channel controls for audio. Video can be scaled down proportionally and uses a configurable target bitrate. Luma keeps the first stream of each requested type. Subtitle and data streams, additional tracks, chapters and copied metadata are excluded during conversion. Output files use unique names. The converter accepts sources up to 2 GB and stops conversions after 30 minutes.
 
 FFmpeg runs as a local process with a fixed set of permitted demuxers and file-only input. The preview packages do not bundle FFmpeg. [FFmpeg licence and redistribution terms](https://ffmpeg.org/legal.html)
 

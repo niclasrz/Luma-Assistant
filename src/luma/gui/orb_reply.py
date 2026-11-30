@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 from luma.gui.panel_position import anchored_panel
 from luma.gui.panel_style import PanelColors, PanelSurface
 from luma.gui.typography import RESULT_PT
-from luma.knowledge import Citation, trusted_source_url
+from luma.knowledge import Citation, openable_source
 
 
 def display_number(message: str) -> str | None:
@@ -95,7 +95,7 @@ class OrbReply(PanelSurface):
         self.text.setFont(font)
         self._full_text = number or message.strip()
         self._recoverable = recoverable
-        self._source = citation if citation is not None and trusted_source_url(citation.url) else None
+        self._source = citation if citation is not None and openable_source(citation) else None
         self.source.setText("Source")
         self.source.setToolTip(self._source.title if self._source is not None else "")
         self.source.setVisible(self._source is not None)

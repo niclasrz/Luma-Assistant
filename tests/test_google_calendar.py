@@ -175,17 +175,152 @@ def test_tomorrow_request_opens_calendar_without_a_model_or_connection(app, monk
     center.close()
 
 
-def test_browser_launch_for_calendar_uses_the_official_site(app, monkeypatch):
+def test_calendar_has_no_browser_shortcut_and_still_signs_in_through_the_browser(app):
+    from PySide6.QtWidgets import QPushButton
+
+    panel = CalendarPanel()
+    labels = [button.text() for button in panel.findChildren(QPushButton)]
+    assert "Open in browser" not in labels
+    assert panel.connect_button.text() == "Connect Google Calendar"
+    assert panel.worker is None
+
+
+class Vault:
+    """An in-memory stand-in for the system credential vault."""
+
+    def __init__(self) -> None:
+        self.items: dict[tuple[str, str], str] = {}
+
+    def get_password(self, service, user):
+        return self.items.get((service, user))
+
+    def set_password(self, service, user, secret):
+        self.items[(service, user)] = secret
+
+    def delete_password(self, service, user):
+        del self.items[(service, user)]
+
+
+def test_complete_desktop_sign_in_round_trip(monkeypatch):
+    from luma.integrations import credentials
+
+    vault = Vault()
+    monkeypatch.setattr(credentials, "_vault", lambda: vault)
+    exchanges: list[dict[str, str]] = []
+    deliveries: list[Thread] = []
+    granted = f"{oauth.CALENDAR_LIST} {oauth.EVENTS_READ} {oauth.EVENTS_OWNED}"
+
+    def token_endpoint(method: str, url: str, *, form: dict[str, str], **kwargs) -> dict:
+        assert (method, url) == ("POST", "https://oauth2.googleapis.com/token")
+        exchanges.append(form)
+        if form["grant_type"] == "authorization_code":
+            return {"refresh_token": "fixture-refresh", "scope": granted}
+        return {"access_token": "fixture-access", "expires_in": 3600}
+
+    def browser(url: str) -> None:
+        fields = parse_qs(urlsplit(url).query)
+        assert fields["access_type"] == ["offline"]
+        callback = urlsplit(fields["redirect_uri"][0])
+
+        def approve() -> None:
+            conn = http.client.HTTPConnection("127.0.0.1", callback.port, timeout=3)
+            try:
+                conn.request("GET", f"{callback.path}?state={fields['state'][0]}&code=fixture-code&scope=calendar")
+                with conn.getresponse() as response:
+                    assert response.status == 200
+                    response.read()
+            finally:
+                conn.close()
+
+        deliveries.append(Thread(target=approve))
+        deliveries[-1].start()
+
+    monkeypatch.setattr(oauth, "request_object", token_endpoint)
+    connection = oauth.authorize(CLIENT, True, browser)
+    deliveries[0].join(3)
+    assert connection.can_write and connection.refresh_token == "fixture-refresh"
+    code_exchange = exchanges[0]
+    assert code_exchange["code"] == "fixture-code" and code_exchange["redirect_uri"].startswith("http://127.0.0.1:")
+    assert len(code_exchange["code_verifier"]) >= 43
+
+    oauth.save_connection(connection)
+    restored = oauth.saved_connection()
+    assert restored is not None and restored == connection
+    stored = next(iter(vault.items))
+    assert stored == ("com.niclasrz.lumaassistant.google-calendar", "google-calendar")
+
+    calls = []
+    monkeypatch.setattr(api, "request_object", lambda method, url, **kwargs: calls.append(kwargs) or {"items": [
+        {"id": "test@example.invalid", "summary": "Personal", "primary": True, "accessRole": "owner"},
+    ]})
+    calendar, = api.GoogleCalendar(restored).calendars()
+    assert calendar.owned and calls[0]["headers"]["Authorization"] == "Bearer fixture-access"
+    assert exchanges[-1] == {**CLIENT.fields(), "refresh_token": "fixture-refresh", "grant_type": "refresh_token"}
+
+
+def test_rejected_refresh_token_requires_reauthorization(monkeypatch):
+    def rejected(*args, **kwargs):
+        raise HttpError(400)
+
+    monkeypatch.setattr(oauth, "request_object", rejected)
+    with pytest.raises(oauth.ReauthorizationRequired, match="Reconnect"):
+        oauth.access_token(oauth.GoogleConnection(CLIENT, "revoked", False), None)
+
+
+def test_waiting_for_browser_sign_in_can_be_cancelled():
+    cancel_at = time.monotonic() + 0.3
+    started = time.monotonic()
+    with pytest.raises(InterruptedError):
+        oauth._receive_grant(CLIENT, False, lambda url: None, lambda: time.monotonic() > cancel_at)
+    assert time.monotonic() - started < 2
+    assert oauth.SIGN_IN_SECONDS >= 300
+
+
+def _wait_idle(panel: CalendarPanel) -> None:
+    from PySide6.QtTest import QTest
+
+    deadline = time.monotonic() + 5
+    while panel.busy and time.monotonic() < deadline:
+        QTest.qWait(10)
+    assert not panel.busy
+
+
+def test_revoked_access_offers_reconnect_with_the_saved_client(app, monkeypatch):
     from luma.gui import calendar_panel
 
-    urls = []
-    class Browser:
-        @staticmethod
-        def openUrl(url):
-            urls.append(url.toString())
-            return True
-
-    monkeypatch.setattr(calendar_panel, "QDesktopServices", Browser)
+    saved = oauth.GoogleConnection(CLIENT, "revoked", True)
+    renewed = oauth.GoogleConnection(CLIENT, "renewed", True)
+    stored = []
+    monkeypatch.setattr(oauth, "saved_connection", lambda: saved)
+    monkeypatch.setattr(oauth, "save_connection", stored.append)
+    monkeypatch.setattr(api, "access_token", lambda *args: (_ for _ in ()).throw(
+        oauth.ReauthorizationRequired("Google Calendar access expired or was revoked. Select Reconnect.")))
+    monkeypatch.setattr(calendar_panel.QFileDialog, "getOpenFileName", lambda *args: pytest.fail("No file dialog"))
+    authorized = []
+    monkeypatch.setattr(oauth, "authorize", lambda client, writable, *args: authorized.append((client, writable)) or renewed)
     panel = CalendarPanel()
-    panel.open_web.click()
-    assert urls == ["https://calendar.google.com/"]
+    panel.connected = True
+    panel._update_buttons()
+    assert panel.connect_button.isHidden()
+    panel.refresh()
+    _wait_idle(panel)
+    assert panel.needs_reconnect and not panel.connect_button.isHidden()
+    assert panel.connect_button.text() == "Reconnect Google Calendar"
+    assert "expired or was revoked" in panel.status.text()
+    panel.connect_button.click()
+    _wait_idle(panel)
+    assert authorized == [(CLIENT, False)] and stored == [renewed]
+    assert panel.connected and not panel.needs_reconnect and panel.connect_button.isHidden()
+    assert panel.client is not None and panel.client.connection == renewed
+
+
+def test_connect_adopts_a_connection_already_in_the_vault(app, monkeypatch, tmp_path):
+    saved = oauth.GoogleConnection(CLIENT, "existing", False)
+    monkeypatch.setattr(oauth, "saved_connection", lambda: saved)
+    monkeypatch.setattr(oauth, "authorize", lambda *args: pytest.fail("A saved connection must be reused"))
+    monkeypatch.setenv("LUMA_GOOGLE_OAUTH_CLIENT_FILE", str(tmp_path / "client.json"))
+    panel = CalendarPanel()
+    panel.connect_button.click()
+    _wait_idle(panel)
+    assert panel.connected and panel.client is not None and panel.client.connection == saved
+    assert panel.status.text() == "Connected. Select Fetch events."

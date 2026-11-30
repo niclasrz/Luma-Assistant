@@ -6,6 +6,7 @@ from enum import Enum
 class Intent(Enum):
     OPEN_FILE = "open_file"
     OPEN_CONVERTER = "open_converter"
+    CONVERT = "convert"
     OPEN_CALENDAR = "open_calendar"
     CLIPBOARD_HEIC = "clipboard_heic"
     CLIPBOARD_SEARCH = "clipboard_search"

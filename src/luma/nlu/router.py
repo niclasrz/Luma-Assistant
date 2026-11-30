@@ -8,7 +8,8 @@ from luma.actions.schedules import parse_schedule
 from luma.core.command import Command, Intent
 from luma.diagnostics import parse as diagnostic_request
 from luma.maintenance import mode_for
-from luma.weather.recognition import weather_period
+from luma.nlu import everyday
+from luma.weather.recognition import named_weather, weather_period
 from luma.window_management import parse as window_request
 
 OPEN_PREFIXES = (
@@ -51,10 +52,11 @@ def route_command(text: str) -> Command:
         "wandle das kopierte bild in heic um",
     }:
         return Command(Intent.CLIPBOARD_HEIC)
+    tool_request = tool_request.replace("’", "'")
     if tool_request in {
         "summarize this selected paragraph", "summarize this selected text", "summarize the selection",
         "fasse den ausgewählten absatz zusammen", "fasse den ausgewählten text zusammen",
-    }:
+    } or everyday.selection_summary(tool_request):
         return Command(Intent.SELECTED_SUMMARY)
     screen = {
         "extract the text from this screenshot": "extract", "extract text from this screenshot": "extract",
@@ -64,6 +66,8 @@ def route_command(text: str) -> Command:
     }
     if tool_request in screen:
         return Command(Intent.SCREEN, screen[tool_request])
+    if (screen_mode := everyday.screen_mode(tool_request)) is not None:
+        return Command(Intent.SCREEN, screen_mode)
     if window_request(tool_request) is not None:
         return Command(Intent.WINDOW, tool_request)
     if diagnostic_request(tool_request) is not None:
@@ -87,6 +91,12 @@ def route_command(text: str) -> Command:
         "welche termine habe ich morgen", "zeige meine termine morgen",
     }:
         return Command(Intent.OPEN_CALENDAR, "tomorrow")
+    if (calendar := everyday.calendar_day(tool_request)) is not None:
+        return calendar
+    if (conversion := everyday.conversion(tool_request)) is not None:
+        return conversion
+    if (file_search := everyday.file_search(tool_request)) is not None:
+        return file_search
     if parse_schedule(cleaned) is not None:
         return Command(Intent.SCHEDULE, cleaned)
 
@@ -167,6 +177,9 @@ def route_command(text: str) -> Command:
     ):
         return Command(intent=Intent.OPEN_FILE, target=cleaned)
 
+    if named := named_weather(cleaned):
+        period, place = named
+        return Command(Intent.WEATHER, f"{period}:{place}")
     period = weather_period(cleaned)
     if period is not None:
         return Command(intent=Intent.WEATHER, target=period)

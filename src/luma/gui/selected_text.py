@@ -96,6 +96,7 @@ class SelectedTextPanel(QWidget):
     back_requested = Signal()
     shortcut_requested = Signal(str)
     job_finished = Signal()
+    activity = Signal(str, int)
 
     def __init__(self, settings: QSettings, parent: QWidget) -> None:
         super().__init__(parent)
@@ -293,6 +294,7 @@ class SelectedTextPanel(QWidget):
         self.copy.hide()
         self._expiry.start()
         self.status.setText("Working on-device…")
+        self.activity.emit("selected-text", 0)
         worker = SelectionWorker(messages, self)
         self.worker = worker
         self._update_controls()
@@ -306,6 +308,7 @@ class SelectedTextPanel(QWidget):
         if self.worker is None or self.worker.isInterruptionRequested() or not self.isVisible():
             return
         self.status.setText(error or "On-device result.")
+        self.activity.emit("error" if error else "done", 0)
         if answer:
             self.result.setPlainText(answer)
             self.result.show()

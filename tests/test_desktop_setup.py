@@ -420,6 +420,7 @@ def test_wake_handoff_waits_for_stream_owner_and_shutdown(app, monkeypatch):
         wake_word_detected = Signal()
         audio_ready = Signal(object)
         command_timed_out = Signal()
+        stalled = Signal()
         error_occurred = Signal(str)
         finished = Signal()
 
@@ -441,6 +442,7 @@ def test_wake_handoff_waits_for_stream_owner_and_shutdown(app, monkeypatch):
         selection_ready = Signal(object, str)
         processing_started = Signal()
         transcript_ready = Signal(str)
+        progress = Signal(str, int)
         result_ready = Signal(str)
         error_occurred = Signal(str)
         finished = Signal()
@@ -466,6 +468,8 @@ def test_wake_handoff_waits_for_stream_owner_and_shutdown(app, monkeypatch):
     manager.activate()
     wake, = wakes
     assert manager.wake_word_worker is wake
+    # Qt owns the workers, so only deleteLater on this thread destroys them.
+    assert wake.parent() is manager
     audio = object()
     wake.wake_word_detected.emit()
     wake.audio_ready.emit(audio)
@@ -474,7 +478,7 @@ def test_wake_handoff_waits_for_stream_owner_and_shutdown(app, monkeypatch):
     wake.running = False
     wake.finished.emit()
     voice, = voices
-    assert voice.audio is audio
+    assert voice.audio is audio and voice.parent() is manager
     stopped = []
     manager.shutdown_finished.connect(lambda: stopped.append(True))
     manager.request_shutdown()

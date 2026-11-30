@@ -14,10 +14,12 @@ from luma.audio.microphone import record_audio
 from luma.audio.speech_to_text import transcribe_audio
 from luma.core.command import Intent
 from luma.core.controller import process_command
+from luma.core.presentation import ResultCard
 from luma.knowledge import Citation, current_answer
 from luma.nlu.router import route_command
 from luma.paths import application_settings, database_path
 from luma.search.matcher import AmbiguousFiles, can_open_indexed
+from luma.web.search import Need, plan_lookup, refers_back
 
 
 def _strip_wake_prefix(text: str) -> str:
@@ -43,6 +45,7 @@ class VoiceWorker(QThread):
     selection_ready = Signal(object, str)
     processing_started = Signal()
     transcript_ready = Signal(str)
+    progress = Signal(str, int)
     result_ready = Signal(str)
     error_occurred = Signal(str)
 
@@ -57,6 +60,9 @@ class VoiceWorker(QThread):
         self.audio = audio
         self.language = language
         self.citation: Citation | None = None
+        self.result_card: ResultCard | None = None
+        self.public_preview = False
+        self.sources: tuple[Citation, ...] = ()
         self._released = Event() if push_to_talk else None
 
     def finish_recording(self) -> None:
@@ -65,6 +71,14 @@ class VoiceWorker(QThread):
 
     def _remember_source(self, citation: Citation) -> None:
         self.citation = citation
+
+    def _remember_sources(self, sources: tuple[Citation, ...]) -> None:
+        self.sources = sources
+        if sources and self.citation is None:
+            self.citation = sources[0]
+
+    def _set_result_card(self, card: ResultCard) -> None:
+        self.result_card = card
 
     def run(self) -> None:
         try:
@@ -119,23 +133,32 @@ class VoiceWorker(QThread):
             outcome: list[bool] = []
             online = application_settings().value("online_knowledge_enabled", False, type=bool) is True
             intent = route_command(transcript).intent
-            if intent is Intent.UNKNOWN:
+            plan = plan_lookup(transcript)
+            public = plan.need not in (Need.LOCAL, Need.SECRET)
+            if intent is Intent.WEATHER:
+                self.progress.emit("weather", 0)
+            if intent is Intent.UNKNOWN and public:
                 lookup = current_answer(transcript, enabled=online, stop_requested=self.isInterruptionRequested)
                 if lookup is not None:
                     if not self.isInterruptionRequested():
                         self.citation = lookup.citation
+                        self.public_preview = lookup.citation is not None
                         self.result_ready.emit(lookup.text)
                     return
             response = process_command(
                 transcript, source="voice", on_file_opened=self.file_opened.emit,
                 on_tool_opened=self.tool_requested.emit, stop_requested=self.isInterruptionRequested,
-                on_outcome=outcome.append,
+                on_outcome=outcome.append, on_card=self._set_result_card, on_source=self._remember_source,
             )
-            if outcome == [False] and response == "Unknown command." and _is_question(transcript):
+            if outcome == [False] and response == "Unknown command." and (
+                _is_question(transcript) or plan.online or refers_back(transcript)
+            ):
                 response = local_chat_reply(
                     transcript, (), online=online, stop_requested=self.isInterruptionRequested,
-                    on_citation=self._remember_source,
+                    on_citation=self._remember_source, on_sources=self._remember_sources,
+                    on_progress=self.progress.emit,
                 )
+                self.public_preview = public and bool(self.citation or self.sources)
                 outcome[0] = True
             if self.isInterruptionRequested():
                 return

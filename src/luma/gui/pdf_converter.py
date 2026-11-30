@@ -1,10 +1,12 @@
 """Run PDF conversions outside the GUI thread."""
 
 import logging
+from collections.abc import Callable
 from enum import StrEnum
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, Signal, Slot
+from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -19,9 +21,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from luma.converter.detect import dialog_filter
 from luma.converter.images import ConversionError
 from luma.converter.pdf import export_pdf_pages
 from luma.converter.pdf_tools import extract_pdf_images, optimize_pdf
+from luma.core.presentation import ResultCard
+from luma.gui.converter import RevealButton, remember_folder, remembered_folder
+from luma.paths import application_settings
+
+OPERATION_KEY = "converter/pdf_operation"
 
 
 class PdfOperation(StrEnum):
@@ -32,6 +40,7 @@ class PdfOperation(StrEnum):
 
 class PdfExportWorker(QThread):
     progress = Signal(int, int)
+    saved = Signal(str, object)
     result = Signal(str)
     completed = Signal(bool)
 
@@ -49,17 +58,20 @@ class PdfExportWorker(QThread):
                     self.source, self.destination, stop_requested=self.isInterruptionRequested,
                 )
                 self.result.emit(f"Saved {path}\n{before:,} → {after:,} bytes")
+                self.saved.emit(str(path), ResultCard("PDF optimized", (f"{after:,} bytes written",)))
             elif self.operation == PdfOperation.IMAGES:
                 images = extract_pdf_images(
                     self.source, self.destination, stop_requested=self.isInterruptionRequested,
                 )
                 self.result.emit(f"Extracted {len(images)} images to {images[0].parent}")
+                self.saved.emit(str(images[0]), ResultCard("PDF image export complete", (f"{len(images)} images",)))
             else:
                 files = export_pdf_pages(
                     self.source, self.destination, dpi=self.dpi, on_page=self.progress.emit,
                     stop_requested=self.isInterruptionRequested,
                 )
                 self.result.emit(f"Exported {len(files)} pages to {files[0].parent}")
+                self.saved.emit(str(files[0]), ResultCard("PDF export complete", (f"{len(files)} PNG pages",)))
         except InterruptedError:
             self.result.emit("PDF operation cancelled.")
             return
@@ -80,10 +92,14 @@ class PdfConverterPanel(QWidget):
     job_finished = Signal()
     task_completed = Signal(bool)
     conversion_progress = Signal(int, int)
+    last_result_card: ResultCard | None = None
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.worker: PdfExportWorker | None = None
+        self.router: Callable[[list[Path]], None] | None = None
+        self.settings = application_settings()
+        self.setAcceptDrops(True)
         layout = QVBoxLayout(self)
         form = QFormLayout()
         self.operation = QComboBox()
@@ -91,10 +107,13 @@ class PdfConverterPanel(QWidget):
         self.operation.addItem("Extract embedded images", PdfOperation.IMAGES)
         self.operation.addItem("Optimize file size", PdfOperation.OPTIMIZE)
         self.operation.setAccessibleName("PDF operation")
+        self.operation.setCurrentIndex(max(0, self.operation.findData(self.settings.value(OPERATION_KEY, "", type=str))))
         form.addRow("Operation", self.operation)
         self.source = QLineEdit()
         self.source.setAccessibleName("PDF file to export")
-        self.folder = QLineEdit(str(Path.home() / "Downloads"))
+        self.source.setPlaceholderText("Drop a PDF here or choose Browse")
+        self.source.returnPressed.connect(self._start)
+        self.folder = QLineEdit(remembered_folder(self.settings))
         self.folder.setAccessibleName("PDF export folder")
         for label, field, choose in (
             ("PDF file", self.source, self._choose_pdf), ("Export folder", self.folder, self._choose_folder),
@@ -123,6 +142,9 @@ class PdfConverterPanel(QWidget):
         self.stop.setEnabled(False)
         self.stop.clicked.connect(self.cancel)
         buttons.addWidget(self.stop)
+        self.reveal = RevealButton()
+        buttons.addWidget(self.reveal)
+        buttons.addStretch()
         layout.addLayout(buttons)
         self.progress = QProgressBar()
         self.progress.setAccessibleName("PDF export progress")
@@ -141,14 +163,45 @@ class PdfConverterPanel(QWidget):
         return self.worker is not None
 
     def _choose_pdf(self) -> None:
-        path, _filter = QFileDialog.getOpenFileName(self, "Choose PDF", self.source.text(), "PDF files (*.pdf)")
+        path, _filter = QFileDialog.getOpenFileName(
+            self, "Choose PDF", self.source.text(), dialog_filter("PDF files", (".pdf",)),
+        )
         if path:
-            self.source.setText(path)
+            self._receive([Path(path)])
+
+    def _receive(self, paths: list[Path]) -> None:
+        if self.router is not None:
+            self.router(paths)
+        elif paths:
+            self.set_source(paths[0])
+
+    def set_source(self, path: Path, operation: PdfOperation | None = None) -> None:
+        if self.busy:
+            return
+        self.source.setText(str(path))
+        if operation is not None:
+            self.operation.setCurrentIndex(self.operation.findData(operation))
+        self.reveal.show_for(None)
+        self.status.setText(f"{path.name} is ready. Select {self.export.text()} to start.")
+        self.export.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if not self.busy and any(url.isLocalFile() for url in event.mimeData().urls()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        paths = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
+        if paths:
+            event.acceptProposedAction()
+            self._receive(paths)
 
     def _choose_folder(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "Choose export folder", self.folder.text())
         if path:
             self.folder.setText(path)
+            remember_folder(Path(path), self.settings)
 
     def _refresh_operation(self) -> None:
         operation = PdfOperation(self.operation.currentData())
@@ -169,6 +222,12 @@ class PdfConverterPanel(QWidget):
         if not self.source.text().strip() or not self.folder.text().strip():
             self.status.setText("Choose a PDF file and an export folder.")
             return
+        folder = Path(self.folder.text()).expanduser()
+        if folder.exists() and not folder.is_dir():
+            self.status.setText("The export folder is a file. Choose Browse to pick a folder.")
+            return
+        self.settings.setValue(OPERATION_KEY, str(self.operation.currentData()))
+        self.reveal.show_for(None)
         worker = PdfExportWorker(
             Path(self.source.text()).expanduser(), Path(self.folder.text()).expanduser(), self.dpi.value(),
             PdfOperation(self.operation.currentData()), self,
@@ -181,12 +240,21 @@ class PdfConverterPanel(QWidget):
         self.progress.setRange(0, 0)
         self.progress.show()
         worker.result.connect(self.status.setText)
+        self.last_result_card = None
+        worker.saved.connect(self._on_saved)
         worker.completed.connect(self.task_completed)
         worker.progress.connect(self._on_progress)
         self.conversion_progress.emit(0, 0)
         worker.finished.connect(self._finished)
         worker.finished.connect(worker.deleteLater)
         worker.start()
+
+    @Slot(str, object)
+    def _on_saved(self, path: str, card: ResultCard) -> None:
+        output = Path(path)
+        self.last_result_card = card
+        self.reveal.show_for(output)
+        remember_folder(output.parent, self.settings)
 
     def _on_progress(self, page: int, total: int) -> None:
         self.progress.setRange(0, total)

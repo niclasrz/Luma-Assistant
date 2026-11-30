@@ -6,17 +6,15 @@ from unittest.mock import Mock
 import pytest
 from PIL import Image, ImageDraw, ImageFont
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QFileDialog, QMessageBox
+from PySide6.QtWidgets import QFileDialog, QPushButton
 
 from luma.core.command import Intent
 from luma.core.controller import process_command
 from luma.gui import screen_panel
 from luma.gui.command_center import CommandCenter
-from luma.integrations import cloud_ai
 from luma.nlu.router import route_command
 from luma.paths import resource_path
 from luma.screen import ScreenError, opaque_rgb, open_image, recognize
-from luma.screen.vision import ApprovedImageRequest, vision_image
 
 ENGLISH = "Project status: The quick brown fox."
 GERMAN = "Überprüfung abgeschlossen. Grüße aus Zürich."
@@ -209,48 +207,18 @@ def test_transparent_pixels_cannot_reveal_hidden_rgb():
         assert result.getbbox() is None
 
 
-def test_cloud_approval_is_per_request_and_transmits_only_confirmed_crop(app, monkeypatch):
-    requests = Mock(return_value=cloud_ai.CloudReply("A blue image.", None, None))
-    monkeypatch.setattr("luma.screen.vision.reply_to_image", requests)
+def test_legacy_cloud_vision_preferences_offer_no_upload(app):
     center = CommandCenter()
     try:
+        center.settings.setValue("screen/cloud_provider", "OPENAI")
+        center.settings.setValue("screen/cloud_model", "image-model-fixture")
         center.open_tool("screen-visual")
         panel = center.screen_panel
         assert panel is not None
-        panel.settings.setValue("screen/cloud_provider", "OPENAI")
-        panel.settings.setValue("screen/cloud_model", "image-model-fixture")
         panel._adopt(Image.new("RGB", (64, 32), "blue"))
-        assert panel.analyze.isHidden()
-        panel.preview.region = (0.0, 0.0, 0.5, 1.0)
-        monkeypatch.setattr(QMessageBox, "exec", lambda _: QMessageBox.StandardButton.No)
-        panel.cloud.click()
-        requests.assert_not_called()
-        monkeypatch.setattr(QMessageBox, "exec", lambda _: QMessageBox.StandardButton.Yes)
-        panel.cloud.click()
-        wait_worker(center)
-        requests.assert_called_once()
-        with Image.new("RGB", (32, 32), "blue") as expected:
-            assert requests.call_args.args[1] == vision_image(expected)
-        assert "OpenAI visual analysis" in panel.status.text()
-        assert panel._image is None
-        panel.cloud.click()
-        requests.assert_called_once()
+        labels = {button.text() for button in panel.findChildren(QPushButton) if not button.isHidden()}
+        assert "Local vision setup…" in labels
+        assert not any("cloud" in label.casefold() for label in labels)
+        assert not hasattr(panel, "cloud")
     finally:
         center.close()
-
-
-@pytest.mark.parametrize("provider", list(cloud_ai.CloudProvider))
-def test_approved_request_pins_provider_and_image_bytes(monkeypatch, provider):
-    config = cloud_ai.CloudConfig(provider, "vision-model")
-    transport = Mock(return_value={
-        "output": [{"type": "message", "content": [{"type": "output_text", "text": "approved"}]}],
-        "content": [{"type": "text", "text": "approved"}],
-    })
-    monkeypatch.setattr(cloud_ai, "request_object", transport)
-    monkeypatch.setattr(cloud_ai, "read_secret", lambda _: "synthetic-test-key")
-    with Image.new("RGB", (12, 12), "blue") as fixture:
-        upload = ApprovedImageRequest(config, vision_image(fixture))
-    assert upload.send(lambda: False) == "approved"
-    with pytest.raises(ScreenError, match="Approve"):
-        upload.send(lambda: False)
-    transport.assert_called_once()

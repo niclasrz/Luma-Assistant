@@ -21,7 +21,7 @@ dependencies = [
     "httpx>=0.28,<1",
     "certifi>=2026.10.18",
     "filelock>=4.2.1",
-    "cryptography>=46,<48",
+    "cryptography>=50.0.2,<51",
     "psutil>=7.2.2,<8",
     "keyring>=25.6,<26; sys_platform == 'darwin' or sys_platform == 'win32'",
     "tqdm>=4.66",

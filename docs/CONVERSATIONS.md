@@ -18,7 +18,7 @@ In **Privacy**, use **Back up history** to save conversations, messages, dates a
 
 **Privacy** also lets you add, edit, delete and clear personal notes stored in a separate local database. Turn on **Use saved notes in local chat** to include the five most recently added notes in future local model requests. Luma saves only notes you enter directly. Disabling the option keeps your notes available for editing or deletion.
 
-Open the panel from Luma's menu or press **Command–Shift–Space** on macOS or **Ctrl–Shift–Space** on Windows while Luma is active. Use **History** to open the conversation list, **Options** to choose lookup or a provider, and the expand button for more reading space. Escape dismisses the panel without clearing the conversation.
+Open the panel from Luma's menu or press **Command–Shift–Space** on macOS or **Ctrl–Shift–Space** on Windows while Luma is active. Use **History** to open the conversation list and **Options** for online lookup and model setup. The panel grows when these sections need more room, and you can drag its lower corner for more reading space. Escape or **Done** dismisses the panel without clearing the conversation or quitting Luma.
 
 In **Settings → Appearance**, choose System, Light, or Dark. Luma follows the operating system's transparency and contrast preferences. Drag the lower corner of the orb panel to resize it.
 
@@ -34,16 +34,36 @@ Ask for **today's news** or **Swiss federal press releases and NASA technology u
 
 Each request sends only the fixed provider route and applicable public codes, such as a country and reference year. Providers receive the usual network connection information. The local model does not receive provider webpages. Click a source under a saved answer to open it in your browser, or ask “What sources support this answer?” to show the most recent answer’s citation again.
 
-Online lookup is off by default. Topic-specific news and stock prices remain outside its coverage. If a provider times out, supplies conflicting figures, or lacks the requested observation, Luma reports the gap.
+Online lookup is off by default. If a provider times out, supplies conflicting figures, or lacks the requested observation, Luma reports the gap.
 
-Cancel keeps the saved question and discards the unfinished reply. Cancellation takes effect between generation steps. A native operation already in progress, such as loading model weights, can take longer to stop. Luma waits for that operation before starting another request or completing shutdown.
+### Web search
+
+With Online lookup on, Luma also searches the web for current events, explicit search requests, software versions, documentation, error messages, comparisons and requests for sources. Try “What is happening in Switzerland today?”, “Search the internet for the latest information about Rust”, “What is the latest version of numpy?”, “Find the official documentation for httpx”, “Search for information about this error: …”, “Compare the Raspberry Pi 5 and the Raspberry Pi 4” or “Summarize https://www.python.org/downloads/”. Ordinary questions, calculations and commands stay on the device. After a question, “Search the web for the latest information about this” searches for that question’s subject. Questions about your own calendar, files, screen or selection never become web searches.
+
+Typed and spoken requests share the same commands, without a model: for example “What is on my calendar today?”, “Find the tax document”, “Summarize the text I selected”, “Explain the text on my screen”, “Keep my Mac awake for two hours”, “Organize my Downloads folder” and “Put VS Code on the left and Brave on the right”. German phrasing such as „Was steht heute in meinem Kalender?“ and „Halte meinen Mac zwei Stunden wach“ works too. Organizing files and changing calendar events still ask for confirmation first.
+
+Luma never opens a browser for this. It queries documented services that need no account: Wikipedia and its daily Current events page, Swiss federal press releases, the GDELT news index, Hacker News, Stack Overflow, PyPI, npm and GitHub releases, plus a website you name. It reads the most relevant pages, keeps short excerpts and lets the local model write the answer with numbered citations. The sources appear beneath the answer with their site, publication date when the page states one, retrieval date, and whether the page itself was read or only a search result was available. The closing note states that the summary was generated on this computer. Check the sources for important details; small local models can misattribute a citation.
+
+For general web results beyond these sources, open **Settings → Privacy → Web search** and choose **Brave Search API** with your own key, which Brave bills by usage, or a **SearXNG instance** with JSON output enabled. The key stays in the system credential vault. [Brave Search API](https://brave.com/search/api/) · [SearXNG search API](https://docs.searxng.org/dev/search_api.html)
+
+Only a short search query leaves the computer. Luma removes file paths, email addresses, IP addresses and long identifiers from it, and never sends conversation history, saved notes, documents or clipboard contents. Requests about your own files, calendar, clipboard or screen stay local, and messages that look like they contain a password, key or token are not searched. Web content is treated as untrusted data: Luma fetches only public HTTPS addresses, refuses local and private network addresses, re-checks every redirect, accepts only text formats, limits sizes and waits, and instructs the model to ignore instructions inside pages. Retrieved content never triggers actions. With Online lookup off, Luma sends nothing and says when a request needs the web.
+
+Wikipedia limits clients that do not identify a contact, and GDELT asks for at most one request every five seconds. When a provider is unavailable, Luma uses the others and says so if nothing usable was retrieved.
+
+Cancel keeps the saved question and discards the unfinished reply. Cancellation takes effect between generation steps. A native operation already in progress, such as loading model weights, can take longer to stop. Luma waits for that operation before starting another request. Quitting waits at most six seconds for such operations.
 
 Automatic history storage is separate from the original Luma database. No V1 data migration occurs.
 
-## Optional cloud chat
-
-In **Integrations**, choose OpenAI or Anthropic and enter a model ID from your account and your own API key. Luma saves the key in macOS Keychain or Windows Credential Manager. **Test saved configuration** checks access to the model without generating a response.
-
-**Assistant** opens in on-device mode. You can switch providers for a question. Luma asks you to approve that individual message before sending it. The request contains the message you typed and the response instructions. Conversation history, memory notes, and files stay on the device. Responses are saved in local history. The provider can charge for usage, and Luma displays the token counts the provider returns. Check account pricing and data policies before using a provider. [OpenAI API pricing](https://openai.com/api/pricing/) · [Claude API pricing](https://platform.claude.com/docs/en/about-claude/pricing)
-
 With online lookup enabled, ask for the latest technology news to fetch the latest dated update from NASA’s Technology feed. Luma shows the publication and retrieval time and links to the original article. Voice replies show the same source link beneath the orb. [NASA’s public feeds](https://www.nasa.gov/rss-feeds/)
+
+## Models and providers
+
+Chat, voice commands, selected text and screen summaries use on-device models only. Luma no longer includes the OpenAI and Anthropic integrations. Model backends implement the interface in `luma.ai.backend` and are created in `luma.ai.factory`, so another provider can be added there without changing the chat surfaces.
+
+Installations that used those integrations start normally. Luma removes the saved provider model IDs and cloud-vision choice at startup and never reads saved provider API keys. To remove a key from this computer, delete the `com.niclasrz.lumaassistant.cloud-openai` or `com.niclasrz.lumaassistant.cloud-anthropic` entry in Keychain Access or Windows Credential Manager.
+
+### Optional status overlay
+
+Enable the status overlay in Appearance to follow activity above the orb. It expands for operation details and structured results. **Preview answers from public sources** also shows a short excerpt of eligible sourced answers over other apps. Quiet mode hides the overlay. Open the orb or its panel for the full answer and source links.
+
+Ask for the weather in a named city, such as “Weather in Zürich, Switzerland” or “Wetter in Zürich, Schweiz.” Desktop weather sends the city and approximate coordinates to Open-Meteo. The card includes the local observation time and the day's forecast when available. [Open-Meteo forecast documentation](https://open-meteo.com/en/docs) and [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)

@@ -37,6 +37,8 @@ def verify(distribution=True):
     if run("lipo", "-archs", executable, capture=True).strip() != "arm64":
         raise RuntimeError("Main executable must be arm64")
     for file in (APP / "Contents").rglob("*"):
+        if "qtvirtualkeyboard" in file.name.casefold():
+            raise RuntimeError(f"Unexpected Qt Virtual Keyboard component: {file.name}")
         if not file.is_file() or file.is_symlink():
             continue
         with file.open("rb") as stream:
@@ -76,7 +78,8 @@ def dmg(local=False):
     evidence.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="dmg-", dir=evidence) as temporary:
         staging = Path(temporary)
-        run("ditto", APP, staging / "LumaAssistant.app")
+        # APFS can clone the verified bundle's data blocks during DMG staging.
+        run("cp", "-cpR", APP, staging / "LumaAssistant.app")
         (staging / "Applications").symlink_to("/Applications")
         run("hdiutil", "create", "-volname", "Luma Assistant", "-srcfolder", staging,
             "-format", "UDZO", "-ov", DMG)

@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import BinaryIO
 
-from luma.knowledge import Citation, trusted_source_url
+from luma.knowledge import Citation, retrieved_source_url, trusted_source_url
 from luma.paths import data_directory
 
 MAX_MESSAGE_LENGTH = 20_000
@@ -21,6 +21,7 @@ RETENTION_DAYS = (0, 30, 90, 365)
 MAX_ARCHIVE_BYTES = 32_000_000
 _MAX_ARCHIVE_LINE = 256_000
 _ARCHIVE_FORMAT = "luma-assistant/history/1"
+MAX_SOURCES = 8
 
 
 def _validate_content(content: str) -> None:
@@ -70,6 +71,25 @@ def _restore_citation(value: object, role: str) -> Citation | None:
     raise ValueError("The backup has an unsupported citation.")
 
 
+def _web_source(value: object) -> Citation:
+    """Validate a web source from storage or a backup."""
+    match value:
+        case [str(title), str(url), str(site), str(published), str(retrieved), bool(read)] if (
+            0 < len(title) <= 240 and len(site) <= 120 and len(published) <= 10 and 0 < len(retrieved) <= 40
+            and retrieved_source_url(url)
+        ):
+            if published:
+                datetime.fromisoformat(published)
+            if datetime.fromisoformat(retrieved).tzinfo is None:
+                raise ValueError("A web source has a retrieval time without a time zone.")
+            return Citation(title, url, site, published, retrieved, read)
+    raise ValueError("Unsupported web source.")
+
+
+def _source_fields(source: Citation) -> tuple[str, str, str, str, str, bool]:
+    return source.title, source.url, source.site, source.published, source.retrieved, source.read
+
+
 @dataclass(frozen=True, slots=True)
 class Conversation:
     id: str
@@ -86,6 +106,7 @@ class Message:
     content: str
     created_at: str
     citation: Citation | None = None
+    sources: tuple[Citation, ...] = ()
 
 
 class ConversationStore:
@@ -124,6 +145,17 @@ class ConversationStore:
                     message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
                     title TEXT NOT NULL,
                     url TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS message_sources (
+                    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL,
+                    title TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    site TEXT NOT NULL,
+                    published TEXT NOT NULL,
+                    retrieved TEXT NOT NULL,
+                    read INTEGER NOT NULL,
+                    PRIMARY KEY (message_id, position)
                 );
                 CREATE TABLE IF NOT EXISTS history_preferences (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -179,25 +211,54 @@ class ConversationStore:
                 raise ValueError("Conversation no longer exists.")
             write(row[0] + "\n\n")
             messages = conn.execute(
-                "SELECT m.role,m.content,c.title,c.url FROM messages m "
+                "SELECT m.id,m.role,m.content,c.title,c.url FROM messages m "
                 "LEFT JOIN message_citations c ON m.id=c.message_id WHERE m.conversation_id=? ORDER BY m.id",
                 (conversation_id,),
             )
-            for role, content, title, url in messages:
+            for identifier, role, content, title, url in messages.fetchall():
                 author = "You" if role == "user" else "Luma"
                 write(f"{author}: {content}\n")
                 if url is not None and trusted_source_url(url):
                     write(f"Source: {title}\n{url}\n")
+                for position, source in enumerate(self._sources(conn, identifier), 1):
+                    published = f", published {source.published}" if source.published else ""
+                    write(f"[{position}] {source.title} ({source.site}{published}, retrieved {source.retrieved})\n{source.url}\n")
                 write("\n")
+
+    @staticmethod
+    def _sources(conn: sqlite3.Connection, message_id: int) -> tuple[Citation, ...]:
+        rows = conn.execute(
+            "SELECT title,url,site,published,retrieved,read FROM message_sources WHERE message_id=? ORDER BY position",
+            (message_id,),
+        )
+        sources = []
+        for title, url, site, published, retrieved, read in rows:
+            try:
+                sources.append(_web_source([title, url, site, published, retrieved, bool(read)]))
+            except ValueError:
+                continue
+        return tuple(sources)
+
+    @staticmethod
+    def _insert_sources(conn: sqlite3.Connection, message_id: int, sources: tuple[Citation, ...]) -> None:
+        conn.executemany(
+            "INSERT INTO message_sources(message_id,position,title,url,site,published,retrieved,read) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            [(message_id, position, *_source_fields(source)) for position, source in enumerate(sources)],
+        )
 
     def append(
         self, conversation_id: str, role: str, content: str, *, citation: Citation | None = None,
+        sources: tuple[Citation, ...] = (),
     ) -> Message:
         if role not in {"user", "assistant"}:
             raise ValueError("Unsupported conversation role.")
         _validate_content(content)
         if citation is not None and (role != "assistant" or not trusted_source_url(citation.url)):
             raise ValueError("Unsupported conversation citation.")
+        if sources and (role != "assistant" or len(sources) > MAX_SOURCES):
+            raise ValueError("Unsupported web sources.")
+        sources = tuple(_web_source(list(_source_fields(source))) for source in sources)
         now = datetime.now(UTC).isoformat()
         with closing(self._connect()) as conn, conn:
             cursor = conn.execute(
@@ -216,7 +277,8 @@ class ConversationStore:
                     "INSERT INTO message_citations(message_id, title, url) VALUES (?,?,?)",
                     (message_id, citation.title, citation.url),
                 )
-        return Message(message_id, conversation_id, role, content, now, citation)
+            self._insert_sources(conn, message_id, sources)
+        return Message(message_id, conversation_id, role, content, now, citation, sources)
 
     def write_archive(
         self, write: Callable[[bytes], int | None], stop_requested: Callable[[], bool] | None = None,
@@ -242,13 +304,17 @@ class ConversationStore:
             for conversation in conn.execute("SELECT id,title,created_at,updated_at FROM conversations ORDER BY rowid"):
                 write_line(("conversation", *conversation))
                 count += 1
-                for role, content, created, title, url in conn.execute(
-                    "SELECT m.role,m.content,m.created_at,c.title,c.url FROM messages m "
+                for identifier, role, content, created, title, url in conn.execute(
+                    "SELECT m.id,m.role,m.content,m.created_at,c.title,c.url FROM messages m "
                     "LEFT JOIN message_citations c ON m.id=c.message_id WHERE m.conversation_id=? ORDER BY m.id",
                     (conversation[0],),
-                ):
+                ).fetchall():
                     source = (title, url) if url and trusted_source_url(url) else None
-                    write_line(("message", role, content, created, source))
+                    record: tuple[object, ...] = ("message", role, content, created, source)
+                    # Web sources are an optional sixth field, so earlier backups stay valid.
+                    if sources := self._sources(conn, identifier):
+                        record += ([_source_fields(item) for item in sources],)
+                    write_line(record)
         write_line(("end", count))
         return count
 
@@ -285,11 +351,17 @@ class ConversationStore:
                         restoring = cursor.rowcount == 1
                         added += int(restoring)
                         skipped += int(not restoring)
-                    case ["message", str(role), str(content), str(created), source] if current is not None:
+                    case ["message", str(role), str(content), str(created), source, *extra] if (
+                        current is not None and len(extra) <= 1
+                    ):
                         if role not in {"user", "assistant"}:
                             raise ValueError("The backup has an unsupported message role.")
                         _validate_content(content)
                         citation = _restore_citation(source, role)
+                        web = extra[0] if extra else []
+                        if not isinstance(web, list) or len(web) > MAX_SOURCES or web and role != "assistant":
+                            raise ValueError("The backup has unsupported web sources.")
+                        sources = tuple(_web_source(item) for item in web)
                         timestamp = _archive_date(created)
                         if not restoring:
                             continue
@@ -302,6 +374,8 @@ class ConversationStore:
                                 "INSERT INTO message_citations(message_id,title,url) VALUES (?,?,?)",
                                 (cursor.lastrowid, citation.title, citation.url),
                             )
+                        if sources and cursor.lastrowid is not None:
+                            self._insert_sources(conn, cursor.lastrowid, sources)
                     case _:
                         raise ValueError("The backup has an unrecognized record.")
             else:
@@ -322,13 +396,14 @@ class ConversationStore:
                 "LEFT JOIN message_citations c ON m.id=c.message_id ORDER BY m.id ASC",
                 (conversation_id, limit),
             ).fetchall()
-        return [
-            Message(
-                identifier, conversation_id, role, content, created_at,
-                Citation(title, url) if url is not None and trusted_source_url(url) else None,
-            )
-            for identifier, conversation_id, role, content, created_at, title, url in rows
-        ]
+            return [
+                Message(
+                    identifier, conversation_id, role, content, created_at,
+                    Citation(title, url) if url is not None and trusted_source_url(url) else None,
+                    self._sources(conn, identifier) if role == "assistant" else (),
+                )
+                for identifier, conversation_id, role, content, created_at, title, url in rows
+            ]
 
     def delete(self, conversation_id: str) -> bool:
         with closing(self._connect()) as conn, conn:

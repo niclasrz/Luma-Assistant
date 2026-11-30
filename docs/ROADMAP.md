@@ -8,7 +8,7 @@ Luma Assistant is being developed as a free, local-first desktop assistant for m
 - Keep the existing `luma` Python package while incrementally refactoring components.
 - Preserve the PySide6 orb and its animation. Anchor the desktop panel to the orb.
 - Run deterministic commands directly and use local model planning for complex requests.
-- Cloud model providers and online integrations are optional and explicitly enabled.
+- Use on-device models for chat and commands. Online retrieval and integrations are optional and explicitly enabled.
 - All actions pass validation and scoped authorization checks.
 - Trusted automations may run within an approved, revocable scope. Outbound communications require confirmation before sending.
 - Store conversations and preferences locally by default. Telemetry requires explicit consent.
@@ -24,7 +24,7 @@ Luma Assistant is being developed as a free, local-first desktop assistant for m
 6. **M6 — Integrated image converter.** Add drag-and-drop, previews, batch conversion, and local export. Preserve originals by default and verify user-specified size caps in decimal bytes.
 7. **M7 — Additional conversion tools.** Add local PDF, document, audio, and video conversion modules in separately tested increments.
 8. **M8 — Memory, calendar and desktop control.** Add user-managed long-term memory, Google Calendar via desktop OAuth with scoped access, confirmed calendar changes where appropriate, and platform-specific desktop actions.
-9. **M9 — Automations and optional cloud AI.** Add revocable workflow scopes, persistent scheduling, integration management, and optional OpenAI and Anthropic providers with user-supplied credentials stored in the OS credential store.
+9. **M9 — Automations.** Add revocable workflow scopes, persistent scheduling and integration management. Cloud model providers are out of scope for now; the backend interface keeps them possible later.
 10. **M10 — Public release readiness.** Complete privacy, security, licensing, signing, and installation checks. Verify DNS, TLS, hosting, and OAuth prerequisites for the website and integrations. Publish the website and versioned downloads after release approval.
 
 ## Development checkpoint
@@ -34,7 +34,7 @@ Luma Assistant is being developed as a free, local-first desktop assistant for m
 - Chat and voice share a local calculator for fractions, powers, percentages, roots, trigonometry, linear equations, rectangular area, perimeter and volume, and length, area and volume unit conversions. Append “show steps” or “mit Rechenweg” for the calculation steps.
 - **M6 and M7** have image previews, static raster export with optional size and resolution controls, safe SVG import, HEIC and HEIF conversion with available local codecs, PDF page-to-PNG and image-to-PDF conversion, PDF and DOCX text extraction, PDF optimization and embedded-image extraction with local utilities, and audio and video conversion with installed FFmpeg. Animated-image conversion and layout-preserving office conversion remain open.
 - **M8** has conversation retention, local conversation backup and restore, opt-in local memory, indexed file search and local summaries, confirmed indexed file renames, and a Google Calendar agenda with confirmed event changes. Live OAuth acceptance, advanced voice event commands, moving files and window control remain open.
-- **M9** has optional OpenAI and Anthropic requests with native credentials and per-message approval. The Assistant can create a one-time reminder, inspect schedules and recent activity, and revoke confirmed grants. Existing calculator and indexed-file workflows retain their permissions and schedules. Live provider acceptance, recurring schedule creation through commands, and additional workflow tools remain open.
+- **M9** removed the OpenAI and Anthropic integrations in Phase 9C to focus on local inference and sourced online lookup. The Assistant can create a one-time reminder, inspect schedules and recent activity, and revoke confirmed grants. Existing calculator and indexed-file workflows retain their permissions and schedules. Recurring schedule creation through commands, and additional workflow tools remain open.
 
 ## Milestone 1 acceptance criteria
 

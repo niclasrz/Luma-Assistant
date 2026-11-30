@@ -25,7 +25,6 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QCheckBox,
-    QComboBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -43,45 +42,53 @@ from PySide6.QtWidgets import (
 )
 
 from luma.ai.backend import LocalRuntimeUnavailableError
-from luma.ai.chat import calculation_reply, local_chat_reply
+from luma.ai.chat import local_chat_reply
 from luma.ai.context import ContextLimitError
 from luma.core.command import Intent
 from luma.core.controller import process_command
-from luma.gui.cloud_settings import model_setting
+from luma.core.presentation import ResultCard
 from luma.gui.model_setup import ModelSetupDialog
 from luma.gui.orb_reply import display_number
+from luma.gui.status_pill import activity_text
 from luma.gui.typography import RESULT_PT
-from luma.integrations.cloud_ai import CloudConfig, CloudError, CloudProvider
-from luma.integrations.cloud_ai import reply as cloud_reply
-from luma.integrations.credentials import CredentialError
 from luma.integrations.http import NetworkError
-from luma.knowledge import Citation, trusted_source_url
+from luma.knowledge import Citation, openable_source, trusted_source_url
 from luma.memory.conversations import MAX_MESSAGE_LENGTH, ConversationStore, Message
 from luma.memory.personal import PersonalMemory
 from luma.nlu.router import route_command
 from luma.paths import application_settings
+from luma.web.search import Need, plan_lookup, refers_back
 
 
 class LocalChatWorker(QThread):
     answer_ready = Signal(str)
     text_ready = Signal(str)
     model_notice = Signal(str)
+    progress = Signal(str, int)
     failed = Signal(str)
 
     def __init__(
         self, question: str, history: tuple[Message, ...], parent: QWidget, *,
-        online: bool = False, notes: tuple[str, ...] = (), cloud: CloudConfig | None = None,
+        online: bool = False, notes: tuple[str, ...] = (),
     ) -> None:
         super().__init__(parent)
         self.question = question
         self.history = history
         self.online = online
         self.notes = notes
-        self.cloud = cloud
         self.citation: Citation | None = None
+        self.sources: tuple[Citation, ...] = ()
+        self.result_card: ResultCard | None = None
+        self.public_preview = False
 
     def _set_citation(self, citation: Citation) -> None:
         self.citation = citation
+
+    def _set_sources(self, sources: tuple[Citation, ...]) -> None:
+        self.sources = sources
+
+    def _set_result_card(self, card: ResultCard) -> None:
+        self.result_card = card
 
     def run(self) -> None:
         pending: list[str] = []
@@ -97,45 +104,60 @@ class LocalChatWorker(QThread):
                 next_update = now + 0.05
 
         try:
-            if route_command(self.question).intent is Intent.OPEN_FILE:
-                answer = process_command(self.question, source="text", stop_requested=self.isInterruptionRequested)
-            elif self.cloud is None:
+            intent = route_command(self.question).intent
+            if intent in {Intent.OPEN_FILE, Intent.CALCULATE, Intent.WEATHER}:
+                if intent is Intent.WEATHER:
+                    self.progress.emit("weather", 0)
+                outcomes: list[bool] = []
+                answer = process_command(
+                    self.question, source="chat" if intent is Intent.WEATHER else "text",
+                    stop_requested=self.isInterruptionRequested,
+                    on_card=self._set_result_card, on_outcome=outcomes.append, on_source=self._set_citation,
+                )
+                if outcomes == [False] and intent is Intent.WEATHER:
+                    if not self.isInterruptionRequested():
+                        self.failed.emit(answer)
+                    return
+                if intent is Intent.CALCULATE:
+                    answer = answer.removeprefix("Result: ")
+            else:
                 answer = local_chat_reply(
                     self.question, self.history, on_text=queue_text,
                     on_model_notice=self.model_notice.emit,
-                    on_citation=self._set_citation, online=self.online, notes=self.notes,
-                    stop_requested=self.isInterruptionRequested,
+                    on_citation=self._set_citation, on_sources=self._set_sources, on_progress=self.progress.emit,
+                    online=self.online, notes=self.notes, stop_requested=self.isInterruptionRequested,
                 )
-            else:
-                reply = cloud_reply(self.cloud, self.question, stop_requested=self.isInterruptionRequested)
-                status = f"{self.cloud.provider.label} · {self.cloud.model}"
-                if reply.input_tokens is not None and reply.output_tokens is not None:
-                    status += f" · {reply.input_tokens:,} input / {reply.output_tokens:,} output tokens"
-                self.model_notice.emit(status)
-                answer = reply.text
+                # A preview of a public answer is opt-in. Never preview a private
+                # request, a follow-up derived from history, or a local-model answer.
+                plan = plan_lookup(self.question)
+                self.public_preview = (
+                    bool(self.citation or self.sources)
+                    and not refers_back(self.question)
+                    and (not self.history or plan.online)
+                    and plan.need not in (Need.LOCAL, Need.SECRET)
+                )
             if not self.isInterruptionRequested():
                 self.answer_ready.emit(answer)
         except InterruptedError:
             return
-        except (ContextLimitError, LocalRuntimeUnavailableError, CloudError, CredentialError, NetworkError) as error:
+        except (ContextLimitError, LocalRuntimeUnavailableError, NetworkError) as error:
             self.failed.emit(str(error))
         except FileNotFoundError:
             self.failed.emit("Install a local chat model in Model Setup, then try again.")
         except Exception:
-            logging.getLogger(__name__).error("Chat response failed", exc_info=self.cloud is None)
+            logging.getLogger(__name__).exception("Chat response failed")
             if not self.isInterruptionRequested():
-                self.failed.emit(
-                    "Check your provider configuration in Integrations and try again." if self.cloud is not None else
-                    "The local model could not answer. Check the installation in Model Setup and try again."
-                )
+                self.failed.emit("The local model could not answer. Check the installation in Model Setup and try again.")
 
 
 class ChatPanel(QWidget):
-    """A deliberately small chat surface; no hidden cloud requests."""
+    """A deliberately small chat surface that answers with on-device models."""
 
     job_finished = Signal()
     response_started = Signal()
     response_completed = Signal(bool)
+    result_presented = Signal(object, str)
+    activity = Signal(str, int)
     recover_file = Signal()
     talk_pressed = Signal()
     talk_released = Signal()
@@ -189,12 +211,6 @@ class ChatPanel(QWidget):
         self.online_lookup.setChecked(self.settings.value("online_knowledge_enabled", False, type=bool) is True)
         self.online_lookup.toggled.connect(lambda enabled: self.settings.setValue("online_knowledge_enabled", enabled))
         options.addWidget(self.online_lookup)
-        self.reply_source = QComboBox()
-        self.reply_source.setAccessibleName("Response provider")
-        self.reply_source.addItem("On-device", None)
-        for provider in CloudProvider:
-            self.reply_source.addItem(f"{provider.label} API", provider)
-        options.addWidget(self.reply_source)
         options.addStretch()
         model_button = QPushButton("Models…")
         model_button.setAccessibleName("Local model setup")
@@ -266,14 +282,21 @@ class ChatPanel(QWidget):
         result_layout.addWidget(self.orb_result, 1)
         self.recover_button = QPushButton("Choose another file…")
         self.recover_button.clicked.connect(self.recover_file)
+        self.recover_button.hide()
         result_layout.addWidget(self.recover_button, alignment=Qt.AlignmentFlag.AlignLeft)
         self.result_source = QPushButton("Source")
         self.result_source.clicked.connect(self._open_result_source)
+        self.result_source.hide()
         self._result_citation: Citation | None = None
+        self._links: set[str] = set()
         result_layout.addWidget(self.result_source, alignment=Qt.AlignmentFlag.AlignLeft)
         self.reading.addWidget(self.result_card)
         right_layout.addWidget(self.reading, 1)
         self.splitter.addWidget(right)
+        # Three lines keep each list readable while the compact panel grows only as needed.
+        rows = 3 * self.fontMetrics().lineSpacing()
+        for view in (self.conversations, self.transcript, self.orb_result):
+            view.setMinimumHeight(rows)
         layout.addWidget(self.splitter, 1)
         self.splitter.hide()
 
@@ -344,15 +367,15 @@ class ChatPanel(QWidget):
         self.orb_result.setFont(font)
         self.orb_result.setPlainText(message)
         self.recover_button.setVisible(recoverable)
-        self._result_citation = citation if citation is not None and trusted_source_url(citation.url) else None
+        self._result_citation = citation if citation is not None and openable_source(citation) else None
         self.result_source.setVisible(self._result_citation is not None)
         self.result_source.setToolTip(self._result_citation.title if self._result_citation is not None else "")
         self.reading.setCurrentWidget(self.result_card)
         self._update_reading()
 
     def _open_result_source(self) -> None:
-        if self._result_citation is not None:
-            self._open_citation(QUrl(self._result_citation.url))
+        if self._result_citation is not None and openable_source(self._result_citation):
+            QDesktopServices.openUrl(QUrl(self._result_citation.url))
 
     def clear_orb_result(self) -> None:
         self.reading.setCurrentWidget(self.transcript)
@@ -414,7 +437,14 @@ class ChatPanel(QWidget):
             self._append_text(f"{name}: {message.content}")
             if message.citation is not None:
                 self._append_text(f"Source · {message.citation.title}", citation=message.citation)
+            self._append_sources(message.sources)
             self._append_text("")
+
+    def _append_sources(self, sources: tuple[Citation, ...]) -> None:
+        for number, source in enumerate(sources, 1):
+            details = [source.site] + ([f"published {source.published}"] if source.published else [])
+            details.append(f"retrieved {source.retrieved[:10]}" if source.read else "search result only")
+            self._append_text(f"[{number}] {source.title} · {' · '.join(details)}", citation=source)
 
     def _append_text(self, text: str, *, new_line: bool = True, citation: Citation | None = None) -> None:
         cursor = self.transcript.textCursor()
@@ -422,7 +452,9 @@ class ChatPanel(QWidget):
         if new_line and not cursor.atStart():
             cursor.insertBlock()
         style = QTextCharFormat()
-        if citation is not None and trusted_source_url(citation.url):
+        if citation is not None and openable_source(citation):
+            # Only links Luma rendered from recorded sources can be opened.
+            self._links.add(citation.url)
             style.setAnchor(True)
             style.setAnchorHref(citation.url)
             style.setForeground(self.transcript.palette().color(QPalette.ColorRole.Link))
@@ -431,9 +463,9 @@ class ChatPanel(QWidget):
         self.transcript.setTextCursor(cursor)
         self._update_reading()
 
-    @staticmethod
-    def _open_citation(url: QUrl) -> None:
-        if trusted_source_url(url.toString()):
+    def _open_citation(self, url: QUrl) -> None:
+        address = url.toString()
+        if trusted_source_url(address) or address in self._links:
             QDesktopServices.openUrl(url)
 
     def _new(self) -> None:
@@ -504,35 +536,18 @@ class ChatPanel(QWidget):
         if self.open_tool is not None and intent in (
             Intent.OPEN_CONVERTER, Intent.OPEN_CALENDAR, Intent.CLIPBOARD_HEIC,
             Intent.CLIPBOARD_SEARCH, Intent.CLIPBOARD_PAUSE, Intent.CLIPBOARD_RESUME, Intent.SCREEN, Intent.WINDOW,
-            Intent.DIAGNOSTICS, Intent.MAINTENANCE, Intent.SELECTED_SUMMARY,
+            Intent.DIAGNOSTICS, Intent.MAINTENANCE, Intent.SELECTED_SUMMARY, Intent.CONVERT, Intent.SEARCH_FILES,
         ):
             self.status.setText(process_command(text, on_tool_opened=self.open_tool))
             self.question.clear()
             return
-        cloud = None
-        provider = self.reply_source.currentData()
-        if intent is not Intent.OPEN_FILE and isinstance(provider, CloudProvider) and calculation_reply(text) is None:
-            try:
-                cloud = CloudConfig(provider, str(self.settings.value(model_setting(provider), "")))
-            except ValueError:
-                self.status.setText("Save the API key and model ID in Integrations first.")
-                return
-            approved = QMessageBox.question(
-                self, f"Send to {provider.label}?",
-                f"Send this message to {provider.label} using {cloud.model}? Your provider may charge for this request.",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if approved != QMessageBox.StandardButton.Yes:
-                return
         try:
             history = ()
-            notes = self.memory.local_context() if cloud is None and self.memory is not None else ()
+            notes = self.memory.local_context() if self.memory is not None else ()
             if self.active_id is None:
                 self.active_id = self.store.create(text[:80], first_message=text).id
             else:
-                if cloud is None:
-                    history = tuple(self.store.messages(self.active_id, limit=32))
+                history = tuple(self.store.messages(self.active_id, limit=32))
                 self.store.append(self.active_id, "user", text)
         except (OSError, sqlite3.Error):
             logging.getLogger(__name__).exception("Could not save the question")
@@ -541,14 +556,11 @@ class ChatPanel(QWidget):
         self._show_messages()
         self.question.clear()
         self._refresh()
-        worker = LocalChatWorker(
-            text, history, self, online=self.online_lookup.isChecked(), notes=notes, cloud=cloud,
-        )
+        worker = LocalChatWorker(text, history, self, online=self.online_lookup.isChecked(), notes=notes)
         self.worker = worker
         self._stream_started = False
         self._model_notice = ""
-        self.status.setText(f"Waiting for {cloud.provider.label}…" if cloud is not None else "Preparing response…")
-        self.reply_source.setEnabled(False)
+        self.status.setText("Preparing response…")
         self.send_button.setEnabled(False)
         self.send_button.hide()
         self.cancel_button.setEnabled(True)
@@ -561,6 +573,7 @@ class ChatPanel(QWidget):
         self.conversations.setEnabled(False)
         worker.text_ready.connect(self._stream_text)
         worker.model_notice.connect(self._show_model_notice)
+        worker.progress.connect(self._show_progress)
         worker.answer_ready.connect(self._answer)
         self.response_started.emit()
         worker.failed.connect(self._error)
@@ -576,6 +589,13 @@ class ChatPanel(QWidget):
         dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         dialog.setDefaultButton(QMessageBox.StandardButton.No)
         return dialog.exec() == QMessageBox.StandardButton.Yes
+
+    def _show_progress(self, stage: str, count: int) -> None:
+        if self._cancel_requested:
+            return
+        if text := activity_text(stage, count):
+            self.status.setText(text)
+        self.activity.emit(stage, count)
 
     def _show_model_notice(self, notice: str) -> None:
         if not self._cancel_requested:
@@ -597,8 +617,9 @@ class ChatPanel(QWidget):
             return
         self.cancel_button.setEnabled(False)
         citation = self.worker.citation if self.worker is not None else None
+        sources = self.worker.sources if self.worker is not None else ()
         try:
-            self.store.append(self.active_id, "assistant", answer, citation=citation)
+            self.store.append(self.active_id, "assistant", answer, citation=citation, sources=sources)
         except (OSError, sqlite3.Error, ValueError):
             logging.getLogger(__name__).exception("Could not save the answer")
             self._show_messages()
@@ -606,9 +627,12 @@ class ChatPanel(QWidget):
             self._append_text(f"Luma: {answer}")
             if citation is not None:
                 self._append_text(f"Source · {citation.title}", citation=citation)
+            self._append_sources(sources)
             self._error("The answer could not be saved to the conversation.")
             return
         self._show_messages()
+        if self.worker is not None:
+            self.result_presented.emit(self.worker.result_card, answer if self.worker.public_preview else "")
         self.response_completed.emit(True)
 
     def _error(self, message: str) -> None:
@@ -630,6 +654,7 @@ class ChatPanel(QWidget):
         if self._cancel_requested:
             self._show_messages()
             self._append_text("Response cancelled.")
+            self.activity.emit("cancelled", 0)
         self._cancel_requested = False
         self._stream_started = False
         self.status.setText(self._model_notice)
@@ -638,7 +663,6 @@ class ChatPanel(QWidget):
         self.cancel_button.setEnabled(False)
         self.cancel_button.hide()
         self.question.setEnabled(True)
-        self.reply_source.setEnabled(True)
         self.new_button.setEnabled(True)
         self.delete_button.setEnabled(True)
         self.search.setEnabled(True)

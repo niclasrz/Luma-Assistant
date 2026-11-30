@@ -8,7 +8,7 @@ Luma combines direct commands, speech recognition, local AI, file search, and a 
 
 ## Direction
 
-The application should remain useful without an internet connection. Local AI and deterministic commands are the defaults; cloud AI and integrations will be optional, with clear permissions. Automations will run only within explicitly approved scopes.
+The application should remain useful without an internet connection. Local AI and deterministic commands answer requests on the device. Online lookup and integrations are optional, with clear permissions. Automations will run only within explicitly approved scopes.
 
 ## Current foundation
 

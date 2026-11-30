@@ -89,6 +89,11 @@ CancelCheck = Callable[[], bool] | None
 class Citation:
     title: str
     url: str
+    # Web sources record where and when they were retrieved. Curated sources leave these empty.
+    site: str = ""
+    published: str = ""
+    retrieved: str = ""
+    read: bool = True
 
 
 @dataclass(frozen=True)
@@ -109,16 +114,34 @@ def _population_link(country: str) -> str:
     return f"https://data.worldbank.org/indicator/{_POPULATION_INDICATOR}?locations={_COUNTRY_LOCATIONS[country]}"
 
 
+OPEN_METEO_SOURCE = "https://open-meteo.com/en/docs"
+
+
 def trusted_source_url(url: str) -> bool:
     python_origin = "https://www.python.org"
     return (
         url == ECB_SOURCE
-        or url in {_SWISS_CIVICS_EN, _SWISS_CIVICS_DE}
+        or url in {_SWISS_CIVICS_EN, _SWISS_CIVICS_DE, OPEN_METEO_SOURCE}
         or url in {_population_link(country) for country in _COUNTRIES}
         or url.startswith(python_origin) and _PYTHON_LINK.fullmatch(url[len(python_origin):]) is not None
         or _FEDERAL_ARTICLE.fullmatch(url) is not None
         or _NASA_ARTICLE.fullmatch(url) is not None
     )
+
+
+def retrieved_source_url(url: str) -> bool:
+    """Accept a web source address recorded by online lookup: public HTTPS without credentials."""
+    from luma.web.network import BlockedAddress, validate_url
+
+    try:
+        validate_url(url)
+    except BlockedAddress:
+        return False
+    return True
+
+
+def openable_source(citation: Citation) -> bool:
+    return trusted_source_url(citation.url) or bool(citation.retrieved) and retrieved_source_url(citation.url)
 
 
 def _check_cancel(stop_requested: CancelCheck) -> None:
@@ -406,8 +429,8 @@ def current_answer(question: str, *, enabled: bool, stop_requested: CancelCheck 
         return None
     if not enabled:
         return KnowledgeAnswer(
-            "Aktuelle Angaben lassen sich offline nicht prüfen. Aktiviere die Online-Abfrage für unterstützte Themen."
-            if german else "I cannot verify current information offline. Enable online lookup for supported topics."
+            "Aktuelle Angaben lassen sich offline nicht prüfen. Aktiviere die Online-Abfrage in den Optionen."
+            if german else "I cannot verify current information offline. Turn on Online lookup in Options to search the web."
         )
     try:
         if technology:
@@ -456,7 +479,5 @@ def current_answer(question: str, *, enabled: bool, stop_requested: CancelCheck 
             "Die Quelle ist gerade nicht verfügbar oder liefert keine gültigen Daten."
             if german else "The source is unavailable or did not provide usable data. Try again later."
         )
-    return KnowledgeAnswer(
-        "Die Online-Abfrage deckt Einwohnerzahlen, EZB-Wechselkurse, Python-Versionen und Bundesmitteilungen ab."
-        if german else "Online lookup covers selected populations, ECB rates, Python releases, and Swiss federal news."
-    )
+    # Other current questions go to the general web lookup.
+    return None

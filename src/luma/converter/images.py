@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 import tempfile
 from collections.abc import Callable
+from contextlib import ExitStack, closing, nullcontext
 from dataclasses import dataclass, field
 from decimal import Decimal
 from io import BytesIO
@@ -84,16 +85,19 @@ def _prepare(frame: Image.Image, output_format: str) -> tuple[Image.Image, list[
     notices = []
     transparency = "A" in frame.getbands() or "transparency" in frame.info
     if transparency and output_format in {"JPEG", "BMP", "GIF"}:
-        rgba = frame.convert("RGBA")
-        prepared = Image.new("RGB", rgba.size, "white")
-        prepared.paste(rgba, mask=rgba.getchannel("A"))
+        with closing(frame.convert("RGBA")) if frame.mode != "RGBA" else nullcontext(frame) as rgba:
+            prepared = Image.new("RGB", rgba.size, "white")
+            prepared.paste(rgba, mask=rgba)
         notices.append("Transparent areas were composited on white.")
     elif output_format in LOSSY_FORMATS:
-        prepared = frame.convert("RGBA" if transparency else "RGB")
+        mode = "RGBA" if transparency else "RGB"
+        if frame.mode != mode:
+            prepared = frame.convert(mode)
     elif prepared.mode == "P" and output_format != "PNG":
         prepared = prepared.convert("RGBA")
     if output_format == "GIF":
-        prepared = prepared.convert("P", palette=Image.Palette.ADAPTIVE)
+        with closing(prepared) if prepared is not frame else nullcontext(prepared):
+            prepared = prepared.convert("P", palette=Image.Palette.ADAPTIVE)
     if transparency and output_format in ALPHA_FORMATS and "A" not in prepared.getbands():
         prepared = prepared.convert("RGBA")
     return prepared, notices
@@ -151,12 +155,17 @@ def load_static_image(source: Path) -> tuple[Image.Image, int]:
     size = source.stat().st_size
     if size > MAX_INPUT_BYTES:
         raise ConversionError("Input exceeds the 250 MB per-file safety limit.")
-    suffix = source.suffix.casefold()
-    if suffix == ".svg":
+    from luma.converter.detect import detect
+
+    # Content decides the decoder, so a HEIC saved as .jpg still converts.
+    kind = detect(source)
+    if kind.category != "image":
+        raise ConversionError(f"{source.name} is a {kind.name}, not an image. Use the matching Converter category.")
+    if kind.svg:
         from luma.converter.qt_images import load_svg
 
         return load_svg(source), size
-    if suffix in (".heic", ".heif"):
+    if kind.heif:
         from luma.converter.heif import read_heif
 
         return read_heif(source), size
@@ -166,8 +175,8 @@ def load_static_image(source: Path) -> tuple[Image.Image, int]:
                 raise ConversionError("Image exceeds the 40-megapixel processing limit.")
             if getattr(original, "n_frames", 1) > 1:
                 raise ConversionError("Animated files need an animation-aware converter.")
-            frame = ImageOps.exif_transpose(original)
-            frame.load()
+            ImageOps.exif_transpose(original, in_place=True)
+            frame = original
     except ConversionError:
         raise
     except (UnidentifiedImageError, OSError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
@@ -184,8 +193,8 @@ def load_clipboard_image(source: ClipboardImage) -> Image.Image:
                 raise ConversionError("Clipboard images must be at most 12 megapixels.")
             if getattr(original, "n_frames", 1) != 1:
                 raise ConversionError("Copy a single static image.")
-            frame = ImageOps.exif_transpose(original)
-            frame.load()
+            ImageOps.exif_transpose(original, in_place=True)
+            frame = original
             return frame
     except ConversionError:
         raise
@@ -234,79 +243,86 @@ def convert_image(
     max_bytes = int(Decimal(str(max_mb)) * 1_000_000) if max_mb is not None else None
     if max_bytes is not None and max_bytes < 1:
         raise ValueError("Target size must be at least one byte.")
-    frame, size = load_image_source(source)
-    icc = frame.info.get("icc_profile")
-    exif = frame.getexif() if preserve_exif else None
-    output_directory.mkdir(parents=True, exist_ok=True)
-    if not output_directory.is_dir():
-        raise ConversionError("Output destination is not a directory.")
+    with ExitStack() as images:
+        frame, size = load_image_source(source)
+        images.callback(frame.close)
+        icc = frame.info.get("icc_profile")
+        exif = frame.getexif() if preserve_exif else None
+        output_directory.mkdir(parents=True, exist_ok=True)
+        if not output_directory.is_dir():
+            raise ConversionError("Output destination is not a directory.")
 
-    _check_cancel(stop_requested)
-    input_mode = frame.mode
-    frame, notices = _prepare(frame, output_format)
-    metadata = {}
-    if preserve_exif and not exif and isinstance(source, Path) and source.suffix.casefold() in (".heic", ".heif"):
-        notices.append("The codec supplied no EXIF metadata from this HEIC/HEIF input.")
-    if isinstance(icc, bytes) and icc:
-        same_color_space = frame.mode == input_mode or {frame.mode, input_mode} <= {"P", "RGB", "RGBA"}
-        if output_format in PROFILE_FORMATS and same_color_space:
-            metadata["icc_profile"] = icc
-        else:
-            notices.append("The source color profile could not be carried over to this output.")
-    if preserve_exif and exif:
-        from luma.converter.heif import HEIF_FORMATS, heif_encoder
+        _check_cancel(stop_requested)
+        input_mode = frame.mode
+        prepared, notices = _prepare(frame, output_format)
+        if prepared is not frame:
+            images.callback(prepared.close)
+            frame.close()
+            frame = prepared
+        metadata = {}
+        if preserve_exif and not exif and isinstance(source, Path) and source.suffix.casefold() in (".heic", ".heif"):
+            notices.append("The codec supplied no EXIF metadata from this HEIC/HEIF input.")
+        if isinstance(icc, bytes) and icc:
+            same_color_space = frame.mode == input_mode or {frame.mode, input_mode} <= {"P", "RGB", "RGBA"}
+            if output_format in PROFILE_FORMATS and same_color_space:
+                metadata["icc_profile"] = icc
+            else:
+                notices.append("The source color profile could not be carried over to this output.")
+        if preserve_exif and exif:
+            from luma.converter.heif import HEIF_FORMATS, heif_encoder
 
-        if output_format in EXIF_FORMATS or (output_format in HEIF_FORMATS and heif_encoder(output_format) == "pillow"):
-            metadata["exif"] = exif.tobytes()
-        else:
-            notices.append("EXIF metadata could not be carried over to this output.")
-    frame.info.clear()
-    if max_edge is not None and max(frame.size) > max_edge:
-        frame.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+            if output_format in EXIF_FORMATS or (output_format in HEIF_FORMATS and heif_encoder(output_format) == "pillow"):
+                metadata["exif"] = exif.tobytes()
+            else:
+                notices.append("EXIF metadata could not be carried over to this output.")
+        frame.info.clear()
+        if max_edge is not None and max(frame.size) > max_edge:
+            frame.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
 
-    attempts = (1.0,) if not allow_resize else tuple(0.85 ** index for index in range(12))
-    candidates = (
-        [quality] if max_bytes is None or output_format not in LOSSY_FORMATS
-        else sorted({quality, *(value for value in (75, 60, 45, 30, 18) if value <= quality)}, reverse=True)
-    )
-    # Keep temporary bytes out of the working folder and never overwrite source.
-    with tempfile.TemporaryDirectory(prefix=".luma-convert-", dir=output_directory) as temp_dir:
-        temporary = Path(temp_dir) / "candidate"
-        for scale in attempts:
-            width = max(1, round(frame.width * scale))
-            height = max(1, round(frame.height * scale))
-            resized = (
-                frame if (width, height) == frame.size
-                else frame.resize((width, height), Image.Resampling.LANCZOS)
-            )
-            for candidate in candidates:
-                _check_cancel(stop_requested)
-                try:
-                    _encode(
-                        resized, temporary, output_format,
-                        candidate if output_format in LOSSY_FORMATS else None,
-                        metadata,
-                    )
-                except ConversionError:
-                    raise
-                except (OSError, ValueError, KeyError, RuntimeError) as error:
-                    raise ConversionError("The selected format could not encode this image.") from error
-                _check_cancel(stop_requested)
-                output_bytes = temporary.stat().st_size
-                if max_bytes is None or output_bytes <= max_bytes:
-                    published = publish_unique(
-                        temporary, output_directory, source.stem, EXTENSIONS[output_format], stop_requested,
-                    )
-                    return ConversionResult(
-                        source=source,
-                        output=published,
-                        source_bytes=size,
-                        output_bytes=output_bytes,
-                        output_format=output_format,
-                        width=width,
-                        height=height,
-                        notices=tuple(notices),
-                    )
-    raise TargetSizeError(
-        "Cannot meet the requested MB limit with the selected resizing and quality settings."
-    )
+        attempts = (1.0,) if not allow_resize else tuple(0.85 ** index for index in range(12))
+        candidates = (
+            [quality] if max_bytes is None or output_format not in LOSSY_FORMATS
+            else sorted({quality, *(value for value in (75, 60, 45, 30, 18) if value <= quality)}, reverse=True)
+        )
+        # Keep temporary bytes out of the working folder and never overwrite source.
+        with tempfile.TemporaryDirectory(prefix=".luma-convert-", dir=output_directory) as temp_dir:
+            temporary = Path(temp_dir) / "candidate"
+            for scale in attempts:
+                width = max(1, round(frame.width * scale))
+                height = max(1, round(frame.height * scale))
+                resized = (
+                    frame if (width, height) == frame.size
+                    else frame.resize((width, height), Image.Resampling.LANCZOS)
+                )
+                with closing(resized) if resized is not frame else nullcontext(resized):
+                    for candidate in candidates:
+                        _check_cancel(stop_requested)
+                        try:
+                            _encode(
+                                resized, temporary, output_format,
+                                candidate if output_format in LOSSY_FORMATS else None,
+                                metadata,
+                            )
+                        except ConversionError:
+                            raise
+                        except (OSError, ValueError, KeyError, RuntimeError) as error:
+                            raise ConversionError("The selected format could not encode this image.") from error
+                        _check_cancel(stop_requested)
+                        output_bytes = temporary.stat().st_size
+                        if max_bytes is None or output_bytes <= max_bytes:
+                            published = publish_unique(
+                                temporary, output_directory, source.stem, EXTENSIONS[output_format], stop_requested,
+                            )
+                            return ConversionResult(
+                                source=source,
+                                output=published,
+                                source_bytes=size,
+                                output_bytes=output_bytes,
+                                output_format=output_format,
+                                width=width,
+                                height=height,
+                                notices=tuple(notices),
+                            )
+        raise TargetSizeError(
+            "Cannot meet the requested MB limit with the selected resizing and quality settings."
+        )
