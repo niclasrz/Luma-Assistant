@@ -1,0 +1,103 @@
+name: Publish Luma downloads
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of the published private release, such as v1.2.3"
+        type: string
+        required: true
+      manifest_sha256:
+        description: "SHA-256 of the approved luma-publication.json"
+        type: string
+        required: true
+      approved:
+        description: "The exact packages and metadata are approved for public distribution"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && inputs.approved
+    runs-on: ubuntu-latest
+    environment: public-downloads
+    timeout-minutes: 35
+    concurrency:
+      group: luma-public-artifacts
+      cancel-in-progress: false
+    env:
+      TAG: ${{ inputs.tag }}
+      APPROVAL: ${{ inputs.manifest_sha256 }}
+
+    steps:
+      - name: Fetch and verify the approved private release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ $TAG =~ ^v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(-[a-z0-9][a-z0-9.-]{0,39})?$ ]]
+          [[ $APPROVAL =~ ^[0-9a-f]{64}$ ]]
+          release=$(gh release view "$TAG" --json isDraft,isPrerelease,publishedAt,tagName)
+          jq -e --arg tag "$TAG" \
+            '.tagName == $tag and .isDraft == false and .publishedAt != null' <<< "$release" > /dev/null
+
+          umask 077
+          mkdir "$RUNNER_TEMP/luma-publication"
+          cd "$RUNNER_TEMP/luma-publication"
+          gh release download "$TAG" --pattern luma-publication.json
+          printf '%s  luma-publication.json\n' "$APPROVAL" | sha256sum --check
+
+          preview=$(jq -r '.isPrerelease' <<< "$release")
+          jq -e --arg version "${TAG#v}" --argjson preview "$preview" \
+            '.version == $version
+             and (.channel == "stable" or .channel == "preview" or .channel == "beta")
+             and ((.channel != "stable") == $preview)
+             and (.platforms | type == "object" and length >= 1 and length <= 2
+                  and (keys - ["macos", "windows"] | length == 0))' luma-publication.json > /dev/null
+
+          records=$(jq -er '.platforms[] | [.file, .sha256, .size] | @tsv' luma-publication.json)
+          while IFS=$'\t' read -r file sha size; do
+            [[ $file == "LumaAssistant-${TAG#v}-"* && $file =~ ^LumaAssistant-[a-zA-Z0-9][a-zA-Z0-9._-]+\.(dmg|zip)$ && $file != *..* ]]
+            [[ $sha =~ ^[0-9a-f]{64}$ && $size =~ ^[0-9]{1,10}$ ]]
+            gh release download "$TAG" --pattern "$file"
+            test "$(stat -c '%s' "$file")" = "$size"
+            printf '%s  %s\n' "$sha" "$file" | sha256sum --check
+          done <<< "$records"
+
+      - name: Transfer and verify public bytes before updating the website feed
+        env:
+          SSH_KEY: ${{ secrets.LUMA_PUBLISH_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.LUMA_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keys=$(mktemp -d)
+          trap 'rm -rf "$keys"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$keys/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$keys/known_hosts"
+          publisher=(ssh -T -o StrictHostKeyChecking=yes -o BatchMode=yes -o IdentitiesOnly=yes
+                     -o ConnectTimeout=12 -o "UserKnownHostsFile=$keys/known_hosts" -i "$keys/key"
+                     luma-publish@109.199.100.51)
+
+          cd "$RUNNER_TEMP/luma-publication"
+          records=$(jq -er '.platforms[] | [.file, .sha256] | @tsv' luma-publication.json)
+          files=()
+          while IFS=$'\t' read -r file sha; do
+            files+=("$file")
+          done <<< "$records"
+          tar -cf - luma-publication.json "${files[@]}" | "${publisher[@]}" publish "$APPROVAL"
+
+          while IFS=$'\t' read -r file sha; do
+            url="https://luma.sortexnetwork.com/downloads/${TAG#v}/$file"
+            status=$(curl --fail --silent --show-error --max-time 20 --range 0-0 \
+              --output /dev/null --write-out '%{http_code}' "$url")
+            test "$status" = 206
+            curl --fail --silent --show-error --retry 2 --max-time 900 --output "$keys/public-file" "$url"
+            printf '%s  %s\n' "$sha" "$keys/public-file" | sha256sum --check
+          done <<< "$records"
+          "${publisher[@]}" confirm "$APPROVAL"
