@@ -11,7 +11,9 @@ from tempfile import TemporaryDirectory
 
 
 def desktop_smoke(output: str) -> None:
+    from datetime import datetime, timedelta
     from unittest.mock import patch
+    from zoneinfo import ZoneInfo
 
     from PIL import Image, ImageDraw, ImageFont
     from PySide6.QtCore import QPoint, QSettings, Qt, QTimer, QUrl
@@ -672,6 +674,10 @@ def desktop_smoke(output: str) -> None:
             ],
             "calendar_disconnected_by_default": not center.calendar.connected,
             "calendar_question_offers_to_connect": calendar_offered,
+            "calendar_time_zone_data": (
+                datetime(2026, 1, 1, tzinfo=ZoneInfo("Europe/Zurich")).utcoffset() == timedelta(hours=1)
+                and datetime(2026, 7, 1, tzinfo=ZoneInfo("Europe/Zurich")).utcoffset() == timedelta(hours=2)
+            ),
             "local_calculation": len(calculated) == 2 and calculated[-1].content == "x = 6",
             "interaction_feedback": feedback_available,
             "heif_codec_checked": tuple(heif_roundtrips) == heif_formats and heif_availability_matches,

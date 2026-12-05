@@ -35,6 +35,7 @@ dependencies = [
     "pyobjc-framework-ScreenCaptureKit>=12.2.2; sys_platform == 'darwin'",
     "pyobjc-framework-Vision>=12.2.2; sys_platform == 'darwin'",
     "comtypes>=1.4.12,<2; sys_platform == 'win32'",
+    "tzdata; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]

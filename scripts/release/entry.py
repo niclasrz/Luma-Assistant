@@ -31,6 +31,9 @@ if __name__ == "__main__":
     elif len(sys.argv) == 3 and sys.argv[1] == "--release-inference":
         from inference import inference
         inference(sys.argv[2])
+    elif sys.platform == "win32" and len(sys.argv) == 3 and sys.argv[1] == "--windows-inference":
+        from inference import windows_inference
+        windows_inference(sys.argv[2])
     else:
         from luma.gui.window import main
         main()

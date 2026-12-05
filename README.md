@@ -9,7 +9,7 @@ Check the [official download page](https://luma.sortexnetwork.com/) for the curr
 - **macOS:** Apple silicon and macOS 26.2 or later. For an approved DMG, open it and drag Luma Assistant to Applications.
 - **Windows:** The preview targets x64 as a portable ZIP. Extract the complete ZIP and keep `LumaAssistant.exe` together with its companion files. A minimum Windows version has yet to be verified on physical hardware.
 
-Allow microphone access to use voice input. Install a speech, wake-word or chat model from **Model Setup** when you need that feature. Local chat on Windows also needs a compatible inference runtime.
+Allow microphone access to use voice input. Install a speech, wake-word or chat model from **Model Setup** when you need that feature. The Windows package includes the CPU inference runtime.
 
 ## Privacy
 

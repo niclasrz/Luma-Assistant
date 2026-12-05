@@ -8,7 +8,7 @@ Basic arithmetic uses the built-in calculator. Chat keeps its content on this co
 
 Model Setup offers Light (Qwen 0.5B) and Balanced (1.5B). The first use prefers Balanced and can reuse an installed Light model. Light uses a smaller context window. Existing installations that selected the former Quality profile use Balanced or an installed Light model. Cached model files stay in their current location.
 
-The same profiles use Apple Silicon MLX weights on macOS and GGUF weights with the optional Windows local AI runtime. Model Setup shows the download size, license links and model cache location. Choose a context limit there to trade recent history for memory use.
+The same profiles use Apple Silicon MLX weights on macOS and GGUF weights with the packaged Windows CPU runtime. Windows source installs need the `windows-ai` extra. Model Setup shows the download size, license links and model cache location. Choose a context limit there to trade recent history for memory use.
 
 Choose **Change chat storage** to use a Luma-managed subfolder on another drive or directory. Existing weights stay in their previous location. **Use default** returns to Luma's application-data directory. **Remove chat model** removes the confirmed chat download in the current location. Speech and wake-word models stay in the application-data directory.
 

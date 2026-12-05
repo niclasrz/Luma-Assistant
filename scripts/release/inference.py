@@ -1,8 +1,53 @@
-"""Offline inference probe using existing models only."""
+"""Packaged local inference probes."""
 
 import json
 import logging
 from pathlib import Path
+
+
+def windows_inference(output: str) -> None:
+    import re
+    import wave
+    from tempfile import TemporaryDirectory
+
+    import numpy as np
+    from PySide6.QtCore import QSettings
+
+    from luma import paths
+    from luma.ai.gguf_backend import GGUFBackend
+    from luma.ai.model_catalog import LIGHT
+    from luma.audio.windows_stt import transcribe_windows_audio
+    from luma.windows_models import WHISPER, install_model
+
+    report = Path(output)
+    results = {}
+    try:
+        with TemporaryDirectory(prefix="luma-windows-inference-") as temporary:
+            paths.QStandardPaths.writableLocation = lambda _location: temporary
+            QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+            QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, temporary)
+            install_model(LIGHT.windows.repo, lambda _message: None)
+            backend = GGUFBackend(LIGHT.config(LIGHT.default_context))
+            try:
+                reply = backend.generate("What is the capital of Germany? Answer with the city name only.")
+                results["qwen_reply"] = reply
+                results["qwen_answer_matches"] = bool(re.search(r"\bBerlin\b", reply, re.IGNORECASE))
+            finally:
+                backend.close()
+
+            install_model(WHISPER, lambda _message: None)
+            with wave.open(str(report.with_name("speech.wav")), "rb") as recording:
+                if (recording.getnchannels(), recording.getsampwidth(), recording.getframerate()) != (1, 2, 16000):
+                    raise ValueError("Expected a mono 16 kHz PCM speech fixture.")
+                audio = np.frombuffer(recording.readframes(recording.getnframes()), dtype="<i2").astype(np.float32)
+            text = transcribe_windows_audio(audio / 32768.0, language="en")
+            results["speech_reply"] = text
+            results["speech_answer_matches"] = "blue kite" in text.casefold()
+    except Exception as error:  # noqa: BLE001 - report unexpected failures from the windowed executable.
+        results["error"] = f"{type(error).__name__}: {error}"
+    report.write_text(json.dumps(results, indent=2), encoding="utf-8")
+    if not all(results.get(key) for key in ("qwen_answer_matches", "speech_answer_matches")):
+        raise SystemExit(1)
 
 
 def inference(output: str) -> None:

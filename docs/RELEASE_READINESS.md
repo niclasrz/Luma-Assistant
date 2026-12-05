@@ -4,7 +4,7 @@ The 0.1.0 release candidate uses the existing bundle version and the exact Git c
 
 ## Distribution prerequisites
 
-- Validate macOS microphone permission grant, denial and revocation in the installed app. Run the equivalent checks on physical Windows x64, including device changes. Exercise full voice and local AI workloads on an 8 GB machine. The Windows preview uses a separately installed local AI runtime for development and needs a verified model setup path for public users.
+- Validate macOS microphone permission grant, denial and revocation in the installed app. Run the equivalent checks on physical Windows x64, including device changes. Exercise full voice and local AI workloads on an 8 GB machine. Windows CI checks the packaged CPU runtime and local speech model with downloaded weights and generated speech.
 - Obtain a Developer ID Application identity and verify notarization, stapling and Gatekeeper on a clean Mac. Check Authenticode, SmartScreen, Defender and clean portable setup or installer removal on Windows.
 - Use a test-owned Google OAuth client and test account to verify account connect, reconnect and revoke, and event changes. Prepare Google's consent and verification materials for the scopes actually used. [Google OAuth verification](https://developers.google.com/identity/protocols/oauth2/production-readiness/sensitive-scope-verification)
 - Verify the HTTPS download page and the exact versioned artifacts after publication. The approved publication workflow requires a published release, an approved manifest digest and an explicit publication input.
