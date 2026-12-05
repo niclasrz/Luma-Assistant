@@ -232,11 +232,12 @@ def actions(tree, monkeypatch):
     return root, db, opened
 
 
-def test_open_reply_names_the_file_and_its_folder(actions):
+def test_open_reply_names_the_file_and_its_folder(actions, monkeypatch):
     root, _, opened = actions
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: root))
     reply = controller.process_command("Öffne meine Steuererklärung")
     assert opened == [root / "Documents/Taxes/Steuererklärung 2024.pdf"]
-    assert reply == f"Opened Steuererklärung 2024.pdf from {root / 'Documents/Taxes'}."
+    assert reply == f"Opened Steuererklärung 2024.pdf from {Path('~', 'Documents', 'Taxes')}."
 
 
 def test_open_reports_the_real_failure(actions, monkeypatch):

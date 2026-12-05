@@ -1,3 +1,4 @@
+from pathlib import Path
 
 from luma.core.command import Command, Intent
 from luma.core.controller import process_command
@@ -88,9 +89,10 @@ def test_unique_filename_opens_directly_and_keeps_recovery_candidates(tmp_path, 
     opened = []
     monkeypatch.setattr(controller, "open_file_error", opened.append)
     recovered = []
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path.parent))
     result = controller.process_command("Open Laser.pdf", source="voice",
                                         on_file_opened=lambda search, path: recovered.append((search, path)))
-    assert result == f"Opened Laser.pdf from {paths[0].parent}."
+    assert result == f"Opened Laser.pdf from {Path('~', tmp_path.name)}."
     assert opened == [paths[0]]
     assert recovered[0][1] == paths[0]
     assert [match.path for match in recovered[0][0].matches] == paths

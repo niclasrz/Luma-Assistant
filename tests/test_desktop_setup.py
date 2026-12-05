@@ -274,7 +274,7 @@ def test_response_duration_persists_and_resets(response_window: LumaWindow, dura
     assert window.response_seconds == 8
     window._set_response_seconds(duration)
     assert window.window_settings.load().response_seconds == duration
-    response = "Long response\n" + "Details. " * 80
+    response = "Long response\n" + "Details. " * 160
     window._on_result_ready(response)
     assert window._command_center is None
     assert window.reply.isVisible() and window.reply.details.isVisible()

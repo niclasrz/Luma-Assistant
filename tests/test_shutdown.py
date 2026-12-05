@@ -111,7 +111,8 @@ def test_unresponsive_worker_cannot_keep_the_application_open(make_window, monke
         window._quit_luma()
         assert _wait_for(lambda: exits == [0], 3)
     assert monotonic() - started < 2
-    assert "still stopping: Blocked" in caplog.text
+    pending = caplog.messages[-1].partition("still stopping: ")[2].split(", ")
+    assert "Blocked" in pending
     # A running QThread is never destroyed by an orderly close, which would abort the process.
     assert window.isVisible()
 
@@ -277,6 +278,7 @@ def test_quit_during_an_online_lookup_stops_the_request(make_window, monkeypatch
     from luma.web.providers import Hit
 
     started = Event()
+    cancelled = Event()
 
     class Stalled:
         name = "GDELT"
@@ -285,6 +287,7 @@ def test_quit_during_an_online_lookup_stops_the_request(make_window, monkeypatch
             started.set()
             while not stop():
                 Event().wait(0.02)
+            cancelled.set()
             raise InterruptedError("Online lookup cancelled.")
 
     monkeypatch.setattr(search, "providers_for", lambda plan, general: [Stalled()])
@@ -300,4 +303,5 @@ def test_quit_during_an_online_lookup_stops_the_request(make_window, monkeypatch
     begun = monotonic()
     window._quit_luma()
     assert _wait_for(lambda: not window.isVisible(), 4)
+    assert cancelled.wait(1)
     assert monotonic() - begun < 2 and exits == []

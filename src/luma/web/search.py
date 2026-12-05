@@ -371,19 +371,19 @@ def _search_all(
 ) -> list[list[Hit] | None]:
     """Query providers in parallel. A provider that fails or misses the deadline yields None."""
     results: queue.Queue[tuple[int, list[Hit] | None]] = queue.Queue()
+    done = threading.Event()
 
     def search(index: int, provider: Provider, query: str) -> None:
         found: list[Hit] | None = None
         for attempt in range(2):
             started = time.monotonic()
             try:
-                found = provider.search(query, stop)
+                found = provider.search(query, done.is_set)
                 break
             except FetchError:
                 # Retry a quick failure once; public APIs occasionally throttle a single request.
-                if attempt or stop is not None and stop() or time.monotonic() - started > 3:
+                if attempt or time.monotonic() - started > 3 or done.wait(0.4):
                     break
-                time.sleep(0.4)
             except (InterruptedError, ValueError, TypeError, AttributeError, KeyError):
                 break
         results.put((index, found))
@@ -392,30 +392,34 @@ def _search_all(
         threading.Thread(target=search, args=(index, provider, query), name="Luma web search", daemon=True).start()
     collected: list[list[Hit] | None] = [None] * len(tasks)
     pending = len(tasks)
-    while pending:
-        check_cancel(stop)
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        try:
-            index, found = results.get(timeout=min(0.05, remaining))
-        except queue.Empty:
-            continue
-        pending -= 1
-        collected[index] = found
-        if found:
-            # Once a source has answered, wait only briefly for slower providers.
-            deadline = min(deadline, time.monotonic() + _SLOW_PROVIDER_GRACE)
+    try:
+        while pending:
+            check_cancel(stop)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                index, found = results.get(timeout=min(0.05, remaining))
+            except queue.Empty:
+                continue
+            pending -= 1
+            collected[index] = found
+            if found:
+                # Once a source has answered, wait only briefly for slower providers.
+                deadline = min(deadline, time.monotonic() + _SLOW_PROVIDER_GRACE)
+    finally:
+        done.set()
     return collected
 
 
 def _read_pages(urls: Sequence[str], stop: Stop, deadline: float) -> dict[str, Page]:
     """Fetch pages in parallel. Unfinished requests are abandoned on cancel or deadline."""
     results: queue.Queue[tuple[str, Page | None]] = queue.Queue()
+    done = threading.Event()
 
     def read(url: str) -> None:
         try:
-            page = parse_page(fetch(url, stop=stop))
+            page = parse_page(fetch(url, stop=done.is_set))
         except (FetchError, InterruptedError, ValueError, UnicodeError):
             page = None
         results.put((url, page))
@@ -424,18 +428,21 @@ def _read_pages(urls: Sequence[str], stop: Stop, deadline: float) -> dict[str, P
         threading.Thread(target=read, args=(url,), name="Luma page reader", daemon=True).start()
     pages: dict[str, Page] = {}
     pending = len(urls)
-    while pending:
-        check_cancel(stop)
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        try:
-            url, page = results.get(timeout=min(0.05, remaining))
-        except queue.Empty:
-            continue
-        pending -= 1
-        if page is not None and sum(len(block) for block in page.blocks) >= 160:
-            pages[url] = page
+    try:
+        while pending:
+            check_cancel(stop)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                url, page = results.get(timeout=min(0.05, remaining))
+            except queue.Empty:
+                continue
+            pending -= 1
+            if page is not None and sum(len(block) for block in page.blocks) >= 160:
+                pages[url] = page
+    finally:
+        done.set()
     return pages
 
 
