@@ -58,16 +58,24 @@ jobs:
           python -m pytest --basetemp="$env:USERPROFILE\Documents\LumaAssistantPytest" -q -s
       - name: Install PyInstaller
         run: python -m pip install "pyinstaller>=6.12,<7"
-      - name: Install the verified x64 local AI runtime
+      - name: Build the local AI runtime for baseline x64
         shell: pwsh
+        env:
+          CMAKE_GENERATOR: Visual Studio 18 2026
+          CMAKE_GENERATOR_PLATFORM: x64
+          CMAKE_BUILD_PARALLEL_LEVEL: "3"
+          CMAKE_ARGS: >-
+            -DGGML_NATIVE=OFF -DGGML_SSE42=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF
+            -DGGML_BMI2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_AVX512=OFF
+            -DGGML_OPENMP=OFF -DGGML_LLAMAFILE=OFF
         run: |
-          $wheel = Join-Path $env:RUNNER_TEMP "llama_cpp_python-0.3.38-py3-none-win_amd64.whl"
-          Invoke-WebRequest 'https://github.com/abetlen/llama-cpp-python/releases/download/v0.3.38/llama_cpp_python-0.3.38-py3-none-win_amd64.whl' -OutFile $wheel
-          $expected = '8c6a06b7128cd9dff06e9c3d918e6a7a7f95b39554a1bec12e84537df9a4bdf4'
-          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $wheel).Hash -ne $expected) {
-            throw 'Unexpected Windows local AI wheel hash.'
+          $sourceArchive = Join-Path $env:RUNNER_TEMP "llama_cpp_python-0.3.38.tar.gz"
+          Invoke-WebRequest 'https://files.pythonhosted.org/packages/6c/50/e3eba8a25c3927659da15d80bdc3f5ce8692f4f7cda16eeabde5185e1164/llama_cpp_python-0.3.38.tar.gz' -OutFile $sourceArchive
+          $expected = '0570c9736b5e2a239b651da18687238eeba7fc2369dcdfd8cbb009dc1321e23f'
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $sourceArchive).Hash -ne $expected) {
+            throw 'Unexpected Windows local AI source archive hash.'
           }
-          python -m pip install $wheel
+          python -m pip install $sourceArchive
           python -m pip check
       - name: Package unsigned Luma.exe
         shell: pwsh
@@ -93,6 +101,7 @@ jobs:
             --collect-all sherpa_onnx `
             --collect-all av `
             --collect-all llama_cpp `
+            --copy-metadata llama-cpp-python `
             --copy-metadata tzdata `
             --collect-submodules win32ctypes `
             --exclude-module mlx `
