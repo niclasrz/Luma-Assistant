@@ -1,8 +1,14 @@
 import multiprocessing
+import os
 import platform
 import sys
 
 if __name__ == "__main__":
+    # Windowed Windows builds provide no console, but native model dependencies write to it.
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115 - standard stream lives until process exit.
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115 - standard stream lives until process exit.
     multiprocessing.freeze_support()
     if len(sys.argv) == 3 and sys.argv[1] == "--release-smoke":
         from smoke import smoke

@@ -120,6 +120,7 @@ jobs:
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
           $size = (Get-Item -LiteralPath $archive).Length
           Write-Output "Portable ZIP size: $size bytes"
+          Write-Output "Portable ZIP SHA-256: $hash"
           Set-Content -Encoding ascii -LiteralPath "$archive.sha256" -Value "$hash  $(Split-Path -Leaf $archive)"
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "LUMA_PORTABLE_APP=$app"
       - name: Smoke test the extracted portable application
@@ -155,6 +156,16 @@ jobs:
               Stop-Process -Id $process.Id -Force
             }
           }
+      - name: Upload Windows preview files
+        if: github.event.repository.private
+        uses: actions/upload-artifact@v4
+        with:
+          name: LumaAssistant-Windows-preview
+          path: |
+            dist/LumaAssistant-0.1.0-Windows-x64.zip
+            dist/LumaAssistant-0.1.0-Windows-x64.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
       - name: Verify extracted local chat and speech
         shell: powershell
         run: |
@@ -205,15 +216,5 @@ jobs:
         with:
           name: LumaAssistant-Windows-UI
           path: desktop-captures/
-          if-no-files-found: error
-          retention-days: 14
-      - name: Upload Windows preview files
-        if: github.event.repository.private
-        uses: actions/upload-artifact@v4
-        with:
-          name: LumaAssistant-Windows-preview
-          path: |
-            dist/LumaAssistant-0.1.0-Windows-x64.zip
-            dist/LumaAssistant-0.1.0-Windows-x64.zip.sha256
           if-no-files-found: error
           retention-days: 14

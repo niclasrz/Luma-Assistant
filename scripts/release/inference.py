@@ -7,6 +7,7 @@ from pathlib import Path
 
 def windows_inference(output: str) -> None:
     import re
+    import traceback
     import wave
     from tempfile import TemporaryDirectory
 
@@ -43,8 +44,8 @@ def windows_inference(output: str) -> None:
             text = transcribe_windows_audio(audio / 32768.0, language="en")
             results["speech_reply"] = text
             results["speech_answer_matches"] = "blue kite" in text.casefold()
-    except Exception as error:  # noqa: BLE001 - report unexpected failures from the windowed executable.
-        results["error"] = f"{type(error).__name__}: {error}"
+    except Exception:  # noqa: BLE001 - report unexpected failures from the windowed executable.
+        results["error"] = traceback.format_exc(limit=12)
     report.write_text(json.dumps(results, indent=2), encoding="utf-8")
     if not all(results.get(key) for key in ("qwen_answer_matches", "speech_answer_matches")):
         raise SystemExit(1)

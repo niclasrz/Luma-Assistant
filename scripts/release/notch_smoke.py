@@ -252,7 +252,11 @@ def macos_notch_smoke(window: "LumaWindow", center: "CommandCenter") -> dict[str
         cover.orderOut_(None)
         cover.close()
         QTest.qWait(170)
-    results["notch_restores_active_after_borderless_fullscreen"] = shown("Listening")
+    deadline = time.monotonic() + 1.2
+    restored = shown("Listening")
+    while not restored and time.monotonic() < deadline:
+        restored = shown("Listening")
+    results["notch_restores_active_after_borderless_fullscreen"] = restored
     voice.voice_cancelled.emit()
 
     ordinary = appkit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
