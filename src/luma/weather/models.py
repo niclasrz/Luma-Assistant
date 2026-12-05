@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from enum import Enum
 
 
@@ -24,3 +24,11 @@ class WeatherDay:
     temperature_max_c: float
     weather_code: int
     precipitation_probability: int
+
+@dataclass(frozen=True, slots=True)
+class NamedForecast:
+    location: str
+    days: tuple[WeatherDay, ...]
+    current_c: float | None
+    current_code: int | None
+    current_time: datetime | None

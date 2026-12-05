@@ -1,10 +1,10 @@
-from luma.ai.backend import AIBackend
+from luma.ai.backend import LocalBackend
 from luma.ai.config import DEFAULT_AI_CONFIG, AIConfig
 
 
 def create_backend(
     config: AIConfig = DEFAULT_AI_CONFIG,
-) -> AIBackend:
+) -> LocalBackend:
     """Erstellt das konfigurierte AI-Backend."""
 
     if config.backend == "mlx":

@@ -19,8 +19,10 @@ def log_command(
     source: str = "text",
     ai_used: bool = False,
     ai_error: str | None = None,
+    *,
+    log_input: bool = False,
 ) -> None:
-    """Append one JSON line for each executed command."""
+    """Append command diagnostics, with user content omitted by default."""
 
     path = log_path()
     path.parent.mkdir(
@@ -33,14 +35,14 @@ def log_command(
             timespec="seconds"
         ),
         "source": source,
-        "input_text": input_text,
+        "input_text": input_text if log_input else None,
         "intent": intent,
-        "target": target,
+        "target": target if log_input else None,
         "success": success,
         "duration_ms": duration_ms,
         "error": error,
         "ai_used": ai_used,
-        "ai_error": ai_error,
+        "ai_error": ai_error if log_input else None,
     }
 
     with path.open(

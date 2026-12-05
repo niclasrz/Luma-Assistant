@@ -1,8 +1,13 @@
-from mlx import nn
-from mlx_lm import generate, load
-from mlx_lm.tokenizer_utils import TokenizerWrapper
+from collections.abc import Callable, Generator
+from contextlib import closing
 
+from mlx import core, nn  # pyright: ignore[reportMissingImports]
+from mlx_lm import load, stream_generate  # pyright: ignore[reportMissingImports]
+from mlx_lm.tokenizer_utils import TokenizerWrapper  # pyright: ignore[reportMissingImports]
+
+from luma.ai.backend import ChatMessage
 from luma.ai.config import AIConfig
+from luma.ai.context import fit_context
 from luma.models import installed_model
 
 
@@ -14,6 +19,10 @@ class MLXBackend:
 
         self.model: nn.Module | None = None
         self.tokenizer: TokenizerWrapper | None = None
+
+    @property
+    def loaded(self) -> bool:
+        return self.model is not None and self.tokenizer is not None
 
     def _load_model(self) -> None:
         """Load the model and tokenizer on first use."""
@@ -31,36 +40,42 @@ class MLXBackend:
 
     def generate(self, prompt: str) -> str:
         """Generate a response locally for the given prompt."""
+        return "".join(self.stream_chat([{"role": "user", "content": prompt}], max_tokens=128)).strip()
 
+    def stream_chat(
+        self,
+        messages: list[ChatMessage],
+        *,
+        max_tokens: int,
+        stop_requested: Callable[[], bool] | None = None,
+    ) -> Generator[str, None, None]:
+        def check_cancel(_processed: int = 0, _total: int = 0) -> None:
+            if stop_requested is not None and stop_requested():
+                raise InterruptedError("Local response cancelled.")
+
+        check_cancel()
         self._load_model()
-
+        check_cancel()
         model = self.model
         tokenizer = self.tokenizer
-
         if model is None or tokenizer is None:
-            raise RuntimeError(
-                "AI model could not be loaded."
-            )
+            raise RuntimeError("AI model could not be loaded.")
 
-        messages = [
-            {
-                "role": "user",
-                "content": prompt,
-            }
-        ]
+        def tokenize(turns: list[ChatMessage]) -> list[int]:
+            return tokenizer.apply_chat_template(turns, add_generation_prompt=True)
 
-        formatted_prompt = tokenizer.apply_chat_template(
-            messages,
-            add_generation_prompt=True,
-            tokenize=False,
+        fitted = fit_context(
+            messages, lambda turns: len(tokenize(turns)), self.config.context_tokens - max_tokens,
         )
+        with closing(stream_generate(
+            model, tokenizer, tokenize(fitted), max_tokens=max_tokens,
+            prefill_step_size=256, prompt_progress_callback=check_cancel,
+        )) as responses:
+            for response in responses:
+                check_cancel()
+                yield response.text
 
-        response = generate(
-            model=model,
-            tokenizer=tokenizer,
-            prompt=formatted_prompt,
-            max_tokens=128,
-            verbose=False,
-        )
-
-        return response.strip()
+    def close(self) -> None:
+        self.model = None
+        self.tokenizer = None
+        core.clear_cache()

@@ -1,20 +1,24 @@
 """Windows model setup. Normal inference never downloads model files."""
 
+import hashlib
+from collections.abc import Callable
 from pathlib import Path
 
-from huggingface_hub import hf_hub_download, snapshot_download
-
-from luma.models import WAKE_NAME, install_model as install_wake, wake_directory
-from luma.paths import data_directory
+from luma.ai.model_catalog import PROFILES, QUALITY
+from luma.models import WAKE_NAME
+from luma.models import install_model as install_wake
+from luma.paths import model_cache_directory
 
 WHISPER = "Systran/faster-whisper-small"
-QWEN = "Qwen/Qwen2.5-3B-Instruct-GGUF"
-GGUF_FILE = "qwen2.5-3b-instruct-q4_k_m.gguf"
+QWEN = QUALITY.windows.repo
+_CHAT_MODELS = {profile.windows.repo: profile.windows for profile in PROFILES}
 _WHISPER_FILES = ("config.json", "model.bin", "tokenizer.json")
 
 
 def installed_model(name: str) -> Path:
-    cache = data_directory() / "models" / "huggingface"
+    from huggingface_hub import hf_hub_download, snapshot_download
+
+    cache = model_cache_directory(chat=name in _CHAT_MODELS)
     try:
         if name == WHISPER:
             folder = Path(snapshot_download(
@@ -26,21 +30,19 @@ def installed_model(name: str) -> Path:
             if all((folder / part).is_file() and (folder / part).stat().st_size > 0
                    for part in _WHISPER_FILES):
                 return folder
-        elif name == QWEN:
+        elif name in _CHAT_MODELS:
+            model = _CHAT_MODELS[name]
             file = Path(hf_hub_download(
-                QWEN, GGUF_FILE, cache_dir=cache, local_files_only=True,
+                name, model.file, revision=model.revision, cache_dir=cache, local_files_only=True, token=False,
             ))
-            if file.is_file() and file.stat().st_size > 100_000_000:
+            if file.is_file() and file.stat().st_size == model.size:
                 return file
-        else:
-            raise ValueError(f"Unsupported model: {name}")
-    except Exception:
-        # Hugging Face uses several distinct exceptions for an absent offline cache.
+    except (OSError, ValueError):
         pass
     raise FileNotFoundError(f"{name} is missing. Use Luma > Model Setup to install it.")
 
 
-def install_model(name: str, progress) -> None:
+def install_model(name: str, progress: Callable[[str], None]) -> None:
     if name == WAKE_NAME:
         install_wake(name, progress)
         return
@@ -51,15 +53,22 @@ def install_model(name: str, progress) -> None:
     else:
         progress("Model already installed.")
         return
-    cache = data_directory() / "models" / "huggingface"
+    from huggingface_hub import hf_hub_download, snapshot_download
+
+    cache = model_cache_directory(chat=name in _CHAT_MODELS)
     progress(f"Downloading {name}. The initial download requires internet access.")
     if name == WHISPER:
         snapshot_download(
             WHISPER, cache_dir=cache,
             allow_patterns=["config.json", "model.bin", "tokenizer.json", "vocabulary.txt"],
         )
-    elif name == QWEN:
-        hf_hub_download(QWEN, GGUF_FILE, cache_dir=cache)
+    elif name in _CHAT_MODELS:
+        model = _CHAT_MODELS[name]
+        file = Path(hf_hub_download(name, model.file, revision=model.revision, cache_dir=cache, token=False))
+        progress("Verifying downloaded model…")
+        with file.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != model.sha256:
+                raise ValueError("Chat model checksum verification failed.")
     else:
         raise ValueError(f"Unsupported model: {name}")
     installed_model(name)

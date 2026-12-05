@@ -107,12 +107,17 @@ class IndexManager(QObject):
         except sqlite3.Error as error:
             self.status.emit(f"Index unavailable: {error}")
             paths = []
-        current = set(self.watcher.directories())
-        wanted = set(paths)
-        if current - wanted:
-            self.watcher.removePaths(sorted(current - wanted))
-        if wanted - current:
-            self.watcher.addPaths(sorted(wanted - current))
+        current = {Path(directory): directory for directory in self.watcher.directories()}
+        wanted = {Path(directory): directory for directory in paths}
+        removed = current.keys() - wanted.keys()
+        if removed:
+            self.watcher.removePaths(sorted(current[path] for path in removed))
+        new_paths = sorted(wanted[path] for path in wanted.keys() - current.keys())
+        if new_paths:
+            failed_paths = self.watcher.addPaths(new_paths)
+            if len(failed_paths) < len(new_paths):
+                # Reconcile changes made after the scan and before the watch was installed.
+                self.pending = True
         if self.pending and not self.paused:
             self.debounce.start()
 

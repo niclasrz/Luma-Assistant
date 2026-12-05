@@ -7,10 +7,12 @@ root = Path(SPECPATH).parents[1]
 identity = os.environ.get("LUMA_SIGNING_IDENTITY")
 datas = [
     (str(root / "src/luma/assets/luma_icon.png"), "luma/assets"),
+    (str(root / "src/luma/assets/geist"), "luma/assets/geist"),
     (str(root / "src/luma/audio/keywords.txt"), "luma/audio"),
 ]
 binaries = []
-hiddenimports = ["CoreLocation", "Foundation", "AppKit", "objc", "mlx._reprlib_fix", "mlx.__array_api_info"]
+hiddenimports = ["AVFoundation", "ApplicationServices", "HIServices", "CoreText", "CoreLocation", "Foundation", "Quartz", "AppKit", "objc", "mlx._reprlib_fix", "mlx.__array_api_info"]
+hiddenimports += ["luma.screen.macos", "ScreenCaptureKit", "Vision", "CoreML"]
 for package in ("mlx", "mlx_whisper", "mlx_lm", "sherpa_onnx"):
     datas += collect_data_files(package)
     binaries += collect_dynamic_libs(package)
@@ -28,17 +30,25 @@ a = Analysis(
     excludes=[
         "torch", "tensorflow", "matplotlib", "pandas", "IPython", "pytest",
         "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets",
+        "pillow_heif",  # The app uses the system HEIF codec. Do not redistribute the GPL wheel.
         "numba.np.ufunc.omppool",  # The runtime hook disables Whisper's optional Numba JIT.
     ],
 )
+# The Qt GUI hook picks up the optional GPL/commercial virtual keyboard.
+# Luma uses the operating system's input methods and has no Qt keyboard UI.
+a.binaries = [item for item in a.binaries if "qtvirtualkeyboard" not in item[0].casefold()]
+a.datas = [item for item in a.datas if "qtvirtualkeyboard" not in item[0].casefold()]
+# dyld can load libmlx.dylib from the bundle root or from mlx/lib.
+# Expose the shader beside both locations without storing a second copy.
+a.datas.append(("mlx.metallib", "mlx/lib/mlx.metallib", "SYMLINK"))
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, [], exclude_binaries=True, name="LumaAssistant", console=False,
     target_arch="arm64", codesign_identity=identity, entitlements_file=str(root / "scripts/release/entitlements.plist"),
 )
-coll = COLLECT(exe, a.binaries, a.datas, name="LumaAssistant")
+# Build the app bundle directly. A separate COLLECT duplicates its contents on disk.
 app = BUNDLE(
-    coll, name="LumaAssistant.app", icon=str(root / "src/luma/assets/luma_icon.icns"),
+    exe, a.binaries, a.datas, name="LumaAssistant.app", icon=str(root / "src/luma/assets/luma_icon.icns"),
     bundle_identifier="com.niclasrz.lumaassistant",
     info_plist={
         "CFBundleName": "LumaAssistant", "CFBundleDisplayName": "Luma Assistant",
@@ -47,5 +57,6 @@ app = BUNDLE(
         "NSMicrophoneUsageDescription": "Luma records your voice when you use voice commands or enable wake-word listening.",
         "NSLocationUsageDescription": "Luma uses your approximate location to provide local weather when requested.",
         "NSLocationWhenInUseUsageDescription": "Luma uses your approximate location for local weather when requested.",
+        "NSScreenCaptureUsageDescription": "Luma reads a single image of the window or screen you select for OCR or visual analysis.",
     },
 )

@@ -1,0 +1,496 @@
+"""On-demand Google Calendar connection, agenda and confirmed event changes."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from os import environ
+from pathlib import Path
+from typing import Literal
+
+from PySide6.QtCore import QDateTime, Qt, QThread, QTimeZone, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDateTimeEdit,
+    QDialog,
+    QDialogButtonBox,
+    QFileDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QMessageBox,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from luma.integrations import google_oauth
+from luma.integrations.credentials import CredentialError
+from luma.integrations.google_calendar import (
+    Calendar,
+    CalendarError,
+    Event,
+    EventChange,
+    EventTimes,
+    GoogleCalendar,
+    Stop,
+)
+from luma.integrations.http import NetworkError
+from luma.paths import application_settings
+
+_CONNECTED = "integrations/google_calendar/connected"
+# 0 is today and 1 tomorrow, each as a whole calendar day.
+_WINDOWS = (0, 1, 7, 30, 90)
+CalendarJob = Callable[[Stop, Callable[[str], None]], "CalendarUpdate"]
+
+
+def _zone(calendar: Calendar | None) -> QTimeZone:
+    zone = QTimeZone(calendar.timezone.encode()) if calendar is not None else QTimeZone.systemTimeZone()
+    return zone if zone.isValid() else QTimeZone.utc()
+
+
+def _timestamp(value: QDateTime) -> datetime:
+    if not value.isValid():
+        raise CalendarError("Choose a valid date and time.")
+    offset = timezone(timedelta(seconds=value.offsetFromUtc()))
+    return datetime.fromtimestamp(value.toSecsSinceEpoch(), offset)
+
+
+def _range(days: int, zone: QTimeZone) -> tuple[datetime, datetime]:
+    now = QDateTime.currentDateTimeUtc().toTimeZone(zone)
+    if days in (0, 1):
+        day = now.date().addDays(days)
+        return _timestamp(day.startOfDay(zone)), _timestamp(day.addDays(1).startOfDay(zone))
+    return _timestamp(now), _timestamp(now.addDays(days))
+
+
+def _display(value) -> str:
+    return value.isoformat(sep=" ", timespec="minutes") if isinstance(value, datetime) else value.isoformat()
+
+
+def _agenda_summary(events: tuple[Event, ...], now: datetime | None = None) -> tuple[str, int]:
+    """Summarize an agenda as a count or the next start time today. Titles never leave the panel."""
+    now = now or datetime.now().astimezone()
+    upcoming = [event.start for event in events if isinstance(event.start, datetime) and event.start >= now]
+    soonest = min(upcoming, default=None)
+    if soonest is not None and soonest.astimezone(now.tzinfo).date() == now.date():
+        local = soonest.astimezone(now.tzinfo)
+        return "next-event", local.hour * 60 + local.minute
+    return ("events", len(events)) if events else ("done", 0)
+
+
+@dataclass(frozen=True, slots=True)
+class CalendarUpdate:
+    client: GoogleCalendar | None
+    calendars: tuple[Calendar, ...] = ()
+    events: tuple[Event, ...] = ()
+    selected_id: str = ""
+    status: str = ""
+
+
+class CalendarWorker(QThread):
+    open_browser = Signal(str)
+    updated = Signal(object)
+    failed = Signal(str)
+    reauthorize = Signal(str)
+
+    def __init__(self, job: CalendarJob, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.job = job
+        self.offline = False
+
+    def run(self) -> None:
+        try:
+            update = self.job(self.isInterruptionRequested, self.open_browser.emit)
+            self.updated.emit(update)
+        except InterruptedError:
+            self.failed.emit("Request cancelled. Reload Calendar to check its current state.")
+        except google_oauth.ReauthorizationRequired as error:
+            self.reauthorize.emit(str(error))
+        except NetworkError as error:
+            self.offline = True
+            self.failed.emit(str(error))
+        except (CalendarError, CredentialError, google_oauth.GoogleAuthError) as error:
+            self.failed.emit(str(error))
+        except OSError:
+            self.failed.emit("Could not open the client file or start the local sign-in listener.")
+
+
+class EventEditor(QDialog):
+    def __init__(self, calendar: Calendar, parent: QWidget, event: Event | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Reschedule event" if event else "New calendar event")
+        self.zone = _zone(calendar)
+        layout = QFormLayout(self)
+        self.title = QLineEdit(event.title if event else "")
+        self.title.setMaxLength(160)
+        self.title.setReadOnly(event is not None)
+        layout.addRow("&Title", self.title)
+        now = QDateTime.currentDateTimeUtc().toTimeZone(self.zone)
+        self.start = QDateTimeEdit(now.addSecs(3600))
+        self.end = QDateTimeEdit(now.addSecs(5400))
+        for label, field in (("&Start", self.start), ("&End", self.end)):
+            field.setTimeZone(self.zone)
+            field.setCalendarPopup(True)
+            field.setDisplayFormat("yyyy-MM-dd HH:mm t")
+            layout.addRow(label, field)
+        if event and isinstance(event.start, datetime) and isinstance(event.end, datetime):
+            self.start.setDateTime(QDateTime.fromSecsSinceEpoch(int(event.start.timestamp()), self.zone))
+            self.end.setDateTime(QDateTime.fromSecsSinceEpoch(int(event.end.timestamp()), self.zone))
+        self.recurrence = QComboBox()
+        self.recurrence.addItems(["Does not repeat", "Daily", "Weekly"])
+        if event is None:
+            layout.addRow("&Repeat", self.recurrence)
+        self.error = QLabel()
+        self.error.setTextFormat(Qt.TextFormat.PlainText)
+        self.error.setWordWrap(True)
+        layout.addRow(self.error)
+        actions = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        actions.accepted.connect(self.accept)
+        actions.rejected.connect(self.reject)
+        layout.addRow(actions)
+
+    def times(self) -> EventTimes:
+        return EventTimes(
+            _timestamp(self.start.dateTime()), _timestamp(self.end.dateTime()), bytes(self.zone.id().data()).decode(),
+        )
+
+    def repeat(self) -> Literal["DAILY", "WEEKLY"] | None:
+        return (None, "DAILY", "WEEKLY")[self.recurrence.currentIndex()]
+
+    def accept(self) -> None:
+        try:
+            self.times().payload()
+            if not self.title.text().strip():
+                raise CalendarError("Enter an event title.")
+        except CalendarError as error:
+            self.error.setText(str(error))
+            return
+        super().accept()
+
+
+class CalendarPanel(QWidget):
+    job_finished = Signal()
+    activity = Signal(str, int)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.settings = application_settings()
+        self.worker: CalendarWorker | None = None
+        self.client: GoogleCalendar | None = None
+        self.events: tuple[Event, ...] = ()
+        self.connected = self.settings.value(_CONNECTED, False, type=bool) is True
+        self.needs_reconnect = False
+        layout = QVBoxLayout(self)
+        account_row = QHBoxLayout()
+        self.connect_button = QPushButton("Connect Google Calendar")
+        self.connect_button.clicked.connect(self._connect)
+        account_row.addWidget(self.connect_button)
+        self.disconnect_button = QPushButton("Disconnect…")
+        self.disconnect_button.clicked.connect(self._disconnect)
+        account_row.addWidget(self.disconnect_button)
+        account_row.addStretch()
+        layout.addLayout(account_row)
+        self.edit_scope = QCheckBox("Allow edits to owned calendars")
+        layout.addWidget(self.edit_scope)
+
+        self.agenda_view = QWidget()
+        agenda_layout = QVBoxLayout(self.agenda_view)
+        agenda_layout.setContentsMargins(0, 0, 0, 0)
+        filters = QHBoxLayout()
+        self.calendars = QComboBox()
+        self.calendars.setAccessibleName("Google calendar")
+        self.calendars.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.calendars.setMinimumContentsLength(8)
+        self.calendars.currentIndexChanged.connect(self._calendar_changed)
+        filters.addWidget(self.calendars, 1)
+        self.days = QComboBox()
+        self.days.addItems(["Today", "Tomorrow", "Next 7 days", "Next 30 days", "Next 90 days"])
+        self.days.setCurrentIndex(2)
+        self.days.setAccessibleName("Calendar date range")
+        filters.addWidget(self.days)
+        agenda_layout.addLayout(filters)
+        lookup = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search events")
+        self.search.setAccessibleName("Search calendar events")
+        self.search.setMaxLength(150)
+        self.search.returnPressed.connect(self.refresh)
+        lookup.addWidget(self.search, 1)
+        self.reload = QPushButton("Fetch events")
+        self.reload.clicked.connect(self.refresh)
+        lookup.addWidget(self.reload)
+        agenda_layout.addLayout(lookup)
+
+        self.agenda = QListWidget()
+        self.agenda.setAccessibleName("Google Calendar events")
+        self.agenda.currentRowChanged.connect(self._update_buttons)
+        agenda_layout.addWidget(self.agenda, 1)
+
+        actions = QHBoxLayout()
+        self.add = QPushButton("New event…")
+        self.edit = QPushButton("Reschedule…")
+        self.remove = QPushButton("Delete event…")
+        self.stop = QPushButton("Cancel")
+        for button, slot in (
+            (self.add, self._new_event), (self.edit, self._reschedule),
+            (self.remove, self._delete),
+        ):
+            button.clicked.connect(slot)
+            actions.addWidget(button)
+        agenda_layout.addLayout(actions)
+        layout.addWidget(self.agenda_view, 1)
+        self.stop.clicked.connect(self.cancel)
+        layout.addWidget(self.stop, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.status = QLabel(
+            "Google Calendar connected. Select Fetch events." if self.connected
+            else "Connect to see your upcoming events. Sign-in takes place in your browser."
+        )
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self._update_buttons()
+
+    @property
+    def busy(self) -> bool:
+        return self.worker is not None
+
+    def _selected_calendar(self) -> Calendar | None:
+        selected = self.calendars.currentData()
+        return selected if isinstance(selected, Calendar) else None
+
+    def _selected_event(self) -> Event | None:
+        row = self.agenda.currentRow()
+        return self.events[row] if 0 <= row < len(self.events) else None
+
+    def _can_write(self) -> bool:
+        calendar = self._selected_calendar()
+        return (
+            self.client is not None and self.client.connection.can_write
+            and bool(self.client.account_id) and calendar is not None and calendar.owned and not self.busy
+        )
+
+    def _update_buttons(self) -> None:
+        signing_in = not self.connected or self.needs_reconnect
+        self.connect_button.setText("Reconnect Google Calendar" if self.needs_reconnect else "Connect Google Calendar")
+        self.connect_button.setVisible(signing_in)
+        self.connect_button.setEnabled(signing_in and not self.busy)
+        self.edit_scope.setVisible(signing_in)
+        self.edit_scope.setEnabled(self.connect_button.isEnabled())
+        self.disconnect_button.setVisible(self.connected)
+        self.disconnect_button.setEnabled(self.connected and not self.busy)
+        self.agenda_view.setVisible(self.connected)
+        self.reload.setEnabled(self.connected and not self.busy)
+        self.calendars.setEnabled(not self.busy)
+        self.stop.setEnabled(self.busy)
+        self.stop.setVisible(self.busy)
+        writable = self._can_write()
+        self.add.setEnabled(writable)
+        event = self._selected_event()
+        self.remove.setEnabled(writable and event is not None and event.can_edit)
+        self.edit.setEnabled(self.remove.isEnabled() and event is not None and isinstance(event.start, datetime))
+
+    def _calendar_changed(self) -> None:
+        self.events = ()
+        self.agenda.clear()
+        self._update_buttons()
+
+    def _connect(self) -> None:
+        if self.busy or (self.connected and not self.needs_reconnect):
+            return
+        reconnect = self.needs_reconnect
+        name = ""
+        if not reconnect:
+            # A reconnection reuses the client saved with the expired grant.
+            name = environ.get("LUMA_GOOGLE_OAUTH_CLIENT_FILE", "").strip()
+            if not name:
+                name, _ = QFileDialog.getOpenFileName(self, "Choose a Google Desktop OAuth client", "", "JSON (*.json)")
+            if not name:
+                return
+        writable = self.edit_scope.isChecked()
+
+        def connect(stop: Stop, open_browser: Callable[[str], None]) -> CalendarUpdate:
+            saved = google_oauth.saved_connection()
+            if reconnect:
+                if saved is None:
+                    return CalendarUpdate(None, status="The saved connection is no longer available. Connect again.")
+                client = saved.client
+            elif saved is not None:
+                # The vault already holds a connection, for example after preferences were reset.
+                return CalendarUpdate(GoogleCalendar(saved), status="Connected. Select Fetch events.")
+            else:
+                client = google_oauth.DesktopClient.from_file(Path(name))
+            connection = google_oauth.authorize(client, writable, open_browser, stop)
+            google_oauth.check_cancel(stop)
+            google_oauth.save_connection(connection)
+            return CalendarUpdate(GoogleCalendar(connection), status="Connected. Select Fetch events.")
+
+        self._start(connect, "Complete Google sign-in in your browser, or select Cancel to stop waiting.")
+
+    def refresh(self) -> None:
+        if not self.connected:
+            self.status.setText("Connect Google Calendar to fetch upcoming events.")
+            return
+        selected = self._selected_calendar()
+        days, query = _WINDOWS[self.days.currentIndex()], self.search.text()
+        current = self.client
+
+        def read(stop: Stop, _browser: Callable[[str], None]) -> CalendarUpdate:
+            client = current
+            if client is None:
+                connection = google_oauth.saved_connection()
+                if connection is None:
+                    return CalendarUpdate(None, status="No saved Google connection. Connect again.")
+                client = GoogleCalendar(connection)
+            calendars = client.calendars(stop)
+            preferred = selected.id if selected is not None else client.account_id
+            calendar = next((item for item in calendars if item.id == preferred), None)
+            if calendar is None and calendars:
+                calendar = calendars[0]
+            if calendar is None:
+                return CalendarUpdate(client, calendars, status="No calendars available.")
+            start, end = _range(days, _zone(calendar))
+            events = client.events(calendar.id, start, end, query, stop=stop)
+            return CalendarUpdate(
+                client, calendars, events, calendar.id,
+                f"{client.account_id or 'Google Calendar'} · {calendar.name} · {len(events)} events",
+            )
+
+        self._start(read, "Fetching calendars and events…")
+
+    def _disconnect(self) -> None:
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("Disconnect Google Calendar")
+        dialog.setText("Revoke access in Google and remove the saved connection?")
+        revoke = dialog.addButton("Revoke and disconnect", QMessageBox.ButtonRole.AcceptRole)
+        forget = dialog.addButton("Remove saved connection only", QMessageBox.ButtonRole.DestructiveRole)
+        dialog.addButton(QMessageBox.StandardButton.Cancel)
+        dialog.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        dialog.exec()
+        selected = dialog.clickedButton()
+        if selected not in (revoke, forget):
+            return
+
+        def remove(_stop: Stop, _browser: Callable[[str], None]) -> CalendarUpdate:
+            if selected is revoke and (connection := google_oauth.saved_connection()) is not None:
+                google_oauth.disconnect(connection)
+                return CalendarUpdate(None, status="Google Calendar access revoked and connection removed.")
+            google_oauth.forget_connection()
+            return CalendarUpdate(None, status="Saved connection removed. Manage app access in your Google Account.")
+
+        self._start(remove, "Disconnecting…")
+
+    def _new_event(self) -> None:
+        self._prepare_change("create")
+
+    def _reschedule(self) -> None:
+        self._prepare_change("reschedule")
+
+    def _delete(self) -> None:
+        self._prepare_change("delete")
+
+    def _prepare_change(self, action: Literal["create", "reschedule", "delete"]) -> None:
+        client, calendar = self.client, self._selected_calendar()
+        if client is None or calendar is None or not self._can_write():
+            return
+        event = self._selected_event() if action != "create" else None
+        if action != "create" and (event is None or not event.can_edit):
+            return
+        times, recurrence = None, None
+        if action != "delete":
+            editor = EventEditor(calendar, self, event)
+            if editor.exec() != QDialog.DialogCode.Accepted:
+                return
+            title, times, recurrence = editor.title.text().strip(), editor.times(), editor.repeat()
+        elif event is not None:
+            title = event.title
+        else:
+            return
+        if action == "create" and times is not None:
+            change = EventChange.new(client.account_id, calendar, title, times, recurrence)
+        else:
+            change = EventChange(action, client.account_id, calendar, title, times, event)
+        detail = f"Account: {client.account_id}\nCalendar: {calendar.name}\nEvent: {title}"
+        if event is not None:
+            detail += f"\nCurrent start: {_display(event.start)}"
+            if event.recurring:
+                detail += "\nThis change applies to the selected occurrence."
+        if times is not None:
+            detail += f"\nStart: {_display(times.start)}\nEnd: {_display(times.end)}"
+        if recurrence is not None:
+            detail += f"\nRepeats: {recurrence.lower()}"
+        confirmation = QMessageBox(self)
+        confirmation.setWindowTitle(f"Confirm {action}")
+        confirmation.setTextFormat(Qt.TextFormat.PlainText)
+        confirmation.setText(detail)
+        confirmation.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        confirmation.setDefaultButton(QMessageBox.StandardButton.No)
+        if confirmation.exec() != QMessageBox.StandardButton.Yes:
+            return
+        calendars = tuple(self.calendars.itemData(index) for index in range(self.calendars.count()))
+
+        def apply(stop: Stop, _browser: Callable[[str], None]) -> CalendarUpdate:
+            client.apply(change, approved=True, stop=stop)
+            return CalendarUpdate(client, calendars, selected_id=calendar.id, status="Event change saved. Fetch events to refresh.")
+
+        self._start(apply, "Applying the confirmed event change…")
+
+    def _start(self, job: CalendarJob, status: str) -> None:
+        if self.busy:
+            return
+        worker = CalendarWorker(job, self)
+        self.worker = worker
+        self.status.setText(status)
+        worker.open_browser.connect(self._open_browser)
+        worker.updated.connect(self._show_update)
+        worker.failed.connect(self.status.setText)
+        worker.failed.connect(lambda _message: self.activity.emit("offline" if worker.offline else "error", 0))
+        self.activity.emit("calendar", 0)
+        worker.reauthorize.connect(self._reauthorization_required)
+        worker.finished.connect(self._finished)
+        worker.finished.connect(worker.deleteLater)
+        self._update_buttons()
+        worker.start()
+
+    def _open_browser(self, url: str) -> None:
+        if not QDesktopServices.openUrl(QUrl(url)):
+            self.cancel()
+            self.status.setText("Could not open your browser. Check your default browser and try again.")
+
+    def _reauthorization_required(self, message: str) -> None:
+        self.needs_reconnect = True
+        self.edit_scope.setChecked(self.client is not None and self.client.connection.can_write)
+        self.status.setText(message)
+
+    def _show_update(self, update: CalendarUpdate) -> None:
+        self.client = update.client
+        self.connected = update.client is not None
+        self.needs_reconnect = False
+        self.settings.setValue(_CONNECTED, self.connected)
+        self.calendars.blockSignals(True)
+        self.calendars.clear()
+        for calendar in update.calendars:
+            self.calendars.addItem(calendar.name, calendar)
+            if calendar.id == update.selected_id:
+                self.calendars.setCurrentIndex(self.calendars.count() - 1)
+        self.calendars.blockSignals(False)
+        self.events = update.events
+        self.agenda.clear()
+        for event in update.events:
+            self.agenda.addItem(f"{_display(event.start)}  ·  {event.title}")
+        self.status.setText(update.status)
+        self.activity.emit(*_agenda_summary(update.events))
+
+    def cancel(self) -> None:
+        if self.worker is not None:
+            self.worker.requestInterruption()
+            self.stop.setEnabled(False)
+            self.status.setText("Cancelling…")
+
+    def _finished(self) -> None:
+        self.worker = None
+        self._update_buttons()
+        self.job_finished.emit()

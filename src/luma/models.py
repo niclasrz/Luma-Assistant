@@ -8,17 +8,17 @@ from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from huggingface_hub import snapshot_download
-from tqdm.auto import tqdm
-
-from luma.paths import data_directory, legacy_project, resource_path
+from luma.ai.model_catalog import PROFILES, QUALITY
+from luma.paths import data_directory, model_cache_directory, resource_path
 
 WHISPER = "mlx-community/whisper-small-mlx"
-QWEN = "mlx-community/Qwen2.5-3B-Instruct-4bit"
+QWEN = QUALITY.mac.repo
+_CHAT_MODELS = {profile.mac.repo: profile.mac for profile in PROFILES}
 REVISIONS = {
     WHISPER: "45f3915923c7a79a5a5b5a7d909d39aeb0e5630e",
-    QWEN: "4f83f8f146fdf28b512a06562b671d7af4fab457",
+    **{repo: model.revision for repo, model in _CHAT_MODELS.items()},
 }
+_MODEL_FILES = ["*.json", "*.safetensors", "*.npz", "*.txt", "*.model", "*.tiktoken", "LICENSE*"]
 WAKE_NAME = "sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20"
 WAKE_SHA256 = "68447f4fbc67e70eee3a93961f36e81e98f47aef73ce7e7ca00885c6cd3616a6"
 WAKE_FILES = (
@@ -31,9 +31,6 @@ WAKE_FILES = (
 
 def wake_directory() -> Path:
     candidates = [data_directory() / "models" / WAKE_NAME, resource_path("models", WAKE_NAME)]
-    legacy = legacy_project()
-    if legacy is not None:
-        candidates.append(legacy / "models" / "wake_word" / WAKE_NAME)
     for directory in candidates:
         if all((directory / name).is_file() for name in WAKE_FILES):
             return directory
@@ -58,7 +55,7 @@ def model_complete(directory: Path, repo: str) -> bool:
             shards = {directory / name for name in weight_map.values()}
             if any(not shard.is_file() or shard.stat().st_size == 0 for shard in shards):
                 return False
-        if repo == QWEN:
+        if repo in _CHAT_MODELS:
             return all((directory / name).is_file() and (directory / name).stat().st_size > 0
                        for name in ("tokenizer.json", "tokenizer_config.json"))
         return True
@@ -67,16 +64,22 @@ def model_complete(directory: Path, repo: str) -> bool:
 
 
 def installed_model(repo: str) -> Path:
-    for cache in (data_directory() / "models" / "huggingface", None):
-        try:
-            directory = Path(snapshot_download(
-                repo, revision=REVISIONS[repo], cache_dir=cache, local_files_only=True,
-                allow_patterns=["*.json", "*.safetensors", "*.npz", "*.txt", "*.model", "*.tiktoken"],
-            ))
-            if model_complete(directory, repo):
-                return directory
-        except (OSError, ValueError):
-            pass
+    if repo not in REVISIONS:
+        raise ValueError(f"Unsupported model: {repo}")
+    from huggingface_hub import snapshot_download
+
+    try:
+        directory = Path(snapshot_download(
+            repo, revision=REVISIONS[repo], cache_dir=model_cache_directory(chat=repo in _CHAT_MODELS), local_files_only=True,
+            allow_patterns=_MODEL_FILES, token=False,
+        ))
+        model = _CHAT_MODELS.get(repo)
+        if model_complete(directory, repo) and (
+            model is None or (directory / model.file).stat().st_size == model.size
+        ):
+            return directory
+    except (OSError, ValueError):
+        pass
     raise FileNotFoundError(f"{repo} is missing. Use Luma > Model Setup to install it.")
 
 
@@ -117,6 +120,9 @@ def install_model(name: str, progress: Callable[[str], None]) -> None:
                 extracted.rename(destination)
         return
 
+    from huggingface_hub import snapshot_download
+    from tqdm.auto import tqdm
+
     class DownloadProgress(tqdm):
         def update(self, n=1):
             result = super().update(n)
@@ -126,15 +132,21 @@ def install_model(name: str, progress: Callable[[str], None]) -> None:
     progress("Connecting to Hugging Face; cached files will be reused.")
     directory = snapshot_download(
         name, revision=REVISIONS[name],
-        cache_dir=data_directory() / "models" / "huggingface",
+        cache_dir=model_cache_directory(chat=name in _CHAT_MODELS),
+        allow_patterns=_MODEL_FILES,
         tqdm_class=DownloadProgress,
+        token=False,
     )
+    progress("Verifying downloaded model…")
     installed_model(name)
     manifest = {}
     for file in Path(directory).iterdir():
         if file.is_file():
             with file.open("rb") as stream:
                 manifest[file.name] = hashlib.file_digest(stream, "sha256").hexdigest()
+    model = _CHAT_MODELS.get(name)
+    if model is not None and manifest.get(model.file) != model.sha256:
+        raise ValueError("Chat model checksum verification failed.")
     (data_directory() / "models" / (name.split("/")[-1] + ".sha256.json")).write_text(
         json.dumps(manifest, indent=2), encoding="utf-8",
     )

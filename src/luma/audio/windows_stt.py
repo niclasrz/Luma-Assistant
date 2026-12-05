@@ -9,7 +9,7 @@ from luma.windows_models import WHISPER, installed_model
 
 @lru_cache(maxsize=1)
 def _load_model():
-    from faster_whisper import WhisperModel
+    from faster_whisper import WhisperModel  # pyright: ignore[reportMissingImports]
 
     return WhisperModel(
         str(installed_model(WHISPER)),

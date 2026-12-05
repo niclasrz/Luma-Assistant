@@ -1,0 +1,148 @@
+"""ScreenCaptureKit picker and Vision OCR for Apple Silicon macOS."""
+
+from functools import cache
+from importlib import import_module
+from io import BytesIO
+
+from PIL import Image
+
+from luma.screen import CaptureResult, ScreenError, dimensions, open_image, png_bytes
+
+
+@cache
+def _observer_class():
+    objc = import_module("objc")
+    foundation = import_module("Foundation")
+    kit = import_module("ScreenCaptureKit")
+    protocol = getattr(kit, "SCContentSharingPickerObserver", None) or objc.protocolNamed("SCContentSharingPickerObserver")
+
+    class LumaScreenPickerObserver(  # pyright: ignore[reportGeneralTypeIssues]
+        foundation.NSObject, protocols=[protocol],  # pyright: ignore[reportCallIssue]
+    ):
+        def contentSharingPicker_didCancelForStream_(self, _picker, _stream):
+            self.owner.finish(None, "Screen selection cancelled.")
+
+        def contentSharingPicker_didUpdateWithFilter_forStream_(self, _picker, source, _stream):
+            self.owner.snapshot(source)
+
+        def contentSharingPickerStartDidFailWithError_(self, _error):
+            self.owner.finish(None, "Screen access is unavailable. Check Screen Recording in Privacy & Security.")
+
+    return LumaScreenPickerObserver
+
+
+class MacCapture:
+    def __init__(self, callback: CaptureResult) -> None:
+        self.kit = import_module("ScreenCaptureKit")
+        self.quartz = import_module("Quartz")
+        self.foundation = import_module("Foundation")
+        self.callback: CaptureResult | None = callback
+        self.started = False
+        self.picker = self.kit.SCContentSharingPicker.sharedPicker()
+        self.observer = _observer_class().alloc().init()
+        self.observer.owner = self
+        config = self.kit.SCContentSharingPickerConfiguration.alloc().init()
+        config.setAllowedPickerModes_(
+            self.kit.SCContentSharingPickerModeSingleDisplay | self.kit.SCContentSharingPickerModeSingleWindow,
+        )
+        config.setAllowsChangingSelectedContent_(False)
+        # The picker can exclude Luma as a source. Opacity handles Luma's own
+        # overlay during the one-frame display capture.
+        config.setExcludedBundleIDs_(self.foundation.NSArray.arrayWithObject_("com.niclasrz.lumaassistant"))
+        self.picker.setDefaultConfiguration_(config)
+        self.picker.addObserver_(self.observer)
+        try:
+            self.picker.setActive_(True)
+            self.picker.present()
+        except (RuntimeError, TypeError, AttributeError):
+            self.cancel()
+            raise
+
+    def cancel(self) -> None:
+        self.callback = None
+        if self.observer is not None:
+            self.picker.removeObserver_(self.observer)
+            self.observer = None
+        self.picker.setActive_(False)
+
+    def finish(self, image: Image.Image | None, error: str = "") -> None:
+        if self.callback is not None:
+            self.callback(image, error)
+        elif image is not None:
+            image.close()
+
+    def snapshot(self, source) -> None:
+        if self.started or self.callback is None:
+            return
+        self.started = True
+        try:
+            rect, scale = source.contentRect(), source.pointPixelScale()
+            width, height = round(rect.size.width * scale), round(rect.size.height * scale)
+            dimensions(width, height)
+            config = self.kit.SCStreamConfiguration.alloc().init()
+            config.setWidth_(width)
+            config.setHeight_(height)
+            config.setShowsCursor_(False)
+            config.setCapturesAudio_(False)
+            self.kit.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_(
+                source, config, self._snapshot_done,
+            )
+        except ScreenError as error:
+            self.finish(None, str(error))
+        except (RuntimeError, TypeError, AttributeError, ValueError):
+            self.finish(None, "This screen source could not be captured.")
+
+    def _snapshot_done(self, image, error) -> None:
+        if self.callback is None:
+            return
+        if image is None or error is not None:
+            self.finish(None, "Screen capture failed. Check screen access and select the source again.")
+            return
+        try:
+            quartz = self.quartz
+            dimensions(quartz.CGImageGetWidth(image), quartz.CGImageGetHeight(image))
+            data = self.foundation.NSMutableData.data()
+            destination = quartz.CGImageDestinationCreateWithData(data, "public.png", 1, None)
+            if destination is None:
+                raise ScreenError("The captured image could not be decoded.")
+            quartz.CGImageDestinationAddImage(destination, image, None)
+            if not quartz.CGImageDestinationFinalize(destination):
+                raise ScreenError("The captured image could not be decoded.")
+            with BytesIO(bytes(data)) as stream:
+                captured = open_image(stream)
+        except (ScreenError, RuntimeError, TypeError, ValueError):
+            self.finish(None, "The captured image could not be decoded.")
+        else:
+            self.finish(captured)
+
+
+def recognize(image: Image.Image, language: str) -> str:
+    kit = import_module("Vision")
+    foundation = import_module("Foundation")
+    objc = import_module("objc")
+    quartz = import_module("Quartz")
+    tags = {"en": ["en-US"], "de": ["de-DE"], "en-de": ["en-US", "de-DE"]}
+    with objc.autorelease_pool():
+        request = kit.VNRecognizeTextRequest.alloc().init()
+        request.setRecognitionLevel_(kit.VNRequestTextRecognitionLevelFast)
+        request.setUsesLanguageCorrection_(False)
+        supported, _ = request.supportedRecognitionLanguagesAndReturnError_(None)
+        if not supported or any(tag not in supported for tag in tags[language]):
+            raise ScreenError("Apple Vision does not have all selected OCR languages.")
+        request.setRecognitionLanguages_(foundation.NSArray.arrayWithArray_(tags[language]))
+        encoded = png_bytes(image)
+        data = foundation.NSData.dataWithBytes_length_(encoded, len(encoded))
+        source = quartz.CGImageSourceCreateWithData(data, None)
+        frame = quartz.CGImageSourceCreateImageAtIndex(source, 0, None) if source is not None else None
+        if frame is None:
+            raise ScreenError("Apple Vision could not decode the screenshot.")
+        handler = kit.VNImageRequestHandler.alloc().initWithCGImage_options_(frame, foundation.NSDictionary.dictionary())
+        success, _ = handler.performRequests_error_(foundation.NSArray.arrayWithObject_(request), None)
+        if not success:
+            raise ScreenError("Apple Vision could not read this image.")
+        lines = []
+        for observation in request.results() or ():
+            best = observation.topCandidates_(1)
+            if best:
+                lines.append(str(best[0].string()))
+        return "\n".join(lines)

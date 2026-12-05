@@ -1,7 +1,8 @@
 """Regressionsprüfung: optionale Zweittranskription darf Original nicht verlieren."""
 
-import numpy as np
 import sys
+
+import numpy as np
 import pytest
 
 pytest.importorskip("PySide6")
@@ -78,11 +79,52 @@ def test_selection_worker_returns_context_and_never_routes_general_commands(monk
     assert selected == [(context, "Open Laser.pdf")]
 
 
+@pytest.mark.parametrize("language", ["en", "de"])
+def test_explicit_transcription_language_uses_a_single_pass(monkeypatch, language):
+    calls = []
+    monkeypatch.setattr(voice_module, "record_audio", lambda **kwargs: object())
+
+    def transcribe(audio, language=None):
+        calls.append(language)
+        return "Wie ist es draussen"
+
+    monkeypatch.setattr(voice_module, "transcribe_audio", transcribe)
+    monkeypatch.setattr(voice_module, "process_command", lambda text, **kwargs: text)
+    worker = voice_module.VoiceWorker(language=language)
+    result = []
+    worker.result_ready.connect(result.append)
+    worker.run()
+    assert calls == [language]
+    assert result == ["Wie ist es draussen"]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="MLX Whisper test")
 def test_whisper_rejects_non_text_transcript(tmp_path, monkeypatch):
+    import mlx_whisper  # pyright: ignore[reportMissingImports]
+
     from luma.audio import speech_to_text
 
     monkeypatch.setattr(speech_to_text, "installed_model", lambda repo: tmp_path)
-    monkeypatch.setattr(speech_to_text.mlx_whisper, "transcribe", lambda *args, **kwargs: {"text": None})
+    monkeypatch.setattr(mlx_whisper, "transcribe", lambda *args, **kwargs: {"text": None})
     with pytest.raises(ValueError, match="invalid transcript"):
         speech_to_text.transcribe_audio(np.zeros(1, dtype=np.float32))
+
+
+def test_voice_uses_the_opt_in_public_lookup_before_model_interpretation(monkeypatch):
+    from luma.gui import voice_worker
+    from luma.knowledge import Citation, KnowledgeAnswer
+
+    source = Citation("NASA", "https://www.nasa.gov/technology/example/")
+    monkeypatch.setattr(voice_worker, "transcribe_audio", lambda *args, **kwargs: "Latest technology news")
+    monkeypatch.setattr(voice_worker, "record_audio", lambda **kwargs: object())
+    monkeypatch.setattr(voice_worker, "current_answer", lambda *args, **kwargs: KnowledgeAnswer("A sourced fact.", source))
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("A matched source should bypass command inference")
+
+    monkeypatch.setattr(voice_worker, "process_command", unexpected)
+    worker = voice_worker.VoiceWorker()
+    replies = []
+    worker.result_ready.connect(replies.append)
+    worker.run()
+    assert replies == ["A sourced fact."] and worker.citation == source

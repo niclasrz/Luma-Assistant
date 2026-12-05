@@ -1,7 +1,7 @@
 import os
 import stat
-import sys
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -40,6 +40,24 @@ def open_file_error(file_path: Path) -> str | None:
         detail = result.stderr.strip()
         return f"macOS could not open {path}." + (f"\n{detail}" if detail else "")
     return None
+
+
+def reveal_file(file_path: Path) -> bool:
+    """Select a file Luma just created in Finder or File Explorer."""
+    path = file_path.absolute()
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        if sys.platform == "win32":
+            arguments = ["explorer.exe", f"/select,{path}"]
+        elif sys.platform == "darwin":
+            arguments = ["/usr/bin/open", "-R", str(path)]
+        else:
+            arguments = ["xdg-open", str(path.parent)]
+        subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return False
+    return True
 
 
 def open_file(file_path: Path) -> bool:

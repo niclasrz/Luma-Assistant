@@ -1,13 +1,15 @@
+from __future__ import annotations
+
 import sys
+from typing import TYPE_CHECKING
 
-import numpy as np
-
-if sys.platform != "win32":
-    import mlx_whisper
+if TYPE_CHECKING:
+    import numpy as np
 
 from luma.models import WHISPER, installed_model
 
 MODEL = WHISPER
+TRANSCRIPTION_LANGUAGE_KEY = "speech/input_language"
 
 ALLOWED_LANGUAGES = {
     "en",
@@ -36,10 +38,14 @@ def transcribe_audio(
     if sys.platform == "win32":
         from luma.audio.windows_stt import transcribe_windows_audio
         return transcribe_windows_audio(audio, language)
+    if sys.platform != "darwin":
+        raise RuntimeError("Local speech transcription is unavailable on this platform.")
 
+    model_path = installed_model(MODEL)
+    import mlx_whisper  # pyright: ignore[reportMissingImports]
     result = mlx_whisper.transcribe(
         audio,
-        path_or_hf_repo=str(installed_model(MODEL)),
+        path_or_hf_repo=str(model_path),
         verbose=False,
         language=language,
     )

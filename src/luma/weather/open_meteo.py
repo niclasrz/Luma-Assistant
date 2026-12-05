@@ -1,12 +1,13 @@
-import json
-import urllib.error
 import urllib.parse
-import urllib.request
-from datetime import date
+from datetime import date, datetime, timedelta
+from itertools import pairwise
+from math import isfinite
 from typing import Any
+from unicodedata import normalize
 
-from luma.weather.models import WeatherDay
+from luma.weather.models import NamedForecast, WeatherDay
 from luma.weather.provider import WeatherError
+from luma.web.network import FetchError, Stop, fetch_json
 
 _BASE_URL = "https://api.open-meteo.com/v1/forecast"
 
@@ -26,8 +27,9 @@ class OpenMeteoProvider:
     Documentation: https://open-meteo.com/en/docs
     """
 
-    def __init__(self, timeout: float = 10.0) -> None:
+    def __init__(self, timeout: float = 4.0, stop_requested: Stop = None) -> None:
         self._timeout = timeout
+        self._stop = stop_requested
 
     def get_weather(
         self,
@@ -35,12 +37,62 @@ class OpenMeteoProvider:
         longitude: float,
     ) -> list[WeatherDay]:
         """Return the previous, current, and following day's weather."""
-        if not -90 <= latitude <= 90:
-            raise WeatherError("Invalid latitude")
+        return self._forecast(latitude, longitude)[0]
 
-        if not -180 <= longitude <= 180:
-            raise WeatherError("Invalid longitude")
+    def get_named_forecast(self, place: str) -> NamedForecast:
+        city, *qualifiers = place.split(", ")
+        query = urllib.parse.urlencode({"name": city, "count": 100, "language": "en"})
+        raw = self._fetch(f"https://geocoding-api.open-meteo.com/v1/search?{query}")
+        entries = raw.get("results", [])
+        if not isinstance(entries, list):
+            raise WeatherError("Open-Meteo returned an invalid location response.")
+        def key(value: object) -> str:
+            if not isinstance(value, str):
+                return ""
+            return "".join(char for char in normalize("NFKD", value.casefold()) if char.isalnum())
 
+        aliases = {"schweiz": "ch", "deutschland": "de", "osterreich": "at"}
+        qualifier_keys = [aliases.get(key(part), key(part)) for part in qualifiers]
+        matches = []
+        for item in entries:
+            if not isinstance(item, dict) or key(item.get("name")) != key(city):
+                continue
+            if not str(item.get("feature_code", "")).startswith("PPL"):
+                continue
+            region = {key(item.get(field)) for field in ("country", "country_code", "admin1", "admin2")}
+            if all(part in region for part in qualifier_keys):
+                matches.append(item)
+        if not matches:
+            raise WeatherError("No matching city. Include the city and, if needed, its region or country.")
+        if len(matches) > 1:
+            raise WeatherError("Several cities match. Include the region and country to narrow it down.")
+        item = matches[0]
+        try:
+            latitude = round(float(item["latitude"]), 2)
+            longitude = round(float(item["longitude"]), 2)
+        except (KeyError, TypeError, ValueError) as error:
+            raise WeatherError("The selected city has no usable coordinates.") from error
+        names = (item.get("name"), item.get("admin1"), item.get("country"))
+        label = ", ".join(dict.fromkeys(value for value in names if isinstance(value, str) and value))
+        days, current = self._forecast(latitude, longitude, current=True)
+        temperature = code = timestamp = None
+        if isinstance(current, dict):
+            try:
+                stamp = datetime.fromisoformat(current["time"])
+                degree = float(current["temperature_2m"])
+                condition = int(current["weather_code"])
+                if not isfinite(degree) or stamp.date() != days[1].date:
+                    raise ValueError
+                temperature, code, timestamp = degree, condition, stamp
+            except (KeyError, TypeError, ValueError, OverflowError):
+                pass
+        return NamedForecast(label, tuple(days), temperature, code, timestamp)
+
+    def _forecast(
+        self, latitude: float, longitude: float, *, current: bool = False,
+    ) -> tuple[list[WeatherDay], object]:
+        if not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
+            raise WeatherError("Invalid forecast coordinates.")
         params = {
             "latitude": latitude,
             "longitude": longitude,
@@ -49,45 +101,22 @@ class OpenMeteoProvider:
             "forecast_days": 2,
             "timezone": "auto",
         }
-
+        if current:
+            params["current"] = "temperature_2m,weather_code"
         url = f"{_BASE_URL}?{urllib.parse.urlencode(params)}"
-
         raw = self._fetch(url)
-        daily = self._extract_daily(raw)
-
-        return self._parse_daily(daily)
-
-    # HTTP
+        days = self._parse_daily(self._extract_daily(raw))
+        if any(second.date != first.date + timedelta(days=1) for first, second in pairwise(days)):
+            raise WeatherError("Open-Meteo returned non-consecutive forecast dates.")
+        return days, raw.get("current")
 
     def _fetch(self, url: str) -> dict[str, Any]:
-        """Request a JSON forecast, wrapping network and HTTP errors in WeatherError."""
         try:
-            with urllib.request.urlopen(url, timeout=self._timeout) as response:
-                body = response.read()
-        except urllib.error.HTTPError as exc:
-            raise WeatherError(
-                f"Open-Meteo HTTP error: {exc.code}"
-            ) from exc
-        except urllib.error.URLError as exc:
-            raise WeatherError(
-                f"Open-Meteo network error: {exc.reason}"
-            ) from exc
-        except TimeoutError as exc:
-            raise WeatherError("Open-Meteo request timed out") from exc
-
-        try:
-            data = json.loads(body)
-        except json.JSONDecodeError as exc:
-            raise WeatherError(
-                "Open-Meteo returned invalid JSON"
-            ) from exc
-
-        # Valid JSON is not necessarily the expected API response object.
+            data = fetch_json(url, stop=self._stop, timeout=self._timeout, follow=False)
+        except FetchError as error:
+            raise WeatherError("Open-Meteo could not be reached or returned an invalid response.") from error
         if not isinstance(data, dict):
-            raise WeatherError(
-                "Open-Meteo returned an invalid response"
-            )
-
+            raise WeatherError("Open-Meteo returned an invalid response.")
         return data
 
     # Validation
@@ -155,9 +184,14 @@ class OpenMeteoProvider:
                         ),
                     )
                 )
-            except (IndexError, TypeError, ValueError) as exc:
+            except (IndexError, TypeError, ValueError, OverflowError) as exc:
                 raise WeatherError(
                     f"Invalid daily value at index {i}"
                 ) from exc
 
+        if any(not (
+            isfinite(day.temperature_min_c) and isfinite(day.temperature_max_c)
+            and day.temperature_min_c <= day.temperature_max_c and 0 <= day.precipitation_probability <= 100
+        ) for day in days):
+            raise WeatherError("Open-Meteo returned invalid forecast values.")
         return days

@@ -51,7 +51,8 @@ class LumaContextMenu(QObject):
         self.show_result_action.triggered.connect(lambda: self.show_result_requested.emit())
         quit_action = self.menu.addAction("Quit Luma")
         quit_action.triggered.connect(lambda: self.quit_requested.emit())
-        self.refresh_microphones()
+        if microphone_name is not None:
+            self.refresh_microphones()
 
     def set_result_available(self, available: bool) -> None:
         self.show_result_action.setEnabled(available)

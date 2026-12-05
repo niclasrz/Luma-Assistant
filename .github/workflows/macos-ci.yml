@@ -1,0 +1,73 @@
+name: macOS CI
+
+on:
+  push:
+    branches: [main, 'codex/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Python 3.12 arm64
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: arm64
+      - name: Install locked macOS dependencies and test tools
+        run: |
+          python -m pip install -r scripts/release/requirements-arm64.lock -e '.[dev]'
+      - name: Check dependencies and source
+        run: |
+          python -m pip check
+          python -m compileall -q src
+          python -m ruff check .
+          python -m pyright
+      - name: Run tests with native Cocoa
+        env:
+          QT_QPA_PLATFORM: cocoa
+          PYTHONFAULTHANDLER: "1"
+        run: python -m pytest -q -rs
+      - name: Build and verify the local app bundle
+        env:
+          LUMA_PYTHON: python
+        run: |
+          scripts/release/build.sh --local
+          python scripts/release/release.py verify --local
+      - name: Smoke test the packaged Cocoa GUI
+        env:
+          QT_QPA_PLATFORM: cocoa
+          LUMA_SMOKE_SCREENSHOTS: build/desktop-captures
+        run: |
+          LUMA_SMOKE_SOURCE_HEIF=$(python - <<'PY'
+          from PySide6.QtWidgets import QApplication
+          from luma.converter.images import available_output_formats
+
+          app = QApplication([])
+          formats = available_output_formats()
+          print(",".join(name for name in ("HEIC", "HEIF") if name in formats))
+          app.shutdown()
+          PY
+          )
+          export LUMA_SMOKE_SOURCE_HEIF
+          report=build/release/desktop-smoke.json
+          status=0
+          dist/LumaAssistant.app/Contents/MacOS/LumaAssistant --desktop-smoke "$report" || status=$?
+          if [[ -f "$report" ]]; then cat "$report"; fi
+          exit "$status"
+      - name: Upload macOS smoke evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: LumaAssistant-macOS-smoke
+          path: |
+            build/release/commit.txt
+            build/release/desktop-smoke.json
+            build/desktop-captures/
+          if-no-files-found: error
+          retention-days: 14

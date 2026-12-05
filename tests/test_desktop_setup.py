@@ -1,26 +1,27 @@
 import json
 import os
 from pathlib import Path
+from time import monotonic
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QTimer
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from luma import models
 from luma.gui.model_setup import ModelInstaller
-from luma.gui.response_view import ResponseDialog
 from luma.gui.setup import SetupDialog
 from luma.gui.window import LumaWindow
 from luma.search import catalog
 
 
-@pytest.fixture(scope="module")
-def app() -> QApplication:
-    instance = QApplication.instance()
-    assert instance is None or isinstance(instance, QApplication)
-    return instance if instance is not None else QApplication([])
+def _wait_for(check, timeout=10):
+    deadline = monotonic() + timeout
+    while not check() and monotonic() < deadline:
+        QTest.qWait(20)
+    return check()
 
 
 def test_setup_requires_save_and_remembers_empty_choice(app, tmp_path):
@@ -34,6 +35,35 @@ def test_setup_requires_save_and_remembers_empty_choice(app, tmp_path):
     assert catalog.configured(db)
     assert catalog.folders(db) == []
     assert SetupDialog(db).list.count() == 0
+
+
+def test_windows_setup_uses_assistant_weather_settings(app, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from PySide6.QtCore import QSettings
+
+    from luma.gui import setup
+    from luma.location.windows import WindowsLocationProvider
+
+    preferences = QSettings(str(tmp_path / "preferences.ini"), QSettings.Format.IniFormat)
+    calls = []
+
+    def settings():
+        calls.append("assistant settings")
+        return preferences
+
+    monkeypatch.setattr(setup, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(setup, "application_settings", settings)
+    dialog = SetupDialog(tmp_path / "db")
+    assert dialog.latitude is not None and dialog.longitude is not None
+    dialog.mode.setCurrentIndex(dialog.mode.findData("custom"))
+    dialog.latitude.setText("47.57")
+    dialog.longitude.setText("8.52")
+    dialog.accept()
+
+    assert calls == ["assistant settings"]
+    location = WindowsLocationProvider(preferences).get_location()
+    assert (location.latitude, location.longitude) == (47.57, 8.52)
 
 
 def test_failed_download_and_retry_release_lock(app, monkeypatch):
@@ -89,7 +119,7 @@ def test_index_worker_stops_and_coalesces(app, tmp_path, monkeypatch):
 
 
 def test_window_first_launch_restart_and_shutdown(app, tmp_path, monkeypatch):
-    from PySide6.QtCore import QEventLoop, QSettings
+    from PySide6.QtCore import QSettings
 
     from luma.gui import window as module
     from luma.gui.context_menu import LumaContextMenu
@@ -110,20 +140,16 @@ def test_window_first_launch_restart_and_shutdown(app, tmp_path, monkeypatch):
     for _ in range(2):
         window = module.LumaWindow()
         window.show()
-        loop = QEventLoop()
-        QTimer.singleShot(100, window._quit_luma)
-        QTimer.singleShot(300, loop.quit)
-        loop.exec()
+        assert _wait_for(window.index_manager.timer.isActive)
+        window._quit_luma()
+        assert _wait_for(lambda current=window: not current.isVisible())
         assert window._shutdown_complete and window._index_stopped
-        assert not window.isVisible()
         assert window.index_manager.worker is None
         window.deleteLater()
     assert calls == [True]
 
 
 def test_notifications_update_approved_temporary_folder(app: QApplication, tmp_path, monkeypatch):
-    from PySide6.QtCore import QEventLoop
-
     from luma.gui.index_manager import IndexManager
     from luma.search.matcher import find_file
     monkeypatch.setattr(catalog, 'SYSTEM', ())
@@ -132,30 +158,43 @@ def test_notifications_update_approved_temporary_folder(app: QApplication, tmp_p
     db = tmp_path / 'db'
     catalog.save_folders(db, [root])
     manager = IndexManager(db)
-    loop = QEventLoop()
-    ticks = []
-    def check():
-        ticks.append(True)
-        if len(ticks) == 1:
-            (root / 'notified.txt').touch()
-        elif manager.worker is None and find_file('notified.txt', db):
-            manager.shutdown()
-            loop.quit()
-    timer = QTimer()
-    timer.setInterval(100)
-    timer.timeout.connect(check)
     manager.start()
-    timer.start()
-    QTimer.singleShot(5000, loop.quit)
-    loop.exec()
-    timer.stop()
-    if not manager.closing:
+    try:
+        assert _wait_for(lambda: bool(manager.watcher.directories()) and not manager.pending and manager.worker is None)
+        path = root / 'notified.txt'
+        path.touch()
+        assert _wait_for(lambda: manager.worker is None and find_file(path.name, db) == path)
+    finally:
         manager.shutdown()
-    if manager.worker:
-        manager.worker.wait(5000)
-        app.processEvents()
-    assert find_file('notified.txt', db) == root / 'notified.txt'
-    assert manager.worker is None
+        assert _wait_for(lambda: manager.worker is None)
+
+
+def test_index_reconciles_files_created_before_the_watch_is_installed(app, tmp_path, monkeypatch):
+    from luma.gui import index_manager
+    from luma.search.matcher import find_file
+
+    monkeypatch.setattr(catalog, "SYSTEM", ())
+    root = tmp_path / "files"
+    root.mkdir()
+    db = tmp_path / "db"
+    catalog.save_folders(db, [root])
+    path = root / "between-scan-and-watch.txt"
+    original_synchronize = index_manager.synchronize
+
+    def create_after_scan(*args):
+        errors = original_synchronize(*args)
+        if not path.exists():
+            path.touch()
+        return errors
+
+    monkeypatch.setattr(index_manager, "synchronize", create_after_scan)
+    manager = index_manager.IndexManager(db)
+    manager.start()
+    try:
+        assert _wait_for(lambda: manager.worker is None and find_file(path.name, db) == path)
+    finally:
+        manager.shutdown()
+        assert _wait_for(lambda: manager.worker is None)
 
 
 def test_entire_mac_requires_confirmation_and_remembers_exclusions(app, tmp_path, monkeypatch):
@@ -208,12 +247,6 @@ def response_window(app: QApplication, tmp_path, monkeypatch):
     result.deleteLater()
 
 
-def response_dialog(window: LumaWindow) -> ResponseDialog:
-    dialog = window._response_view
-    assert dialog is not None
-    return dialog
-
-
 @pytest.mark.parametrize("duration", [4, 8, 15, 30, 0])
 def test_response_duration_persists_and_resets(response_window: LumaWindow, duration: int):
     window = response_window
@@ -222,7 +255,9 @@ def test_response_duration_persists_and_resets(response_window: LumaWindow, dura
     assert window.window_settings.load().response_seconds == duration
     response = "Long response\n" + "Details. " * 80
     window._on_result_ready(response)
-    assert response_dialog(window).output.toPlainText() == response
+    assert window._command_center is None
+    assert window.reply.isVisible() and window.reply.details.isVisible()
+    assert window.reply.frameGeometry().top() > window.orb.mapToGlobal(window.orb.rect().bottomLeft()).y()
     assert window.responding_timer.isActive() == bool(duration)
     if duration:
         assert window.responding_timer.interval() == duration * 1000
@@ -234,9 +269,9 @@ def test_response_duration_persists_and_resets(response_window: LumaWindow, dura
         assert not window.responding_timer.isActive()
     window._on_listening_started()
     assert not window.responding_timer.isActive()
-    assert window._response_view is None
+    assert not window.reply.isVisible()
     window._on_result_ready(response)
-    response_dialog(window).reject()
+    window.reply.dismissed.emit()
     assert not window.responding_timer.isActive()
     assert not window.status_label.isVisible()
 
@@ -246,15 +281,46 @@ def test_timeout_hides_preview_and_keeps_last_response(response_window: LumaWind
 
     window = response_window
     window._on_result_ready("Full result\n" + "Details. " * 30)
+    assert window._command_center is None and window.reply.isVisible()
     loop = QEventLoop()
     window.responding_timer.timeout.connect(loop.quit)
     window.responding_timer.start(10)
     QTimer.singleShot(1000, loop.quit)
     loop.exec()
     assert not window.status_label.isVisible()
-    assert window._response_view is None
+    assert not window.reply.isVisible()
+    assert window._command_center is None
     window._show_last_result()
-    assert "Full result" in response_dialog(window).output.toPlainText()
+    center = window._command_center
+    assert center is not None and center.isVisible()
+    assert "Full result" in center.chat.orb_result.toPlainText()
+
+
+def test_long_unbroken_voice_text_stays_on_screen_and_keeps_full_response(response_window: LumaWindow):
+    window = response_window
+    screen = window.screen()
+    assert screen is not None
+    available = screen.availableGeometry()
+    window.move(available.right() - window.width(), available.top() + 30)
+    response = "Rindfleischetikettierungsüberwachungsaufgabenübertragungsgesetz" * 2
+    window._on_result_ready(response)
+    assert window.reply.width() <= 382 and available.contains(window.reply.frameGeometry())
+    assert window.reply.text.text().endswith("…") and window.reply.details.isVisible()
+    window.reply.details.click()
+    center = window._command_center
+    assert center is not None and center.chat.orb_result.toPlainText() == response
+
+
+def test_voice_converter_stays_visible_when_the_command_finishes(response_window: LumaWindow):
+    window = response_window
+    window._on_listening_started()
+    window._on_tool_requested("converter")
+    center = window._command_center
+    assert center is not None and center.isVisible()
+    window._on_result_ready("Opened Converter.")
+    assert center.is_selected(center.converter)
+    window._dismiss_response()
+    assert center.isVisible()
 
 
 def test_index_cancellation_pauses_automatic_scans(app, tmp_path, monkeypatch):
@@ -304,10 +370,11 @@ def test_picker_recovers_alternatives_and_accepts_scoped_follow_up(response_wind
     older = FileMatch(tmp_path / "Archive" / "Laser.pdf", datetime(2026, 11, 9), 100, True)
     window._remember_file_search(FileSearch((opened, newer, older), opened), opened.path)
     window._on_result_ready(f"Opened file: {opened.path}")
-    dialog = response_dialog(window)
-    button = next(button for button in dialog.buttons.buttons()
-                  if button.text() == "Not the right file?")
-    button.click()
+    assert window.reply.details.isVisible()
+    window.reply.details.click()
+    center = window._command_center
+    assert center is not None and center.chat.recover_button.isVisible()
+    center.chat.recover_button.click()
     picker = window._file_dialog
     assert picker is not None
     assert picker.visible_matches == [newer, older]
@@ -353,6 +420,7 @@ def test_wake_handoff_waits_for_stream_owner_and_shutdown(app, monkeypatch):
         wake_word_detected = Signal()
         audio_ready = Signal(object)
         command_timed_out = Signal()
+        stalled = Signal()
         error_occurred = Signal(str)
         finished = Signal()
 
@@ -370,14 +438,16 @@ def test_wake_handoff_waits_for_stream_owner_and_shutdown(app, monkeypatch):
     class Voice(QObject):
         files_ready = Signal(object)
         file_opened = Signal(object, object)
+        tool_requested = Signal(str)
         selection_ready = Signal(object, str)
         processing_started = Signal()
         transcript_ready = Signal(str)
+        progress = Signal(str, int)
         result_ready = Signal(str)
         error_occurred = Signal(str)
         finished = Signal()
 
-        def __init__(self, microphone_name, selection_context, audio):
+        def __init__(self, microphone_name, selection_context, audio, push_to_talk=False, language=None):
             super().__init__()
             self.audio = audio
             self.selection_context: object | None = selection_context
@@ -398,6 +468,8 @@ def test_wake_handoff_waits_for_stream_owner_and_shutdown(app, monkeypatch):
     manager.activate()
     wake, = wakes
     assert manager.wake_word_worker is wake
+    # Qt owns the workers, so only deleteLater on this thread destroys them.
+    assert wake.parent() is manager
     audio = object()
     wake.wake_word_detected.emit()
     wake.audio_ready.emit(audio)
@@ -406,7 +478,7 @@ def test_wake_handoff_waits_for_stream_owner_and_shutdown(app, monkeypatch):
     wake.running = False
     wake.finished.emit()
     voice, = voices
-    assert voice.audio is audio
+    assert voice.audio is audio and voice.parent() is manager
     stopped = []
     manager.shutdown_finished.connect(lambda: stopped.append(True))
     manager.request_shutdown()
@@ -414,6 +486,57 @@ def test_wake_handoff_waits_for_stream_owner_and_shutdown(app, monkeypatch):
     voice.finished.emit()
     assert stopped == [True]
     assert manager.voice_worker is None and manager.wake_word_worker is None
+
+
+@pytest.mark.parametrize("wake_enabled", [False, True])
+@pytest.mark.parametrize("outcome", ["allow", "deny", "quit"])
+def test_microphone_permission_precedes_capture(app, monkeypatch, wake_enabled, outcome):
+    from luma.gui import worker_manager
+
+    pending = []
+    started = []
+    errors = []
+    stopped = []
+    decision = None
+
+    def permission(completed):
+        if decision is None:
+            pending.append(completed)
+        return decision
+
+    def start(worker):
+        started.append(worker)
+
+    monkeypatch.setattr(worker_manager, "microphone_permission", permission)
+    monkeypatch.setattr(worker_manager.VoiceWorker, "start", start)
+    monkeypatch.setattr(worker_manager.WakeWordWorker, "start", start)
+    manager = worker_manager.WorkerManager(wake_word_enabled=wake_enabled)
+    manager.voice_error.connect(errors.append)
+    manager.wake_word_error.connect(errors.append)
+    manager.shutdown_finished.connect(lambda: stopped.append(True))
+    activate = manager.activate if wake_enabled else manager.start_voice
+    activate()
+    activate()
+
+    complete, = pending
+    assert not started and not errors
+    if outcome == "quit":
+        manager.request_shutdown()
+        assert stopped == [True]
+
+    decision = outcome != "deny"
+    complete(decision)
+    app.processEvents()
+
+    if outcome == "allow":
+        worker = manager.wake_word_worker if wake_enabled else manager.voice_worker
+        assert worker is not None and started == [worker]
+        assert not errors
+    elif outcome == "deny":
+        assert not started and len(errors) == 1
+        assert "System Settings" in errors[0]
+    else:
+        assert not started and not errors
 
 
 def test_logo_loads_as_qt_asset_and_icns_is_used_by_bundle(app):
@@ -431,6 +554,45 @@ def test_logo_loads_as_qt_asset_and_icns_is_used_by_bundle(app):
     spec = (root / "scripts/release/Luma.spec").read_text()
     assert 'icon=str(root / "src/luma/assets/luma_icon.icns")' in spec
     assert '"src/luma/assets/luma_icon.png"' in spec
+
+
+def test_release_during_permission_prompt_does_not_start_a_deferred_recording(app, monkeypatch):
+    from luma.gui import worker_manager
+
+    callbacks = []
+    starts = []
+    monkeypatch.setattr(worker_manager, "microphone_permission", callbacks.append)
+    monkeypatch.setattr(worker_manager.VoiceWorker, "start", starts.append)
+    manager = worker_manager.WorkerManager()
+    manager.start_voice(push_to_talk=True)
+    manager.release_voice()
+    callbacks[0](True)
+    app.processEvents()
+    assert not starts
+    assert manager.voice_worker is None
+
+
+def test_cancelled_worker_cannot_display_a_queued_result(app, monkeypatch):
+    from luma.gui import worker_manager
+
+    monkeypatch.setattr(worker_manager, "microphone_permission", lambda callback: True)
+    monkeypatch.setattr(worker_manager.VoiceWorker, "start", lambda worker: None)
+    manager = worker_manager.WorkerManager()
+    results = []
+    tools = []
+    cancellations = []
+    manager.result_ready.connect(results.append)
+    manager.tool_requested.connect(tools.append)
+    manager.voice_cancelled.connect(lambda: cancellations.append(True))
+    manager.start_voice(push_to_talk=True)
+    worker = manager.voice_worker
+    assert worker is not None
+    manager.cancel_voice()
+    worker.tool_requested.emit("converter")
+    worker.result_ready.emit("Old response")
+    assert cancellations == [True]
+    assert not results
+    assert not tools
 
 
 def test_picker_open_rechecks_approval_when_a_folder_is_removed(app, tmp_path, monkeypatch):

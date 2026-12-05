@@ -1,6 +1,11 @@
 """Optional local CPU GGUF inference for Windows."""
 
+from collections.abc import Callable, Generator
+from contextlib import closing
+
+from luma.ai.backend import ChatMessage, LocalRuntimeUnavailableError
 from luma.ai.config import AIConfig
+from luma.ai.context import fit_context
 from luma.windows_models import installed_model
 
 
@@ -9,30 +14,60 @@ class GGUFBackend:
         self.config = config
         self.model = None
 
+    @property
+    def loaded(self) -> bool:
+        return self.model is not None
+
     def generate(self, prompt: str) -> str:
+        return "".join(self.stream_chat([{"role": "user", "content": prompt}], max_tokens=128)).strip()
+
+    def stream_chat(
+        self,
+        messages: list[ChatMessage],
+        *,
+        max_tokens: int,
+        stop_requested: Callable[[], bool] | None = None,
+    ) -> Generator[str, None, None]:
+        if stop_requested is not None and stop_requested():
+            raise InterruptedError("Local response cancelled.")
         if self.model is None:
             try:
-                from llama_cpp import Llama
-            except ImportError as error:
-                raise RuntimeError(
-                    "Windows AI is optional: install .[windows-ai] before enabling Qwen."
+                from llama_cpp import Llama  # pyright: ignore[reportMissingImports]
+            except (ImportError, OSError) as error:
+                raise LocalRuntimeUnavailableError(
+                    "This Windows build needs the optional local AI runtime to use chat. "
+                    "See Windows local AI setup in the README."
                 ) from error
             self.model = Llama(
                 model_path=str(installed_model(self.config.model_name)),
-                n_ctx=4096,
+                n_ctx=self.config.context_tokens,
                 n_gpu_layers=0,
                 verbose=False,
             )
-        result = self.model.create_chat_completion(
-            messages=[{"role": "user", "content": prompt}],
-            max_tokens=128,
-            temperature=0.0,
+        model = self.model
+        if stop_requested is not None and stop_requested():
+            raise InterruptedError("Local response cancelled.")
+        # Reserve room for ChatML framing in addition to the content tokens.
+        fitted = fit_context(
+            messages,
+            lambda turns: 16 + sum(
+                16 + len(model.tokenize(turn["content"].encode("utf-8"), add_bos=False, special=True))
+                for turn in turns
+            ),
+            self.config.context_tokens - max_tokens,
         )
-        choices = result.get("choices") or []
-        if not choices:
-            raise RuntimeError("Local AI returned no result.")
-        message = choices[0].get("message") or {}
-        content = message.get("content")
-        if not isinstance(content, str):
-            raise RuntimeError("Local AI returned invalid text.")
-        return content.strip()
+        with closing(model.create_chat_completion(
+            messages=fitted, max_tokens=max_tokens, temperature=0.0, stream=True,
+        )) as responses:
+            for response in responses:
+                if stop_requested is not None and stop_requested():
+                    raise InterruptedError("Local response cancelled.")
+                for choice in response.get("choices", []):
+                    content = choice.get("delta", {}).get("content")
+                    if isinstance(content, str):
+                        yield content
+
+    def close(self) -> None:
+        if self.model is not None:
+            self.model.close()
+            self.model = None

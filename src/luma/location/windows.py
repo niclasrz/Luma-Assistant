@@ -4,11 +4,12 @@ from PySide6.QtCore import QSettings
 
 from luma.location.models import Location
 from luma.location.provider import LocationError
+from luma.paths import application_settings
 
 
 class WindowsLocationProvider:
     def __init__(self, settings: QSettings | None = None):
-        self.settings = settings if settings is not None else QSettings("Luma Assistant", "Luma Assistant")
+        self.settings = settings if settings is not None else application_settings()
 
     def get_location(self) -> Location:
         latitude = self.settings.value("weather_latitude")

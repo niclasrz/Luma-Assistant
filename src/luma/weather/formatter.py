@@ -41,9 +41,9 @@ _WMO_DESCRIPTIONS: dict[int, str] = {
 
 
 def format_weather(day: WeatherDay, period: WeatherPeriod) -> str:
-    """Format a weather forecast for display in the Windows application."""
+    """Format a weather forecast for display."""
     period_label = _PERIOD_LABEL[period]
-    condition = _describe_weather_code(day.weather_code)
+    condition = describe_weather_code(day.weather_code)
 
     # Whole-degree temperatures are easier to read in a short forecast.
     temperature = (
@@ -58,7 +58,7 @@ def format_weather(day: WeatherDay, period: WeatherPeriod) -> str:
     return f"{period_label}: {temperature}, {condition}, {precipitation}."
 
 
-def _describe_weather_code(code: int) -> str:
+def describe_weather_code(code: int) -> str:
     """Describe a WMO condition; retain unknown codes for diagnosis."""
     return _WMO_DESCRIPTIONS.get(
         code,

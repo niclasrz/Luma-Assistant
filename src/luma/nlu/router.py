@@ -3,8 +3,14 @@ import re
 from rapidfuzz.distance import DamerauLevenshtein
 
 from luma.actions.calculator import calculate
+from luma.actions.math_requests import is_calculation_request
+from luma.actions.schedules import parse_schedule
 from luma.core.command import Command, Intent
-from luma.weather.recognition import weather_period
+from luma.diagnostics import parse as diagnostic_request
+from luma.maintenance import mode_for
+from luma.nlu import everyday
+from luma.weather.recognition import named_weather, weather_period
+from luma.window_management import parse as window_request
 
 OPEN_PREFIXES = (
     "open ",
@@ -34,6 +40,65 @@ def route_command(text: str) -> Command:
 
     # Normalize only for case-insensitive prefix matching.
     lowered = cleaned.lower()
+    tool_request = lowered.rstrip(" .!?")
+    for invocation in ("hey luma, ", "hey luma ", "luma, ", "luma "):
+        if tool_request.startswith(invocation):
+            tool_request = tool_request[len(invocation):].lstrip()
+            break
+    if (maintenance := mode_for(tool_request)) is not None:
+        return Command(Intent.MAINTENANCE, maintenance)
+    if tool_request in {
+        "convert the image i just copied to heic", "convert clipboard image to heic",
+        "wandle das kopierte bild in heic um",
+    }:
+        return Command(Intent.CLIPBOARD_HEIC)
+    tool_request = tool_request.replace("’", "'")
+    if tool_request in {
+        "summarize this selected paragraph", "summarize this selected text", "summarize the selection",
+        "fasse den ausgewählten absatz zusammen", "fasse den ausgewählten text zusammen",
+    } or everyday.selection_summary(tool_request):
+        return Command(Intent.SELECTED_SUMMARY)
+    screen = {
+        "extract the text from this screenshot": "extract", "extract text from this screenshot": "extract",
+        "capture screen": "extract", "screen capture": "extract",
+        "explain what’s on my screen": "visual", "explain what's on my screen": "visual",
+        "summarize the text in this selected area": "summarize", "summarize this area": "summarize",
+    }
+    if tool_request in screen:
+        return Command(Intent.SCREEN, screen[tool_request])
+    if (screen_mode := everyday.screen_mode(tool_request)) is not None:
+        return Command(Intent.SCREEN, screen_mode)
+    if window_request(tool_request) is not None:
+        return Command(Intent.WINDOW, tool_request)
+    if diagnostic_request(tool_request) is not None:
+        return Command(Intent.DIAGNOSTICS, tool_request)
+    if tool_request in {"pause clipboard history", "pause clipboard"}:
+        return Command(Intent.CLIPBOARD_PAUSE)
+    if tool_request in {"resume clipboard history", "resume clipboard"}:
+        return Command(Intent.CLIPBOARD_RESUME)
+    if tool_request in {"clipboard history", "show clipboard history", "search clipboard"}:
+        return Command(Intent.CLIPBOARD_SEARCH, "")
+    search = re.fullmatch(r"(?:search|find) clipboard(?: history)? for(?: (.*))?", tool_request, flags=re.DOTALL)
+    if search:
+        return Command(Intent.CLIPBOARD_SEARCH, (search[1] or "")[:256])
+    if tool_request in {"open converter", "open the converter", "öffne converter", "öffne konverter", "konverter öffnen"}:
+        return Command(intent=Intent.OPEN_CONVERTER, target=None)
+    if tool_request in {"open calendar", "open google calendar", "öffne kalender", "kalender öffnen"}:
+        return Command(Intent.OPEN_CALENDAR)
+    if tool_request in {
+        "what meetings do i have tomorrow", "show my meetings tomorrow", "show tomorrow's calendar",
+        "what's on my calendar tomorrow", "what is on my calendar tomorrow",
+        "welche termine habe ich morgen", "zeige meine termine morgen",
+    }:
+        return Command(Intent.OPEN_CALENDAR, "tomorrow")
+    if (calendar := everyday.calendar_day(tool_request)) is not None:
+        return calendar
+    if (conversion := everyday.conversion(tool_request)) is not None:
+        return conversion
+    if (file_search := everyday.file_search(tool_request)) is not None:
+        return file_search
+    if parse_schedule(cleaned) is not None:
+        return Command(Intent.SCHEDULE, cleaned)
 
     # Recognize both English and German file-opening commands.
     for prefix in OPEN_PREFIXES:
@@ -103,12 +168,18 @@ def route_command(text: str) -> Command:
         ):
             return Command(intent=Intent.CALCULATE, target=expression)
 
+    if is_calculation_request(tool_request):
+        return Command(Intent.CALCULATE, tool_request)
+
     if re.fullmatch(
         r"(?:the )?(?:(?:newest|latest|oldest) .+\.\w+|.+(?: file|\.\w+) from (?:today|yesterday))",
         cleaned.rstrip("?!.,"), re.IGNORECASE,
     ):
         return Command(intent=Intent.OPEN_FILE, target=cleaned)
 
+    if named := named_weather(cleaned):
+        period, place = named
+        return Command(Intent.WEATHER, f"{period}:{place}")
     period = weather_period(cleaned)
     if period is not None:
         return Command(intent=Intent.WEATHER, target=period)

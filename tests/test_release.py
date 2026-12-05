@@ -62,7 +62,6 @@ def test_frozen_resources_are_package_relative(monkeypatch):
         sys, "frozen", True, raising=False
     )
 
-    assert paths.legacy_project() is None
     assert paths.resource_path(
         "assets", "luma_icon.png"
     ).is_file()
@@ -99,7 +98,7 @@ def test_release_verifier_rejects_dependency_above_bundle_minimum(tmp_path, monk
         release.verify(distribution=False)
 
 
-def test_v2_database_is_not_migrated_from_old_project(user_data, tmp_path):
+def test_v2_database_is_not_migrated_from_old_project(user_data, tmp_path, monkeypatch):
     legacy = tmp_path / "original-project"
     (legacy / "data").mkdir(parents=True)
     source = legacy / "data" / "luma.db"
@@ -108,8 +107,8 @@ def test_v2_database_is_not_migrated_from_old_project(user_data, tmp_path):
         db.execute("CREATE TABLE files (name TEXT)")
         db.execute("INSERT INTO files VALUES ('original')")
 
+    monkeypatch.chdir(legacy)
     destination = paths.database_path()
-    assert paths.legacy_project() is None
     assert destination == user_data / "luma.db"
     assert not destination.exists()
 
@@ -127,7 +126,7 @@ def test_missing_model_never_downloads(
         raise FileNotFoundError()
 
     monkeypatch.setattr(
-        models, "snapshot_download", missing
+        "huggingface_hub.snapshot_download", missing
     )
 
     with pytest.raises(
@@ -157,8 +156,7 @@ def test_partial_model_is_unavailable(
     (tmp_path / "config.json").write_text("{}")
 
     monkeypatch.setattr(
-        models,
-        "snapshot_download",
+        "huggingface_hub.snapshot_download",
         lambda *args, **kwargs: str(tmp_path),
     )
 
@@ -173,7 +171,7 @@ def test_malformed_model_shard_manifest_is_unavailable(tmp_path):
     assert not models.model_complete(tmp_path, models.WHISPER)
 
 
-def test_legacy_model_cache_reused(
+def test_shared_model_cache_is_ignored(
     user_data, monkeypatch, tmp_path
 ):
     (tmp_path / "config.json").write_text("{}")
@@ -187,10 +185,11 @@ def test_legacy_model_cache_reused(
         return str(tmp_path)
 
     monkeypatch.setattr(
-        models, "snapshot_download", cache
+        "huggingface_hub.snapshot_download", cache
     )
 
-    assert models.installed_model(models.WHISPER) == tmp_path
+    with pytest.raises(FileNotFoundError, match="Model Setup"):
+        models.installed_model(models.WHISPER)
 
 
 def test_frozen_missing_wake_fails_before_native_initialization(
@@ -202,20 +201,12 @@ def test_frozen_missing_wake_fails_before_native_initialization(
         sys, "frozen", True, raising=False
     )
 
-    constructor = Mock()
-
-    monkeypatch.setattr(
-        wake.sherpa_onnx,
-        "KeywordSpotter",
-        constructor,
-    )
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", None)
 
     with pytest.raises(
         FileNotFoundError, match="Model Setup"
     ):
         wake.create_keyword_spotter()
-
-    constructor.assert_not_called()
 
 
 def test_wake_model_uses_user_directory(
@@ -323,8 +314,7 @@ def test_npz_whisper_cache_is_supported(
     )
 
     monkeypatch.setattr(
-        models,
-        "snapshot_download",
+        "huggingface_hub.snapshot_download",
         lambda *args, **kwargs: str(tmp_path),
     )
 
@@ -399,3 +389,23 @@ def test_entry_initializes_frozen_helpers_before_application(
         "helpers",
         "result.json",
     ]
+
+
+def test_release_verifier_rejects_unused_qt_virtual_keyboard(tmp_path, monkeypatch):
+    import plistlib
+
+    release = _load_release_module()
+    bundle = tmp_path / "LumaAssistant.app"
+    contents = bundle / "Contents"
+    contents.mkdir(parents=True)
+    (contents / "Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleIdentifier": "com.niclasrz.lumaassistant",
+        "CFBundleShortVersionString": "0.1.0",
+        "CFBundleVersion": "1",
+        "LSMinimumSystemVersion": "26.2",
+    }))
+    (contents / "QtVirtualKeyboard.framework").mkdir()
+    monkeypatch.setattr(release, "APP", bundle)
+    monkeypatch.setattr(release, "run", Mock(return_value="arm64"))
+    with pytest.raises(RuntimeError, match="Unexpected Qt Virtual Keyboard component"):
+        release.verify(distribution=False)

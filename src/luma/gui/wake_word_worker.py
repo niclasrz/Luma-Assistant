@@ -2,6 +2,7 @@ import logging
 
 from PySide6.QtCore import QThread, Signal
 
+from luma.audio.microphone import MicrophoneStalled
 from luma.audio.wake_word import listen_for_wake_word
 
 
@@ -11,6 +12,7 @@ class WakeWordWorker(QThread):
     wake_word_detected = Signal()
     audio_ready = Signal(object)
     command_timed_out = Signal()
+    stalled = Signal()
     error_occurred = Signal(str)
 
     def __init__(self, microphone_name: str | None = None):
@@ -31,6 +33,10 @@ class WakeWordWorker(QThread):
 
         except InterruptedError:
             return
+
+        except MicrophoneStalled:
+            logging.getLogger(__name__).info("The microphone stopped sending audio; wake listening will restart")
+            self.stalled.emit()
 
         except Exception as error:
             logging.getLogger(__name__).debug("Wake-word listener failed", exc_info=True)
