@@ -7,4 +7,5 @@ class Location:
 
     latitude: float
     longitude: float
-    
+    # The town or district at these coordinates, when the system could name it.
+    name: str = ""

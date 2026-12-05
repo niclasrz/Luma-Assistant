@@ -62,6 +62,7 @@ jobs:
           if [[ -f "$report" ]]; then cat "$report"; fi
           exit "$status"
       - name: Upload macOS smoke evidence
+        if: github.event.repository.private
         uses: actions/upload-artifact@v4
         with:
           name: LumaAssistant-macOS-smoke

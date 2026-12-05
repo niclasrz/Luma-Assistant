@@ -115,8 +115,8 @@ class TestWeather:
     @pytest.mark.parametrize(
         "text",
         [
-            "wetter übermorgen",
             "wetter vorgestern",
+            "wetter nächste woche",
         ],
     )
     def test_unsupported_weather_period_is_unknown(self, text):
@@ -169,7 +169,7 @@ def test_fuzzy_keyword_does_not_change_file_or_weather_routing():
     ("Wie war das Wetter gestern?", "yesterday"),
     ("The weather report is in the folder", None),
     ("Is the soup warm today?", None),
-    ("Will it rain the day after tomorrow?", None),
+    ("Will it rain the day after tomorrow?", "+2"),
     ("Weather today and tomorrow?", None),
     ("What am I doing tomorrow?", None),
 ])

@@ -128,3 +128,29 @@ def test_voice_uses_the_opt_in_public_lookup_before_model_interpretation(monkeyp
     worker.result_ready.connect(replies.append)
     worker.run()
     assert replies == ["A sourced fact."] and worker.citation == source
+
+
+@pytest.mark.parametrize(("transcript", "answered"), [
+    ("Explain how a heat pump works", True),
+    ("Write a short poem about autumn", True),
+    ("Thank you.", False),
+    ("Thanks for watching!", False),
+    ("Hmm", False),
+])
+def test_requests_without_a_command_get_an_answer_but_noise_does_not(monkeypatch, transcript, answered):
+    monkeypatch.setattr(voice_module, "record_audio", lambda **kwargs: object())
+    monkeypatch.setattr(voice_module, "transcribe_audio", lambda *args, **kwargs: transcript)
+    monkeypatch.setattr(voice_module, "current_answer", lambda *args, **kwargs: None)
+
+    def unknown(text, **kwargs):
+        kwargs["on_outcome"](False)
+        return "Unknown command."
+
+    monkeypatch.setattr(voice_module, "process_command", unknown)
+    monkeypatch.setattr(voice_module, "local_chat_reply", lambda *args, **kwargs: "A short answer.")
+    worker = voice_module.VoiceWorker()
+    results, errors = [], []
+    worker.result_ready.connect(results.append)
+    worker.error_occurred.connect(errors.append)
+    worker.run()
+    assert (results, errors) == ((["A short answer."], []) if answered else ([], ["Unknown command."]))

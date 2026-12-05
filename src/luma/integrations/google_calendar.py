@@ -27,6 +27,8 @@ class Calendar:
     timezone: str
     primary: bool
     owned: bool
+    # Shown in Google Calendar's own list; Luma's answers read only these.
+    selected: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,19 +74,32 @@ class EventTimes:
 
 
 @dataclass(frozen=True, slots=True)
+class EventDays:
+    """An all-day event; the end day is the first day after it."""
+
+    start: date
+    end: date
+
+    def payload(self) -> dict[str, object]:
+        if self.end <= self.start:
+            raise CalendarError("Choose a later end day.")
+        return {"start": {"date": self.start.isoformat()}, "end": {"date": self.end.isoformat()}}
+
+
+@dataclass(frozen=True, slots=True)
 class EventChange:
     action: Literal["create", "reschedule", "delete"]
     account_id: str
     calendar: Calendar
     title: str
-    times: EventTimes | None = None
+    times: EventTimes | EventDays | None = None
     event: Event | None = None
     recurrence: Literal["DAILY", "WEEKLY"] | None = None
     idempotency_id: str = ""
 
     @classmethod
     def new(
-        cls, account_id: str, calendar: Calendar, title: str, times: EventTimes,
+        cls, account_id: str, calendar: Calendar, title: str, times: EventTimes | EventDays,
         recurrence: Literal["DAILY", "WEEKLY"] | None = None,
     ) -> "EventChange":
         return cls("create", account_id, calendar, title, times,
@@ -98,6 +113,10 @@ class GoogleCalendar:
         self._calendars: dict[str, Calendar] = {}
         self._token = ""
         self._expires = 0.0
+
+    @property
+    def can_write(self) -> bool:
+        return self.connection.can_write
 
     def _request(
         self, method: str, url: str, *, body: dict[str, object] | None = None, etag: str = "",
@@ -150,6 +169,7 @@ class GoogleCalendar:
                 identifier, name[:200] if isinstance(name, str) else identifier,
                 timezone if isinstance(timezone, str) else "UTC",
                 item.get("primary") is True, item.get("accessRole") == "owner",
+                item.get("selected") is True or item.get("primary") is True,
             )
         self._calendars = calendars
         self.account_id = next((calendar.id for calendar in calendars.values() if calendar.primary), "")
@@ -191,7 +211,8 @@ class GoogleCalendar:
             not item.get("attendees") and not item.get("attendeesOmitted") and item.get("eventType", "default") == "default",
         )
 
-    def apply(self, change: EventChange, *, approved: bool, stop: Stop = None) -> None:
+    def apply(self, change: EventChange, *, approved: bool, stop: Stop = None) -> dict:
+        """Apply an approved change; for a new event, return Google's copy with its id and etag."""
         if not approved:
             raise CalendarError("Confirm the event change before applying it.")
         calendar = self._calendars.get(change.calendar.id)
@@ -211,15 +232,13 @@ class GoogleCalendar:
             body = {"summary": change.title.strip(), "id": change.idempotency_id, **change.times.payload()}
             if change.recurrence is not None:
                 body["recurrence"] = [f"RRULE:FREQ={change.recurrence}"]
-            self._request("POST", base + "?sendUpdates=none", body=body, stop=stop)
-            return
+            return self._request("POST", base + "?sendUpdates=none", body=body, stop=stop)
         event = change.event
         if event is None or event.calendar_id != calendar.id or not event.etag or not event.can_edit:
             raise CalendarError("Select an editable event without guests in the approved calendar.")
         url = f"{base}/{quote(event.id, safe='')}?sendUpdates=none"
         if change.action == "delete":
-            self._request("DELETE", url, etag=event.etag, stop=stop)
-        elif change.action == "reschedule" and change.times is not None and isinstance(event.start, datetime):
-            self._request("PATCH", url, body=change.times.payload(), etag=event.etag, stop=stop)
-        else:
-            raise CalendarError("Only timed events can be rescheduled here.")
+            return self._request("DELETE", url, etag=event.etag, stop=stop)
+        if change.action == "reschedule" and isinstance(change.times, EventTimes) and isinstance(event.start, datetime):
+            return self._request("PATCH", url, body=change.times.payload(), etag=event.etag, stop=stop)
+        raise CalendarError("Only timed events can be rescheduled here.")

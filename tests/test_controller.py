@@ -1,10 +1,6 @@
-from datetime import date
 
 from luma.core.command import Command, Intent
 from luma.core.controller import process_command
-from luma.location.provider import LocationError
-from luma.weather.models import WeatherDay, WeatherPeriod
-from luma.weather.provider import WeatherError
 
 
 class FakeInterpreter:
@@ -73,160 +69,6 @@ def test_normal_command_does_not_use_ai(monkeypatch):
     assert result == "Result: 12"
 
 
-class FakeWeatherService:
-    def __init__(
-        self,
-        day=None,
-        error=None,
-    ):
-        self.day = day
-        self.error = error
-        self.periods = []
-
-    def get_weather(self, period):
-        self.periods.append(period)
-
-        if self.error is not None:
-            raise self.error
-
-        return self.day
-
-
-def _weather_day() -> WeatherDay:
-    """Fixed weather data for successful requests (weather_code=45 -> fog)."""
-    return WeatherDay(
-        date=date(2026, 10, 4),
-        temperature_min_c=10.9,
-        temperature_max_c=23.2,
-        weather_code=45,
-        precipitation_probability=5,
-    )
-
-
-def _patch_weather_service(
-    monkeypatch,
-    fake_service: FakeWeatherService,
-) -> None:
-    """Ersetzt get_weather_service im Controller durch den Fake."""
-    monkeypatch.setattr(
-        "luma.core.controller.get_weather_service",
-        lambda: fake_service,
-    )
-
-
-#Weather: Happy Path
-
-def test_weather_today_returns_formatted_response(monkeypatch):
-    fake_service = FakeWeatherService(day=_weather_day())
-    _patch_weather_service(monkeypatch, fake_service)
-
-    result = process_command("wetter heute")
-
-    assert result == (
-        "Today: 11–23 °C, fog, 5% chance of precipitation."
-    )
-
-
-def test_weather_tomorrow_uses_correct_period(monkeypatch):
-    fake_service = FakeWeatherService(day=_weather_day())
-    _patch_weather_service(monkeypatch, fake_service)
-
-    process_command("wetter morgen")
-
-    # Beweist die Übersetzung "tomorrow" -> WeatherPeriod.TOMORROW,
-    # unabhängig davon, wie der formatierte String aussieht.
-    assert fake_service.periods == [WeatherPeriod.TOMORROW]
-
-
-#Weather: AI darf nicht laufen
-
-def test_weather_does_not_use_ai(monkeypatch):
-    fake_service = FakeWeatherService(day=_weather_day())
-    _patch_weather_service(monkeypatch, fake_service)
-
-    def fail_if_called():
-        raise AssertionError(
-            "AI must not be used for WEATHER commands."
-        )
-
-    monkeypatch.setattr(
-        "luma.core.controller.get_interpreter",
-        fail_if_called,
-    )
-
-    result = process_command("wetter morgen")
-
-    assert result == (
-        "Tomorrow: 11–23 °C, fog, 5% chance of precipitation."
-    )
-
-
-#Weather: Fehlerpfade aus dem Service
-
-def test_weather_location_error_is_handled(monkeypatch):
-    fake_service = FakeWeatherService(
-        error=LocationError("simulated"),
-    )
-    _patch_weather_service(monkeypatch, fake_service)
-
-    result = process_command("wetter heute")
-
-    assert result == "Location unavailable."
-
-
-def test_weather_provider_error_is_handled(monkeypatch):
-    fake_service = FakeWeatherService(
-        error=WeatherError("simulated"),
-    )
-    _patch_weather_service(monkeypatch, fake_service)
-
-    result = process_command("wetter gestern")
-
-    assert result == "Weather unavailable."
-
-
-#Weather: ungültige Targets 
-
-def test_invalid_weather_period_is_handled(monkeypatch):
-    """WEATHER + "next-week" -> Unknown weather period, kein Service-Aufruf."""
-    fake_service = FakeWeatherService(day=_weather_day())
-    _patch_weather_service(monkeypatch, fake_service)
-
-    # Echter Router erzeugt solche Targets nie. Wir simulieren einen
-    # hypothetischen AI-Fallback, der sie liefern könnte.
-    monkeypatch.setattr(
-        "luma.core.controller.route_command",
-        lambda text: Command(
-            intent=Intent.WEATHER,
-            target="next-week",
-        ),
-    )
-
-    result = process_command("irrelevant")
-
-    assert result == "Unknown weather period."
-    # Wichtig: der Service wurde gar nicht erst aufgerufen.
-    assert fake_service.periods == []
-
-
-def test_weather_missing_target_is_handled(monkeypatch):
-    """WEATHER + target=None -> Unknown weather period, kein Fallthrough."""
-    fake_service = FakeWeatherService(day=_weather_day())
-    _patch_weather_service(monkeypatch, fake_service)
-
-    monkeypatch.setattr(
-        "luma.core.controller.route_command",
-        lambda text: Command(
-            intent=Intent.WEATHER,
-            target=None,
-        ),
-    )
-
-    result = process_command("irrelevant")
-
-    assert result == "Unknown weather period."
-    assert fake_service.periods == []
-
 def test_unique_filename_opens_directly_and_keeps_recovery_candidates(tmp_path, monkeypatch):
     import sqlite3
 
@@ -248,7 +90,7 @@ def test_unique_filename_opens_directly_and_keeps_recovery_candidates(tmp_path, 
     recovered = []
     result = controller.process_command("Open Laser.pdf", source="voice",
                                         on_file_opened=lambda search, path: recovered.append((search, path)))
-    assert result == f"Opened file: {paths[0]}"
+    assert result == f"Opened Laser.pdf from {paths[0].parent}."
     assert opened == [paths[0]]
     assert recovered[0][1] == paths[0]
     assert [match.path for match in recovered[0][0].matches] == paths

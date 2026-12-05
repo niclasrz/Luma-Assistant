@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from luma.gui.chat_panel import ChatPanel
 from luma.integrations.credentials import CredentialError, remove_secret, save_secret
+from luma.markets.twelve_data import KEY_SLOT as TWELVE_DATA_KEY_SLOT
 from luma.memory.conversations import RETENTION_DAYS, ConversationStore
 from luma.memory.personal import PersonalMemory
 from luma.paths import application_settings
@@ -119,6 +120,7 @@ class PrivacySettings(QWidget):
         layout.addWidget(history)
 
         layout.addWidget(self._web_search())
+        layout.addWidget(self._market_data())
 
         saved = QGroupBox("Long-term memory")
         memory_layout = QVBoxLayout(saved)
@@ -214,6 +216,56 @@ class PrivacySettings(QWidget):
             BRAVE: "Brave Search is used for general web results. The key is stored in the system credential vault.",
             SEARXNG: "Your SearXNG instance is used for general web results.",
         }[choice])
+
+    def _market_data(self) -> QGroupBox:
+        group = QGroupBox("Market data")
+        form = QFormLayout(group)
+        description = QLabel(
+            "Stock and index quotes come from Twelve Data with your own free API key (twelvedata.com). The free "
+            "Basic plan is for personal use, allows 8 requests a minute and 800 a day, and covers regular-session "
+            "prices. Quotes are fetched only when you ask and only while Online lookup is on."
+        )
+        description.setWordWrap(True)
+        form.addRow(description)
+        self.market_key = QLineEdit()
+        self.market_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.market_key.setMaxLength(200)
+        self.market_key.setAccessibleName("Twelve Data API key")
+        self.market_key.setPlaceholderText("API key · leave blank to keep the saved key")
+        form.addRow("&API key", self.market_key)
+        buttons = QHBoxLayout()
+        save = QPushButton("Save key")
+        save.clicked.connect(self._save_market_key)
+        remove = QPushButton("Remove key")
+        remove.clicked.connect(self._remove_market_key)
+        buttons.addWidget(save)
+        buttons.addWidget(remove)
+        buttons.addStretch()
+        form.addRow(buttons)
+        return group
+
+    def _save_market_key(self) -> None:
+        detail = self.market_key.text().strip()
+        try:
+            if not detail:
+                raise ValueError("Paste the API key from your Twelve Data dashboard.")
+            if not detail.isascii() or not detail.isprintable() or " " in detail or not 16 <= len(detail) <= 200:
+                raise ValueError("Enter the API key exactly as shown in your Twelve Data dashboard.")
+            save_secret(TWELVE_DATA_KEY_SLOT, detail)
+        except (ValueError, CredentialError) as error:
+            self.status.setText(str(error))
+            return
+        self.market_key.clear()
+        self.status.setText("The Twelve Data key is stored in the system credential vault.")
+
+    def _remove_market_key(self) -> None:
+        try:
+            remove_secret(TWELVE_DATA_KEY_SLOT)
+        except CredentialError as error:
+            self.status.setText(str(error))
+            return
+        self.market_key.clear()
+        self.status.setText("The Twelve Data key was removed. Stock quotes are off until you add a key.")
 
     @property
     def busy(self) -> bool:

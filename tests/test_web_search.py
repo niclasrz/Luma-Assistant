@@ -275,3 +275,111 @@ def test_provider_fields_are_type_checked_and_limited_to_https(monkeypatch):
     hits = providers.Wikipedia().search("Bern", None)
     assert [hit.url for hit in hits] == ["https://en.wikipedia.org/wiki/Bern"]
     assert providers._https("javascript:alert(1)") == "" and providers._https("http://a.example/x") == "https://a.example/x"
+
+
+_DUCKDUCKGO_PAGE = """<html><body>
+<div class="zci-wrapper"><div class="zci">
+  <h1 class="zci__heading"><a rel="nofollow" href="https://en.wikipedia.org/wiki/Eiffel_Tower">Eiffel Tower</a></h1>
+  <div class="zci__result" id="zero_click_abstract">The Eiffel Tower is a wrought-iron lattice tower in Paris. It is
+    330 metres tall. <a rel="nofollow" href="https://en.wikipedia.org/wiki/Eiffel_Tower">More at <q>Wikipedia</q></a></div>
+</div></div>
+<div id="links" class="results">
+  <div class="result results_links results_links_deep result--ad">
+    <h2 class="result__title"><a rel="nofollow" class="result__a" href="https://ads.example/tickets">Cheap tickets</a></h2>
+    <a class="result__snippet" href="https://ads.example/tickets">Buy now</a>
+  </div>
+  <div class="result results_links results_links_deep web-result ">
+    <h2 class="result__title"><a rel="nofollow" class="result__a"
+      href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.toureiffel.paris%2Fen%2Fthe-monument&amp;rut=abc">The
+      Eiffel Tower &amp; its <b>height</b></a></h2>
+    <a class="result__snippet" href="#">The tower is <b>330 m</b> high including antennas.</a>
+  </div>
+  <div class="result results_links results_links_deep web-result ">
+    <h2 class="result__title"><a rel="nofollow" class="result__a" href="javascript:alert(1)">Bad link</a></h2>
+  </div>
+</div></body></html>"""
+
+
+def test_duckduckgo_results_skip_ads_and_decode_redirects():
+    hits = providers.DuckDuckGo.parse(_DUCKDUCKGO_PAGE)
+    assert [hit.url for hit in hits] == [
+        "https://en.wikipedia.org/wiki/Eiffel_Tower", "https://www.toureiffel.paris/en/the-monument",
+    ]
+    abstract, result = hits
+    assert abstract.content and "330 metres" in abstract.content[0] and "More at" not in abstract.snippet
+    assert result.title == "The Eiffel Tower & its height" and result.snippet == "The tower is 330 m high including antennas."
+    assert {hit.provider for hit in hits} == {"DuckDuckGo"}
+
+
+def test_duckduckgo_sends_only_the_query_and_limits_current_results_by_date(monkeypatch):
+    requested = []
+
+    def fake_fetch(url, **kwargs):
+        requested.append(url)
+        return Response(url, "text/html", "utf-8", _DUCKDUCKGO_PAGE.encode())
+
+    monkeypatch.setattr(providers, "fetch", fake_fetch)
+    general = search.providers_for(plan_lookup("What happened in Zurich today?"), providers.DuckDuckGo())[0]
+    assert isinstance(general, providers.DuckDuckGo) and general.recent == "d"
+    general.search("Zurich", None)
+    assert requested == ["https://html.duckduckgo.com/html/?q=Zurich+news&kl=wt-wt&df=d"]
+
+
+def test_general_results_come_from_duckduckgo_without_any_setup(app):
+    from luma.web.configuration import general_provider
+
+    assert isinstance(general_provider(), providers.DuckDuckGo)
+
+
+@pytest.mark.parametrize("question", [
+    "Who is the president of France?", "how tall is the eiffel tower", "When did the Berlin Wall fall?",
+    "What is the capital of Australia?", "Wer ist der Bundeskanzler von Deutschland?", "Wie hoch ist das Matterhorn?",
+])
+def test_factual_questions_about_the_world_are_checked_online(question):
+    plan = plan_lookup(question)
+    assert plan.need is Need.FACT and plan.online and plan.query == question.rstrip("?")
+
+
+@pytest.mark.parametrize("question", [
+    "Who are you?", "How old are you?", "Where is my invoice?", "What is a prime number?", "How are you today",
+    "What time is it?",
+])
+def test_personal_and_timeless_questions_stay_on_this_computer(question):
+    assert plan_lookup(question).need in (Need.NONE, Need.LOCAL)
+
+
+def test_with_a_general_index_slow_noisy_feeds_are_left_out():
+    fact = search.providers_for(plan_lookup("Who is the president of France?"), providers.DuckDuckGo())
+    assert [provider.name for provider in fact] == ["DuckDuckGo", "Wikipedia"]
+    current = search.providers_for(plan_lookup("Latest news about Rust"), providers.DuckDuckGo())
+    assert "Hacker News" not in [provider.name for provider in current]
+    assert "Hacker News" in [provider.name for provider in search.providers_for(plan_lookup("Latest news about Rust"), None)]
+
+
+def test_fresh_but_unrelated_articles_are_not_used_as_sources(monkeypatch):
+    now = datetime(2026, 11, 30, 9, tzinfo=UTC)
+    news = Provider("GDELT", [
+        Hit("Drone maker unveils new camera", "https://news.example/drone", "", "GDELT", "2026-11-30",
+            ("The company presented a new camera drone for film makers on Monday in Hong Kong.",)),
+        Hit("Neapolitan pizza gets new recognition", "https://news.example/pizza", "", "GDELT", "2026-11-30",
+            ("Neapolitan pizza makers celebrated a new award for traditional pizza on Monday.",)),
+    ])
+    result = lookup(plan_lookup("Latest pizza news today"), providers=[news], now=now)
+    assert [source.url for source in result.sources] == ["https://news.example/pizza"]
+
+
+def test_an_encyclopedia_keyword_match_does_not_outrank_answers_to_a_factual_question():
+    now = datetime(2026, 12, 2, 9, tzinfo=UTC)
+    web = Provider("DuckDuckGo", [
+        Hit("What Is the Capital of Australia?", "https://atlas.example/australia", "", "DuckDuckGo",
+            content=("Canberra is the capital of Australia and has been the seat of government since 1927.",)),
+    ])
+    wiki = Provider("Wikipedia", [
+        Hit("Capital punishment in Australia", "https://en.wikipedia.org/wiki/Capital_punishment_in_Australia", "",
+            "Wikipedia", content=("Capital punishment in Australia has been abolished in all jurisdictions since 1985.",)),
+    ])
+    result = lookup(plan_lookup("What is the capital of Australia?"), providers=[web, wiki], now=now)
+    assert [source.provider for source in result.sources] == ["DuckDuckGo", "Wikipedia"]
+    # Encyclopedia articles still lead for other questions, where their keywords are the topic.
+    topic = lookup(plan_lookup("Tell me about capital punishment in Australia"), providers=[web, wiki], now=now)
+    assert topic.sources[0].provider == "Wikipedia"

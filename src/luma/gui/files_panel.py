@@ -42,14 +42,20 @@ from luma.documents import (
     DocumentText,
     read_document,
 )
-from luma.search.catalog import configured
-from luma.search.matcher import FileMatch, can_open_indexed, search_files
+from luma.search.catalog import configured, indexed_count
+from luma.search.matcher import (
+    FileMatch,
+    can_open_indexed,
+    describe_location,
+    search_files,
+)
 from luma.services.logger import log_command
 
 FileAction = Literal["search", "open", "read", "summarize", "rename"]
 
 
 class FilesWorker(QThread):
+    activity = Signal(str, int)
     matches = Signal(object)
     document = Signal(object)
     status = Signal(str)
@@ -79,13 +85,19 @@ class FilesWorker(QThread):
                     logging.getLogger(__name__).exception("Could not log the file rename")
                 self.renamed.emit()
                 self.status.emit(f"Renamed to {new.name}. The file index will refresh.")
+                self.activity.emit("done", 0)
                 return
             if self.action == "search":
                 if not configured(self.db_path):
                     raise DocumentError("Configure approved folders before searching.")
                 results = search_files(self.text, self.db_path, stop_requested=self.isInterruptionRequested)
                 self.matches.emit(results.matches[:50])
-                self.status.emit(f"{len(results.matches)} matches. Showing up to 50.")
+                if not results.matches and not indexed_count(self.db_path):
+                    self.status.emit("Your file index is empty. Say “Index my files” or use Rebuild File Index.")
+                elif len(results.matches) > 50:
+                    self.status.emit(f"{len(results.matches):,} matches. Showing the first 50.")
+                else:
+                    self.status.emit(f"{len(results.matches)} {'match' if len(results.matches) == 1 else 'matches'}.")
                 return
             path = Path(self.text)
 
@@ -97,7 +109,9 @@ class FilesWorker(QThread):
             if not approved():
                 raise DocumentError("This file is no longer available in the approved index.")
             if self.action == "open":
-                self.status.emit(open_file_error(path) or f"Opened {path.name}.")
+                error = open_file_error(path)
+                self.status.emit(error or f"Opened {path.name}.")
+                self.activity.emit("error" if error else "done", 0)
                 return
             result = read_document(path, approve=approved, stop_requested=self.isInterruptionRequested)
             if self.action == "summarize":
@@ -105,24 +119,30 @@ class FilesWorker(QThread):
                     raise DocumentError("This file is no longer available in the approved index.")
                 result = summarize(result, self.isInterruptionRequested)
             if self.isInterruptionRequested():
-                return
+                raise InterruptedError
             self.document.emit(result)
             kind = "Local summary" if self.action == "summarize" else "Extracted text"
             self.status.emit(f"{kind} from {path.name}." + (" This result covers an excerpt." if result.truncated else ""))
+            self.activity.emit("done", 0)
         except InterruptedError:
             self.status.emit("File task cancelled.")
+            self.activity.emit("cancelled", 0)
         except (DocumentError, FileChangeError, LocalRuntimeUnavailableError, ContextLimitError) as error:
             self.status.emit(str(error))
+            self.activity.emit("error", 0)
         except FileNotFoundError:
             message = "Check the selected file and install a chat model in Model Setup." if self.action == "summarize" else (
                 "The selected file is no longer available."
             )
             self.status.emit(message)
+            self.activity.emit("error", 0)
         except (OSError, sqlite3.Error):
             self.status.emit("Could not access the file or index. Check permissions and try again.")
+            self.activity.emit("error", 0)
         except Exception:
             logging.getLogger(__name__).exception("File task failed")
             self.status.emit("Could not complete this file task.")
+            self.activity.emit("error", 0)
 
 
 class FilesPanel(QWidget):
@@ -224,7 +244,8 @@ class FilesPanel(QWidget):
         self.activity.emit("files-found", len(matches))
         self.results.clear()
         for match in matches:
-            item = QListWidgetItem(match.path.name)
+            # Duplicate names stay distinguishable by their folder.
+            item = QListWidgetItem(f"{match.path.name}  ·  {describe_location(match.path)}")
             item.setToolTip(str(match.path))
             item.setData(Qt.ItemDataRole.UserRole, match.path)
             self.results.addItem(item)
@@ -313,8 +334,8 @@ class FilesPanel(QWidget):
         if action != "open":
             self.preview.clear()
         self.status.setText("Summarizing on-device…" if action == "summarize" else "Working…")
-        if action in ("search", "summarize"):
-            self.activity.emit("searching-files" if action == "search" else "generating", 0)
+        self.activity.emit({"search": "searching-files", "summarize": "generating"}.get(action, "processing"), 0)
+        worker.activity.connect(self.activity)
         worker.matches.connect(self._show_matches)
         worker.document.connect(self._display_document)
         worker.renamed.connect(self.results.clear)

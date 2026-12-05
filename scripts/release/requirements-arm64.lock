@@ -52,6 +52,7 @@ pyobjc-framework-CoreLocation==12.2.2
 pyobjc-framework-CoreMedia==12.2.2
 pyobjc-framework-CoreML==12.2.2
 pyobjc-framework-CoreText==12.2.2
+pyobjc-framework-EventKit==12.2.2
 pyobjc-framework-Quartz==12.2.2
 pyobjc-framework-ScreenCaptureKit==12.2.2
 pyobjc-framework-Vision==12.2.2

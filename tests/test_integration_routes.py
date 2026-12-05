@@ -40,7 +40,7 @@ def test_keyboard_and_voice_use_the_same_validated_tool(prompt, intent):
 def desktop(app):
     settings = application_settings()
     settings.setValue("feedback/sounds", False)
-    save_folders(database_path(), [], mode="custom")
+    save_folders(database_path(), [], mode="off")
     window = LumaWindow()
     try:
         window.show()
@@ -135,7 +135,7 @@ def test_typed_indexed_open_skips_the_model(app, monkeypatch):
             if not panel.busy:
                 break
         assert command.call_args.args == ("Open approved.txt",)
-        assert command.call_args.kwargs["source"] == "text"
+        assert command.call_args.kwargs["source"] == "chat"
         assert "Opened approved file." in panel.transcript.toPlainText()
         model.assert_not_called()
     finally:

@@ -190,7 +190,7 @@ def test_quit_cancels_chat_and_remaining_images_then_closes(app, tmp_path, monke
 
     settings = QSettings(str(tmp_path / "preferences.ini"), QSettings.Format.IniFormat)
     monkeypatch.setattr(desktop, "WindowSettings", lambda: WindowSettings(settings))
-    save_folders(database_path(), [], mode="custom")
+    save_folders(database_path(), [], mode="off")
     window = desktop.LumaWindow()
     window.show()
     window._show_command_center()

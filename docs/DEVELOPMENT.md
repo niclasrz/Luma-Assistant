@@ -117,7 +117,7 @@ Luma excludes protected, hidden, incomplete, hard-linked and symlinked files and
 
 Enable **Notch status overlay** in **Settings → Appearance** on macOS. It follows the orb's display and expands below the menu bar to fit operation details and structured results. **Show on displays without a notch** enables the floating variant. On Windows, the equivalent setting is **Top-edge status overlay**.
 
-The overlay shows activity, progress when measured, and results such as calculations, named-city weather, Calendar counts or times, and conversion output sizes. **Preview answers from public sources** is a separate opt-in. Full answers and source links remain in Luma. Clipboard contents, screen captures, selected text, file paths and event titles stay off the overlay.
+The overlay shows activity, progress when measured, and results such as calculations, weather, Calendar counts or times, and conversion output sizes. **Preview answers from public sources** is a separate opt-in. Full answers and source links remain in Luma. Clipboard contents, screen captures, selected text, file paths and event titles stay off the overlay.
 
 Quiet mode hides the overlay. It does not take focus or intercept input, and respects the system's motion preferences. macOS hides it over fullscreen windows and on Space changes. Windows uses its notification-state API to suppress the overlay in fullscreen and presentation modes.
 

@@ -4,13 +4,13 @@ import hashlib
 from collections.abc import Callable
 from pathlib import Path
 
-from luma.ai.model_catalog import PROFILES, QUALITY
+from luma.ai.model_catalog import BALANCED, PROFILES
 from luma.models import WAKE_NAME
 from luma.models import install_model as install_wake
 from luma.paths import model_cache_directory
 
 WHISPER = "Systran/faster-whisper-small"
-QWEN = QUALITY.windows.repo
+QWEN = BALANCED.windows.repo
 _CHAT_MODELS = {profile.windows.repo: profile.windows for profile in PROFILES}
 _WHISPER_FILES = ("config.json", "model.bin", "tokenizer.json")
 

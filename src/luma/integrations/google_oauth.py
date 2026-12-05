@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import os
 import re
 import secrets
 import time
@@ -15,11 +16,15 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from luma.integrations.credentials import read_secret, remove_secret, save_secret
 from luma.integrations.http import HttpError, check_cancel, request_object
+from luma.paths import resource_path
 
 CALENDAR_LIST = "https://www.googleapis.com/auth/calendar.calendarlist.readonly"
 EVENTS_READ = "https://www.googleapis.com/auth/calendar.events.readonly"
 EVENTS_OWNED = "https://www.googleapis.com/auth/calendar.events.owned"
 _ACCOUNT_SLOT = "google-calendar"
+_CLIENT_SLOT = "google-oauth-client"
+# A Desktop app client placed here before building is bundled, so Connect opens Google's sign-in directly.
+BUNDLED_CLIENT = resource_path("config", "google_oauth_client.json")
 _AUTHORIZE = "https://accounts.google.com/o/oauth2/v2/auth"
 _TOKEN = "https://oauth2.googleapis.com/token"
 _REVOKE = "https://oauth2.googleapis.com/revoke"
@@ -59,6 +64,34 @@ class DesktopClient:
 
     def fields(self) -> dict[str, str]:
         return {"client_id": self.client_id, "client_secret": self.client_secret}
+
+
+def builtin_client() -> DesktopClient | None:
+    """The Desktop client to sign in with, or None when the user has to provide one.
+
+    Checked in order: a client the user chose before, a file named by LUMA_GOOGLE_OAUTH_CLIENT_FILE,
+    and one bundled with this build.
+    """
+    saved = read_secret(_CLIENT_SLOT)
+    if saved:
+        try:
+            data = json.loads(saved)
+            return DesktopClient(data["client_id"], data["client_secret"])
+        except (KeyError, TypeError, ValueError, RecursionError, GoogleAuthError):
+            pass
+    name = os.environ.get("LUMA_GOOGLE_OAUTH_CLIENT_FILE", "").strip()
+    for path in (*([Path(name)] if name else []), BUNDLED_CLIENT):
+        if path.is_file():
+            try:
+                return DesktopClient.from_file(path)
+            except GoogleAuthError:
+                continue
+    return None
+
+
+def remember_client(client: DesktopClient) -> None:
+    """Keep a chosen client so later connections and reconnections need no file."""
+    save_secret(_CLIENT_SLOT, json.dumps(client.fields()))
 
 
 @dataclass(frozen=True, slots=True)

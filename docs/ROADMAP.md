@@ -19,7 +19,7 @@ Luma Assistant is being developed as a free, local-first desktop assistant for m
 1. **M1 — Complete cross-platform baseline.** Verify the imported application on macOS and Windows, fix reproducible failures, verify storage isolation, and validate local packaging.
 2. **M2 — Execution engine.** Introduce typed action requests and results, a capability registry, validation, and permission checks while retaining existing commands.
 3. **M3 — Command center and UI.** Build a compact panel anchored to the orb with manual sizing, grouped tools, native materials, and automatic accessibility settings.
-4. **M4 — AI and conversation foundation.** Add local chat, measured Light, Balanced, and Quality model profiles, contextual conversations, saved history, and opt-in automatic web retrieval with source citations.
+4. **M4 — AI and conversation foundation.** Add local chat, Light and Balanced model profiles, contextual conversations, saved history, and opt-in automatic web retrieval with source citations.
 5. **M5 — Voice improvements.** Verify reliable English and German voice commands, both wake phrases, local transcription, text responses, and interruption. Measure the full interval from spoken input to the completed response.
 6. **M6 — Integrated image converter.** Add drag-and-drop, previews, batch conversion, and local export. Preserve originals by default and verify user-specified size caps in decimal bytes.
 7. **M7 — Additional conversion tools.** Add local PDF, document, audio, and video conversion modules in separately tested increments.

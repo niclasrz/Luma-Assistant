@@ -3,9 +3,11 @@
 import json
 import os
 import sqlite3
+import threading
 import time
 from collections.abc import Callable
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 from unicodedata import normalize
 
@@ -69,6 +71,15 @@ def configured(db_path: Path) -> bool:
         return db.execute("SELECT 1 FROM catalog_settings WHERE key='configured'").fetchone() is not None
 
 
+def needs_setup(db_path: Path) -> bool:
+    """True before setup, and when a saved custom scope has no folders, which earlier versions
+    allowed and which silently left the index empty. "off" is the explicit way to turn it off."""
+    if not configured(db_path):
+        return True
+    mode, _ = index_options(db_path)
+    return mode == "custom" and not folders(db_path)
+
+
 def index_options(db_path: Path) -> tuple[str, list[Path]]:
     initialize_catalog(db_path)
     with closing(sqlite3.connect(db_path)) as db:
@@ -91,9 +102,9 @@ def save_folders(
     db_path: Path, selected: list[Path], *, mode: str = "custom",
     exclusions: list[Path] | None = None, entire_root: Path = ENTIRE_ROOT,
 ) -> None:
-    if mode not in {"recommended", "custom", "entire"}:
+    if mode not in {"recommended", "custom", "entire", "off"}:
         raise ValueError("Unknown indexing scope")
-    roots = [entire_root] if mode == "entire" else sorted({path.absolute() for path in selected})
+    roots = [entire_root] if mode == "entire" else [] if mode == "off" else sorted({path.absolute() for path in selected})
     excluded = sorted({path.absolute() for path in exclusions or []})
     for path in roots:
         if mode != "entire" and not allowed_directory(path):
@@ -139,15 +150,65 @@ def indexed_count(db_path: Path) -> int:
         return db.execute("SELECT count(*) FROM files WHERE root IS NOT NULL").fetchone()[0]
 
 
+@dataclass(frozen=True)
+class IndexReport:
+    roots: int = 0
+    files: int = 0
+    added: int = 0
+    removed: int = 0
+    rescanned: int = 0
+    unchanged: int = 0
+    inaccessible: tuple[str, ...] = ()
+    missing: tuple[str, ...] = ()
+    errors: tuple[str, ...] = ()
+    cancelled: bool = False
+    seconds: float = 0.0
+
+
+# A directories row with this mtime is a folder that could not be read.
+UNREADABLE = -2
+# The background indexer and a spoken or typed index request share one writer.
+_SYNC_LOCK = threading.Lock()
+
+
 def synchronize(
     db_path: Path,
     cancelled: Callable[[], bool] = lambda: False,
     progress: Callable[[str], None] = lambda message: None,
     rebuild: bool = False,
 ) -> list[str]:
+    return list(synchronize_report(db_path, cancelled, progress, rebuild).errors)
+
+
+def synchronize_report(
+    db_path: Path,
+    cancelled: Callable[[], bool] = lambda: False,
+    progress: Callable[[str], None] = lambda message: None,
+    rebuild: bool = False,
+) -> IndexReport:
+    """Rescan changed approved directories and report what changed."""
+    began = time.monotonic()
+    while not _SYNC_LOCK.acquire(timeout=0.1):
+        if cancelled():
+            return IndexReport(cancelled=True)
+    try:
+        return _synchronize(db_path, cancelled, progress, rebuild, began)
+    finally:
+        _SYNC_LOCK.release()
+
+
+def _synchronize(
+    db_path: Path, cancelled: Callable[[], bool], progress: Callable[[str], None], rebuild: bool, began: float,
+) -> IndexReport:
     initialize_catalog(db_path)
-    errors = []
-    scanned = 0
+    errors: list[str] = []
+    inaccessible: list[str] = []
+    missing: list[str] = []
+    scanned = added = removed = rescanned = unchanged = 0
+
+    def stopped() -> IndexReport:
+        return IndexReport(errors=tuple(errors), cancelled=True, seconds=time.monotonic() - began)
+
     with closing(sqlite3.connect(db_path, timeout=5)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         roots = [Path(row[0]) for row in db.execute("SELECT path FROM folders")]
@@ -162,11 +223,13 @@ def synchronize(
         visited = set()
         failed = set()
         for root in roots:
+            if not root.exists() and not root.is_symlink():
+                missing.append(str(root))
             stack = [root]
             while stack:
                 if cancelled():
                     db.rollback()
-                    return errors
+                    return stopped()
                 directory = stack.pop()
                 if path_key(directory) in excluded or any(path_key(parent) in excluded for parent in directory.parents):
                     continue
@@ -179,6 +242,7 @@ def synchronize(
                     previous = known.get(str(directory))
                     visited.add(str(directory))
                     if not rebuild and previous == (str(root), stamp):
+                        unchanged += 1
                         stack.extend(children_by_parent.get(str(directory), []))
                         continue
                     with os.scandir(directory) as entries:
@@ -186,7 +250,7 @@ def synchronize(
                         for entry in entries:
                             if cancelled():
                                 db.rollback()
-                                return errors
+                                return stopped()
                             if entry.is_symlink():
                                 continue
                             if entry.is_dir(follow_symlinks=False):
@@ -198,6 +262,12 @@ def synchronize(
                                     children.append(child)
                             elif entry.is_file(follow_symlinks=False) and not entry.name.startswith("."):
                                 files.append((entry.name, entry.path, str(root), str(directory)))
+                    before = {row[0] for row in db.execute(
+                        "SELECT path FROM files WHERE root=? AND parent=?", (str(root), str(directory)))}
+                    after = {file[1] for file in files}
+                    added += len(after - before)
+                    removed += len(before - after)
+                    rescanned += 1
                     db.execute("DELETE FROM files WHERE root=? AND parent=?", (str(root), str(directory)))
                     db.executemany("INSERT INTO files(name,path,root,parent) VALUES (?,?,?,?) "
                                    "ON CONFLICT(path) DO UPDATE SET name=excluded.name,root=excluded.root,parent=excluded.parent", files)
@@ -210,19 +280,30 @@ def synchronize(
                         last_progress = time.monotonic()
                 except (FileNotFoundError, NotADirectoryError):
                     visited.discard(str(directory))
+                except PermissionError as error:
+                    failed.add(directory)
+                    inaccessible.append(str(directory))
+                    # Remember it so later updates retry and report it instead of forgetting it.
+                    db.execute("INSERT OR REPLACE INTO directories VALUES (?,?,?)",
+                               (str(directory), str(root), UNREADABLE))
+                    errors.append(f"Cannot read {directory}: {error.strerror or error}")
                 except (OSError, RuntimeError) as error:
                     failed.add(directory)
                     errors.append(f"Cannot read {directory}: {error}")
         if cancelled():
             db.rollback()
-            return errors
+            return stopped()
         for path in set(known) - visited:
             if cancelled():
                 db.rollback()
-                return errors
+                return stopped()
             directory = Path(path)
             if directory in failed or any(parent in failed for parent in directory.parents):
                 continue
             db.execute("DELETE FROM directories WHERE path=?", (path,))
-            db.execute("DELETE FROM files WHERE root=? AND parent=?", (known[path][0], path))
-    return errors
+            removed += db.execute("DELETE FROM files WHERE root=? AND parent=?", (known[path][0], path)).rowcount
+        total = db.execute("SELECT count(*) FROM files WHERE root IN (SELECT path FROM folders)").fetchone()[0]
+    return IndexReport(
+        len(roots), total, added, removed, rescanned, unchanged, tuple(inaccessible), tuple(missing),
+        tuple(errors), False, time.monotonic() - began,
+    )

@@ -32,7 +32,15 @@ def isolate_application_data(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
     QSettings.setDefaultFormat(QSettings.Format.IniFormat)
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp_path / "settings"))
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.SystemScope, str(tmp_path / "system"))
+    # Weather and calendar follow-ups and the cached location fix are process memory; keep tests independent.
+    from luma.agenda import request as agenda
+    from luma.weather import locate
+
+    locate.forget()
+    agenda.forget()
     try:
         yield
     finally:
+        locate.forget()
+        agenda.forget()
         QSettings.setDefaultFormat(previous)

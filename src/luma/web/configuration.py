@@ -1,8 +1,9 @@
 """Optional general web search configured by the user.
 
-Built-in sources need no account. A general search index needs either the
-user's own Brave Search API key, stored in the system credential vault, or a
-SearXNG instance with JSON output enabled.
+Built-in sources need no account: general results come from DuckDuckGo's
+results page. Instead of that, the user can choose their own Brave Search API
+key, stored in the system credential vault, or a SearXNG instance with JSON
+output enabled.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from urllib.parse import urlsplit
 
 from luma.integrations.credentials import CredentialError, read_secret
 from luma.paths import application_settings
-from luma.web.providers import BraveSearch, Provider, SearXNG
+from luma.web.providers import BraveSearch, DuckDuckGo, Provider, SearXNG
 
 PROVIDER_KEY = "online/search_provider"
 SEARXNG_KEY = "online/searxng_url"
@@ -34,7 +35,7 @@ def searxng_address(value: str) -> str:
 
 
 def general_provider() -> Provider | None:
-    """Return the configured general search provider. Read on a worker thread."""
+    """Return the general search provider. Read on a worker thread."""
     settings = application_settings()
     choice = settings.value(PROVIDER_KEY, BUILT_IN, type=str)
     if choice == BRAVE:
@@ -48,4 +49,4 @@ def general_provider() -> Provider | None:
             return SearXNG(searxng_address(str(settings.value(SEARXNG_KEY, ""))))
         except ValueError:
             return None
-    return None
+    return DuckDuckGo()

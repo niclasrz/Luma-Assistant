@@ -8,11 +8,11 @@ from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from luma.ai.model_catalog import PROFILES, QUALITY
+from luma.ai.model_catalog import BALANCED, PROFILES
 from luma.paths import data_directory, model_cache_directory, resource_path
 
 WHISPER = "mlx-community/whisper-small-mlx"
-QWEN = QUALITY.mac.repo
+QWEN = BALANCED.mac.repo
 _CHAT_MODELS = {profile.mac.repo: profile.mac for profile in PROFILES}
 REVISIONS = {
     WHISPER: "45f3915923c7a79a5a5b5a7d909d39aeb0e5630e",

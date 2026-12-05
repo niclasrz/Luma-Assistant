@@ -34,6 +34,19 @@ _RUNLOOP_SLICE_S = 0.1
 # Allow enough time for a user to respond to the permission dialog.
 _DEFAULT_TIMEOUT_S = 30.0
 
+# Naming the town is a courtesy; the forecast never waits long for it.
+_NAMING_TIMEOUT_S = 2.5
+
+# While the system's permission prompt is still awaiting an answer, later requests report
+# that at once instead of each blocking for the full timeout again.
+_PROMPT_PENDING_S = 10 * 60
+_prompt_asked_at: float | None = None
+
+
+def _on_main_thread(work) -> None:
+    """Queue work on the main thread, whose run loop Qt's Cocoa event loop already drives."""
+    Foundation.NSOperationQueue.mainQueue().addOperationWithBlock_(work)
+
 
 class _LocationDelegate(Foundation.NSObject):
     """Forward CLLocationManagerDelegate events to MacOSLocationProvider.
@@ -61,8 +74,11 @@ class _LocationDelegate(Foundation.NSObject):
 class MacOSLocationProvider:
     """Location provider using Apple Core Location.
 
-    Delegate callbacks are asynchronous; a threading event and RunLoop
-    processing allow get_location() to offer a synchronous interface.
+    Core Location delivers delegate callbacks on the run loop of the thread that created the
+    manager, and macOS only presents the permission prompt for a manager on a thread with a
+    running run loop. Worker threads have neither, so every Core Location call happens on the
+    main thread: a worker queues the request there and waits for its result, while a caller
+    on the main thread processes the run loop itself.
     """
 
     def __init__(self, timeout: float = _DEFAULT_TIMEOUT_S) -> None:
@@ -71,10 +87,12 @@ class MacOSLocationProvider:
 
         self._timeout = timeout
 
-        # State populated by delegate callbacks.
+        # State populated by delegate callbacks on the main thread.
         self._event = threading.Event()
         self._result: Location | None = None
         self._error: str | None = None
+        self._error_kind = "unavailable"
+        self._awaiting_permission = False
 
         # Keep references alive during the request; CLLocationManager holds its delegate weakly.
         self._manager: _LocationManager | None = None
@@ -89,31 +107,77 @@ class MacOSLocationProvider:
             LocationError: on denied permission, provider errors, or timeout.
         """
         self._reset()
+        if not CLLocationManager.locationServicesEnabled():
+            raise LocationError("Location Services are turned off on this Mac", "disabled")
 
+        on_main = bool(Foundation.NSThread.isMainThread())
+        try:
+            if on_main:
+                self._start()
+                self._pump()
+            else:
+                _on_main_thread(self._start)
+                if not self._event.wait(self._timeout):
+                    raise LocationError("Core Location request timed out", "timeout")
+        except LocationError as error:
+            if self._awaiting_permission:
+                # The permission prompt was not answered in time; that is not a failed fix.
+                raise LocationError("Location authorization was not determined", "undetermined") from error
+            raise
+        finally:
+            if on_main:
+                self._cleanup()
+            else:
+                _on_main_thread(self._cleanup)
+
+        if self._error is not None:
+            raise LocationError(self._error, self._error_kind)
+        if self._result is None:
+            raise LocationError("Core Location did not deliver a location", "timeout")
+        name = locality_name(self._result.latitude, self._result.longitude)
+        return Location(self._result.latitude, self._result.longitude, name) if name else self._result
+
+    # Main-thread request lifecycle
+
+    def _start(self) -> None:
+        global _prompt_asked_at
         try:
             manager = self._setup_manager()
-            self._ensure_authorized(manager)
-            self._request_fix(manager)
+            status = manager.authorizationStatus()
+            if status in (kCLAuthorizationStatusDenied, kCLAuthorizationStatusRestricted):
+                self._fail("Core Location authorization denied or restricted", "denied")
+            elif status == kCLAuthorizationStatusNotDetermined:
+                if _prompt_asked_at is not None and time.monotonic() - _prompt_asked_at < _PROMPT_PENDING_S:
+                    self._fail("Location authorization was not determined", "undetermined")
+                    return
+                _prompt_asked_at = time.monotonic()
+                self._awaiting_permission = True
+                manager.requestWhenInUseAuthorization()
+            else:
+                manager.requestLocation()
+        except LocationError as error:
+            self._fail(str(error), error.kind)
+        except Exception as error:  # noqa: BLE001 - an Objective-C failure must reach the waiting caller
+            self._fail(f"Core Location could not start: {error}", "unavailable")
 
-            if self._error is not None:
-                raise LocationError(self._error)
-
-            if self._result is None:
-                # Defensive check in case _pump() returned without a location.
-                raise LocationError(
-                    "Core Location did not deliver a location"
-                )
-
-            return self._result
-        finally:
-            self._cleanup()
+    def _fail(self, message: str, kind: str) -> None:
+        self._error = message
+        self._error_kind = kind
+        self._event.set()
 
     # Delegate callbacks
 
     def _on_authorization_change(self, status) -> None:
-        # Ignore the initial undetermined status; wait for a decision.
-        if status != kCLAuthorizationStatusNotDetermined:
-            self._event.set()
+        global _prompt_asked_at
+        # The manager reports the current status when its delegate is set; only a decision counts.
+        if not self._awaiting_permission or status == kCLAuthorizationStatusNotDetermined:
+            return
+        self._awaiting_permission = False
+        _prompt_asked_at = None
+        if status in (kCLAuthorizationStatusDenied, kCLAuthorizationStatusRestricted):
+            self._fail("Core Location authorization denied or restricted", "denied")
+        elif self._manager is not None:
+            self._manager.requestLocation()
 
     def _on_locations(self, locations) -> None:
         if not locations:
@@ -128,15 +192,19 @@ class MacOSLocationProvider:
         self._event.set()
 
     def _on_error(self, error) -> None:
-        self._error = f"Core Location error: {error.localizedDescription()}"
-        self._event.set()
+        # kCLErrorDenied is 1; kCLErrorLocationUnknown (0) means no fix is available yet.
+        code = error.code() if hasattr(error, "code") else None
+        self._fail(f"Core Location error: {error.localizedDescription()}",
+                   "denied" if code == 1 else "timeout" if code == 0 else "unavailable")
 
-    # Internal setup and request lifecycle
+    # Internal setup and teardown
 
     def _reset(self) -> None:
         self._event = threading.Event()
         self._result = None
         self._error = None
+        self._error_kind = "unavailable"
+        self._awaiting_permission = False
 
     def _setup_manager(self) -> _LocationManager:
         """Create the manager and delegate.
@@ -154,51 +222,18 @@ class MacOSLocationProvider:
         manager.setDesiredAccuracy_(kCLLocationAccuracyKilometer)
         return manager
 
-    def _ensure_authorized(self, manager: _LocationManager) -> None:
-        """Request authorization when necessary and validate the result."""
-        status = manager.authorizationStatus()
-
-        if status == kCLAuthorizationStatusNotDetermined:
-            manager.requestWhenInUseAuthorization()
-            self._pump()  # _pump() raises LocationError on timeout.
-
-            status = manager.authorizationStatus()
-
-            if status == kCLAuthorizationStatusNotDetermined:
-                # The authorization request was not answered before the timeout.
-                raise LocationError(
-                    "Location authorization was not determined"
-                )
-
-        if status in (
-            kCLAuthorizationStatusDenied,
-            kCLAuthorizationStatusRestricted,
-        ):
-            raise LocationError(
-                "Core Location authorization denied or restricted"
-            )
-
-    def _request_fix(self, manager: _LocationManager) -> None:
-        """Request one location update and wait for its result."""
-        self._event.clear()
-        manager.requestLocation()
-
-        try:
-            self._pump()
-        finally:
-            # Stop updates even after a timeout rather than relying on the provider.
-            manager.stopUpdatingLocation()
-
     def _cleanup(self) -> None:
-        """Release manager and delegate references."""
+        """Stop the request and release manager and delegate references."""
         if self._manager is not None:
+            # Stop updates even after a timeout rather than relying on the provider.
+            self._manager.stopUpdatingLocation()
             self._manager.setDelegate_(None)
 
         self._delegate = None
         self._manager = None
 
     def _pump(self) -> None:
-        """Process the RunLoop until a delegate event arrives or the request times out.
+        """Process the main RunLoop until a delegate event arrives or the request times out.
 
         Raises:
             LocationError: on timeout.
@@ -207,9 +242,48 @@ class MacOSLocationProvider:
 
         while not self._event.is_set():
             if time.monotonic() >= deadline:
-                raise LocationError("Core Location request timed out")
+                raise LocationError("Core Location request timed out", "timeout")
 
             Foundation.NSRunLoop.currentRunLoop().runMode_beforeDate_(
                 Foundation.NSDefaultRunLoopMode,
                 Foundation.NSDate.dateWithTimeIntervalSinceNow_(_RUNLOOP_SLICE_S),
             )
+
+
+def locality_name(latitude: float, longitude: float, timeout: float = _NAMING_TIMEOUT_S) -> str:
+    """The town at approximate coordinates, from the system geocoder, or "" when it can't say.
+
+    Only coordinates rounded to about one kilometre are passed on, the same precision the
+    forecast uses.
+    """
+    done = threading.Event()
+    found: list[str] = []
+
+    def completed(placemarks, error) -> None:
+        if error is None and placemarks:
+            mark = placemarks[0]
+            for field in ("locality", "subAdministrativeArea", "name"):
+                value = getattr(mark, field)()
+                if isinstance(value, str) and value.strip():
+                    found.append(value.strip())
+                    break
+        done.set()
+
+    def start() -> None:
+        try:
+            location = CoreLocation.CLLocation.alloc().initWithLatitude_longitude_(
+                round(latitude, 2), round(longitude, 2))
+            CoreLocation.CLGeocoder.alloc().init().reverseGeocodeLocation_completionHandler_(location, completed)
+        except Exception:  # noqa: BLE001 - naming is optional; the forecast goes ahead without it
+            done.set()
+
+    if Foundation.NSThread.isMainThread():
+        start()
+        deadline = time.monotonic() + timeout
+        while not done.is_set() and time.monotonic() < deadline:
+            Foundation.NSRunLoop.currentRunLoop().runMode_beforeDate_(
+                Foundation.NSDefaultRunLoopMode, Foundation.NSDate.dateWithTimeIntervalSinceNow_(_RUNLOOP_SLICE_S))
+    else:
+        _on_main_thread(start)
+        done.wait(timeout)
+    return found[0] if found and done.is_set() else ""

@@ -29,6 +29,9 @@ class Rect:
         return (self.valid and other.valid and self.x <= other.x + slop and self.y <= other.y + slop
                 and self.right >= other.right - slop and self.top >= other.top - slop)
 
+    def matches(self, other: "Rect") -> bool:
+        return self.covers(other, slop=1) and other.covers(self, slop=1)
+
 
 @dataclass(frozen=True, slots=True)
 class Placement:

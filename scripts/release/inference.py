@@ -11,7 +11,7 @@ def inference(output: str) -> None:
 
     from luma.ai.chat import local_chat_reply
     from luma.ai.mlx_backend import MLXBackend
-    from luma.ai.model_catalog import QUALITY
+    from luma.ai.model_catalog import BALANCED
     from luma.models import WHISPER, installed_model
     results = {}
     try:
@@ -22,7 +22,7 @@ def inference(output: str) -> None:
         logging.getLogger(__name__).debug("Whisper inference probe failed", exc_info=True)
         results["whisper_error"] = f"{type(error).__name__}: {error}"
     try:
-        backend = MLXBackend(QUALITY.config(QUALITY.default_context))
+        backend = MLXBackend(BALANCED.config(BALANCED.default_context))
         try:
             reply = local_chat_reply("What is the capital of Germany? Answer with only the city name.", [], backend)
             results["qwen_reply"] = reply

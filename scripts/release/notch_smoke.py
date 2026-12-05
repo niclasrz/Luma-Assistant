@@ -1,12 +1,16 @@
 """Exercise the real AppKit pill and save only the visible Luma-owned view."""
 
 import os
+import shutil
+import tempfile
 import time
+from functools import partial
 from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
+from PySide6.QtCore import QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -16,7 +20,6 @@ from luma.gui.notch_geometry import Rect
 from luma.gui.status_pill import (
     PILL_ENABLED,
     PILL_PUBLIC_RESULTS,
-    PILL_WITHOUT_NOTCH,
     Status,
 )
 
@@ -38,13 +41,22 @@ def _save_native_view(panel, path: Path) -> bool:
     return bool(data is not None and data.writeToFile_atomically_(str(path), True))
 
 
+def _onscreen_window(panel):
+    if panel is None or not panel.isVisible():
+        return None
+    quartz = import_module("Quartz")
+    windows = quartz.CGWindowListCopyWindowInfo(quartz.kCGWindowListOptionIncludingWindow, panel.windowNumber())
+    return next((item for item in windows or () if item.get(quartz.kCGWindowIsOnscreen)
+                 and item.get(quartz.kCGWindowAlpha, 0.0) > 0.9), None)
+
+
 def macos_notch_smoke(window: "LumaWindow", center: "CommandCenter") -> dict[str, bool]:
     appkit = import_module("AppKit")
     from luma.gui.macos_notch import LumaIslandView, MacNotch, _rect
     from luma.gui.notch_geometry import ISLAND_BODY
 
-    results = {"notch_opt_in": window._notch is None}
-    center._save_overlay_option(PILL_WITHOUT_NOTCH, True)
+    # The island is on by default; it can be switched off in Settings.
+    results = {"notch_on_by_default": window._notch is not None}
     center._save_overlay_option(PILL_ENABLED, True)
     pill = window._notch
     assert pill is not None and isinstance(pill.renderer, MacNotch)
@@ -58,7 +70,7 @@ def macos_notch_smoke(window: "LumaWindow", center: "CommandCenter") -> dict[str
     def shown(expected: str, screenshot: str | None = None) -> bool:
         QTest.qWait(320)  # The island animates its frame for about 0.24 s.
         panel, label = renderer._panel, renderer._label
-        displayed = bool(panel is not None and panel.isVisible() and label is not None and label.stringValue() == expected)
+        displayed = bool(_onscreen_window(panel) and label is not None and label.stringValue() == expected)
         if displayed and folder is not None and screenshot is not None:
             displayed = _save_native_view(panel, folder / f"notch-{screenshot}.png")
         return displayed
@@ -121,9 +133,12 @@ def macos_notch_smoke(window: "LumaWindow", center: "CommandCenter") -> dict[str
     center._save_overlay_option(PILL_PUBLIC_RESULTS, True)
     center.chat.response_started.emit()
     center.chat.result_presented.emit(None, public_answer)
+    # The island grows to three lines at most; a longer answer ends with an ellipsis.
+    preview = detail_text()
     results["notch_expanded_text"] = (
         shown("Answer ready", "11-expanded-text") and _rect(panel.frame()).height > compact_height
-        and detail_text() == public_answer
+        and (preview == public_answer or (preview.endswith("…") and public_answer.startswith(preview[:-1])))
+        and len(preview) > 80
     )
     center._save_overlay_option(PILL_PUBLIC_RESULTS, False)
     results["notch_revokes_text_preview"] = shown("Answer ready") and detail_text() == ""
@@ -233,11 +248,25 @@ def macos_notch_smoke(window: "LumaWindow", center: "CommandCenter") -> dict[str
             and _rect(cover.frame()).covers(Rect(visible.x, visible.y, visible.width, visible.height))
             and not panel.isVisible()
         )
-        voice.voice_cancelled.emit()
     finally:
         cover.orderOut_(None)
         cover.close()
         QTest.qWait(170)
+    results["notch_restores_active_after_borderless_fullscreen"] = shown("Listening")
+    voice.voice_cancelled.emit()
+
+    ordinary = appkit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
+        screen.visibleFrame(), appkit.NSWindowStyleMaskBorderless, appkit.NSBackingStoreBuffered, False,
+    )
+    ordinary.setReleasedWhenClosed_(False)
+    try:
+        ordinary.orderFrontRegardless()
+        voice.listening_started.emit()
+        results["notch_visible_over_maximized_window"] = shown("Listening")
+        voice.voice_cancelled.emit()
+    finally:
+        ordinary.orderOut_(None)
+        ordinary.close()
 
     if os.environ.get("LUMA_SMOKE_NOTCH_SPACES") == "1":
         fixture = QWidget()
@@ -262,9 +291,13 @@ def macos_notch_smoke(window: "LumaWindow", center: "CommandCenter") -> dict[str
 
     voice.listening_started.emit()
     results["notch_returns_after_fullscreen"] = shown("Listening")
+    voice.voice_cancelled.emit()
+    results.update(_approval_round_trip(window, renderer))
+    results.update(_calendar_round_trip(window, renderer))
     window.feedback.settings.setValue("feedback/quiet", True)
     window.feedback.settings_changed()
-    results["notch_quiet_releases_window"] = window._notch is None and not panel.isVisible()
+    # Quiet mode mutes sounds only; the island keeps showing what Luma is doing.
+    results["notch_stays_in_quiet_mode"] = window._notch is pill
     window.feedback.settings.setValue("feedback/quiet", False)
     window.feedback.settings_changed()
     center._save_overlay_option(PILL_ENABLED, False)
@@ -272,4 +305,178 @@ def macos_notch_smoke(window: "LumaWindow", center: "CommandCenter") -> dict[str
     center._save_overlay_option(PILL_ENABLED, True)
     voice.listening_started.emit()
     results["notch_enabled_before_shutdown"] = window._notch is not None
+    if os.environ.get("LUMA_SMOKE_ISLAND_REQUESTS") == "1":
+        from island_requests_smoke import exercise_requests
+
+        results.update(exercise_requests(window, center, folder))
+    return results
+
+
+def _until(renderer, title: str, actions: tuple[str, ...], timeout: float = 15.0) -> bool:
+    """Wait until the island shows this title and these buttons, and is on screen."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        label = renderer._label
+        if label is not None and label.stringValue() == title and renderer._button_titles == actions:
+            QTest.qWait(320)
+            return bool(renderer._panel is not None and renderer._panel.isVisible())
+        QTest.qWait(40)
+    return False
+
+
+def _press(renderer, title: str) -> bool:
+    # A real NSButton click, routed through AppKit's target and action.
+    button = next((button for button in renderer._buttons if str(button.title()) == title), None)
+    if button is None:
+        return False
+    button.performClick_(None)
+    return True
+
+
+def _approval_round_trip(window: "LumaWindow", renderer) -> dict[str, bool]:
+    """Organize a disposable Desktop through the island's own buttons: ask, approve, then undo."""
+    from luma.gui import desktop_organizer
+
+    home = Path(tempfile.mkdtemp(prefix="luma-island-smoke-")).resolve()
+    desktop = home / "Desktop"
+    desktop.mkdir()
+    names = {"report.pdf": "Documents", "Screenshot 2026-11-27 at 18.06.35.png": "Screenshots"}
+    past = time.time() - 600
+    for name in names:
+        (desktop / name).write_bytes(b"synthetic")
+        os.utime(desktop / name, (past, past))
+    results: dict[str, bool] = {}
+    original = window._organizer
+    try:
+        window._organizer = None
+        with patch.object(desktop_organizer, "DesktopOrganizer", partial(desktop_organizer.DesktopOrganizer, home=home)):
+            window._organize_desktop()
+        panel = renderer._panel
+        asked = _until(renderer, "Organize your Desktop?", ("Approve", "Review", "Cancel"))
+        results["island_asks_before_organizing"] = (
+            asked and all((desktop / name).is_file() for name in names)
+            and panel is not None and not panel.ignoresMouseEvents()
+            and renderer._detail is not None and "Move 2 files into 2 folders" in str(renderer._detail.stringValue())
+        )
+        approved = _press(renderer, "Approve") and _until(renderer, "Desktop organized", ("Undo", "Done"))
+        results["island_approve_moves_files"] = approved and all(
+            (desktop / folder / name).is_file() and not (desktop / name).exists() for name, folder in names.items()
+        )
+        undone = _press(renderer, "Undo") and _until(renderer, "Undone", ())
+        results["island_undo_restores_files"] = undone and all((desktop / name).is_file() for name in names)
+        results["island_releases_clicks_after_question"] = panel is not None and panel.ignoresMouseEvents()
+    finally:
+        if window._organizer is not None:
+            window._organizer.cancel()
+        window._organizer = original
+        shutil.rmtree(home, ignore_errors=True)
+    return results
+
+
+def _calendar_round_trip(window: "LumaWindow", renderer) -> dict[str, bool]:
+    """Answer and add events through the real router and island, with a stand-in calendar.
+
+    The stand-in keeps the user's own calendars untouched: nothing is read from or written to them.
+    """
+    from datetime import datetime, timedelta
+
+    from luma.agenda import sources
+    from luma.core import controller
+    from luma.integrations.google_calendar import Event
+
+    results: dict[str, bool] = {}
+    try:
+        kit = import_module("EventKit")
+        status = kit.EKEventStore.authorizationStatusForEntityType_(kit.EKEntityTypeEvent)
+        results["eventkit_bundled"] = int(status) in range(5)
+    except (ImportError, AttributeError):
+        results["eventkit_bundled"] = False
+
+    today = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+
+    def events(start, end, stop):
+        return (Event("1", "smoke", "Smoke standup", today + timedelta(hours=9), today + timedelta(hours=9, minutes=30),
+                      "", False, False),)
+
+    with patch.object(controller, "calendar_events", events):
+        answer = controller.process_command("what's up today")
+    results["calendar_answers_today"] = answer.splitlines()[0].startswith("Today, ") and (
+        "09:00–09:30 Smoke standup" in answer)
+
+    calls: list[tuple[str, ...]] = []
+
+    def add(draft, stop, *, kind):
+        calls.append(("add", draft.title, draft.start.isoformat(timespec="minutes") if draft.start else "", kind))
+        return sources.Saved("mac", "Smoke calendar", "smoke-1")
+
+    def undo(saved, title, stop):
+        calls.append(("undo", saved.identifier, title))
+
+    def propose(text: str) -> str:
+        tools: list[str] = []
+        with patch.object(controller, "calendar_target", lambda stop: sources.Target("mac", "Smoke calendar")):
+            reply = controller.process_command(text, on_tool_opened=tools.append)
+        for tool in tools:
+            window._on_tool_requested(tool)
+        return reply
+
+    # The island asks. A dialog here would mean the island refused the question; decline it and report.
+    dialogs: list[str] = []
+
+    def decline_dialog() -> None:
+        dialog = QApplication.activeModalWidget()
+        if dialog is not None:
+            dialogs.append(dialog.windowTitle())
+            dialog.close()
+
+    watcher = QTimer()
+    watcher.timeout.connect(decline_dialog)
+    watcher.start(100)
+    original = window._agenda
+    try:
+        window._agenda = None
+        writer = window._agenda_writer()
+        writer._add, writer._undo = add, undo
+        reply = propose("Luma, add dentist tomorrow at 3pm")
+        panel = renderer._panel
+        asked = _until(renderer, "Add to Calendar?", ("Add", "Cancel"))
+        detail = str(renderer._detail.stringValue()) if renderer._detail is not None else ""
+        results["island_asks_before_adding_event"] = (
+            asked and not calls and reply.startswith("Add “Dentist” on ") and "Dentist" in detail
+            and "15:00–16:00" in detail and panel is not None and not panel.ignoresMouseEvents()
+        )
+        added = _press(renderer, "Add") and _until(renderer, "Added to Calendar", ("Undo", "Done"))
+        results["island_add_saves_event"] = added and calls == [("add", "Dentist", "15:00", "mac")]
+        removed = _press(renderer, "Undo") and _until(renderer, "Removed", ())
+        results["island_undo_removes_event"] = removed and calls[1:] == [("undo", "smoke-1", "Dentist")]
+        propose("schedule a meeting with Anna on Friday at 10")
+        cancelled = _until(renderer, "Add to Calendar?", ("Add", "Cancel")) and _press(renderer, "Cancel")
+        QTest.qWait(400)
+        results["island_cancel_adds_nothing"] = cancelled and len(calls) == 2 and writer.pending is None
+        # A reply in words answers the same question through the router: “yes”, then “undo”, then “no”.
+        propose("add dentist tomorrow at 4pm")
+        asked = _until(renderer, "Add to Calendar?", ("Add", "Cancel"))
+        said = propose("Yes.")
+        added = asked and said == "Adding “Dentist” to your calendar." and _until(
+            renderer, "Added to Calendar", ("Undo", "Done"))
+        results["island_spoken_yes_adds_event"] = added and calls[2:] == [("add", "Dentist", "16:00", "mac")]
+        said = propose("undo")
+        removed = said == "Removing “Dentist” from your calendar." and _until(renderer, "Removed", ())
+        results["island_spoken_undo_removes_event"] = removed and calls[3:] == [("undo", "smoke-1", "Dentist")]
+        propose("add lunch with Max tomorrow at 12")
+        asked = _until(renderer, "Add to Calendar?", ("Add", "Cancel"))
+        said = propose("Nein danke")
+        QTest.qWait(400)
+        # The island keeps its last buttons while it fades, so ask the island whether a question is still open.
+        pill = window._notch
+        results["island_spoken_no_adds_nothing"] = (
+            asked and said == "Okay, nichts eingetragen." and len(calls) == 4 and writer.pending is None
+            and window._event_question == "" and pill is not None and "approval" not in pill._active)
+        results["island_releases_clicks_after_event"] = panel is not None and panel.ignoresMouseEvents()
+        results["calendar_asked_without_dialogs"] = not dialogs
+    finally:
+        watcher.stop()
+        if window._agenda is not None:
+            window._agenda.cancel()
+        window._agenda = original
     return results

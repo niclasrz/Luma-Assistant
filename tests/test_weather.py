@@ -235,9 +235,8 @@ def test_invalid_longitude_raises_before_fetch(monkeypatch):
         provider.get_weather(52.52, 181.0)
 
 def test_named_forecast_sends_only_explicit_city_and_uses_local_timestamp(monkeypatch):
-    forecast = _valid_response()
-    forecast["current"] = {"time": "2026-10-02T14:30", "temperature_2m": 15.4, "weather_code": 1}
     calls = []
+
     def stop():
         return False
 
@@ -245,17 +244,22 @@ def test_named_forecast_sends_only_explicit_city_and_uses_local_timestamp(monkey
         url = urlsplit(url)
         calls.append((url.hostname, parse_qs(url.query), options))
         if url.hostname == "geocoding-api.open-meteo.com":
-            return {"results": [{"name": "Zürich", "country": "Switzerland", "country_code": "CH",
+            return {"results": [{"id": 1, "name": "Zürich", "country": "Switzerland", "country_code": "CH",
                                  "feature_code": "PPLA", "latitude": 47.378, "longitude": 8.539}]}
-        return forecast
+        return {"timezone": "Europe/Zurich", "utc_offset_seconds": 3600,
+                "current": {"time": "2026-10-02T14:30", "temperature_2m": 15.4, "weather_code": 1},
+                "daily": {**_valid_response()["daily"], "precipitation_sum": [0, 0, 1.5],
+                          "wind_speed_10m_max": [5, 6, 7], "wind_gusts_10m_max": [9, 10, 11]}}
 
     monkeypatch.setattr("luma.weather.open_meteo.fetch_json", fetch)
-    result = OpenMeteoProvider(stop_requested=stop).get_named_forecast("Zürich, Switzerland")
-    assert result.location == "Zürich, Switzerland"
-    assert result.current_c == 15.4
-    assert result.current_time is not None and result.current_time.isoformat() == "2026-10-02T14:30:00"
-    assert calls[0][1]["name"] == ["Zürich"]
-    assert calls[1][1]["latitude"] == ["47.38"] and calls[1][1]["longitude"] == ["8.54"]
+    provider = OpenMeteoProvider(stop_requested=stop)
+    place = provider.geocode("Zürich, Switzerland")
+    forecast = provider.forecast(place)
+    assert place.label == "Zürich, Switzerland"
+    assert forecast.current is not None and forecast.current.temperature_c == 15.4
+    assert forecast.current.time.isoformat() == "2026-10-02T14:30:00"
+    assert [call[1]["name"] for call in calls[:2]] == [["Zürich"], ["Zürich"]]
+    assert calls[2][1]["latitude"] == ["47.38"] and calls[2][1]["longitude"] == ["8.54"]
     assert all(options["stop"] is stop and options["follow"] is False for _, _, options in calls)
 
 
@@ -265,12 +269,12 @@ def test_named_forecast_reports_ambiguity_without_requesting_forecast(monkeypatc
     def fetch(url):
         urls.append(url)
         return {"results": [
-            {"name": "Springfield", "feature_code": "PPL", "admin1": "Illinois"},
-            {"name": "Springfield", "feature_code": "PPL", "admin1": "Missouri"},
+            {"id": 1, "name": "Springfield", "feature_code": "PPL", "admin1": "Illinois"},
+            {"id": 2, "name": "Springfield", "feature_code": "PPL", "admin1": "Missouri"},
         ]}
 
     provider = OpenMeteoProvider()
     monkeypatch.setattr(provider, "_fetch", fetch)
-    with pytest.raises(WeatherError, match="Several cities match"):
-        provider.get_named_forecast("Springfield")
-    assert len(urls) == 1
+    with pytest.raises(WeatherError, match="Several places are called Springfield"):
+        provider.geocode("Springfield")
+    assert len(urls) == 2 and all("geocoding-api" in url for url in urls)

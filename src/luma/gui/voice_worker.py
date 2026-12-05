@@ -3,6 +3,7 @@
 import logging
 import re
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 from threading import Event
 
@@ -18,8 +19,12 @@ from luma.core.presentation import ResultCard
 from luma.knowledge import Citation, current_answer
 from luma.nlu.router import route_command
 from luma.paths import application_settings, database_path
-from luma.search.matcher import AmbiguousFiles, can_open_indexed
+from luma.search.matcher import AmbiguousFiles, can_open_indexed, describe_opened
 from luma.web.search import Need, plan_lookup, refers_back
+
+# After asking, Luma listens this long for a spoken answer; a shorter pause than usual ends it.
+ANSWER_SECONDS = 6.0
+ANSWER_PAUSE = 0.9
 
 
 def _strip_wake_prefix(text: str) -> str:
@@ -38,6 +43,20 @@ def _is_question(text: str) -> bool:
     ) is not None
 
 
+# Phrases speech recognition produces from silence or background sound.
+_NOISE = re.compile(
+    r"(?:thank you(?: (?:so|very) much)?(?: for watching)?|thanks(?: for watching)?|bye(?: bye)?|you|okay|ok|"
+    r"(?:subtitles|untertitel)\b.*|vielen dank(?: fürs zuschauen)?|danke|tschüss|\W*(?:music|musik|applause|silence)\W*)",
+    re.IGNORECASE,
+)
+
+
+def _worth_answering(text: str) -> bool:
+    """A request Luma has no command for still gets an answer, unless it is recognition noise."""
+    words = re.findall(r"\w+", text)
+    return len(words) >= 2 and not _NOISE.fullmatch(text.strip(" .,!?…")) or _is_question(text)
+
+
 class VoiceWorker(QThread):
     files_ready = Signal(object)
     file_opened = Signal(object, object)
@@ -48,17 +67,23 @@ class VoiceWorker(QThread):
     progress = Signal(str, int)
     result_ready = Signal(str)
     error_occurred = Signal(str)
+    # Listening for an answer ended without one: silence, or speech that wasn't an answer.
+    answer_ended = Signal()
 
     def __init__(
         self, microphone_name: str | None = None, *,
         selection_context: object | None = None, audio: np.ndarray | None = None,
         push_to_talk: bool = False, language: str | None = None,
+        answer: Callable[[str], bool] | None = None,
     ) -> None:
         super().__init__()
         self.microphone_name = microphone_name
         self.selection_context = selection_context
         self.audio = audio
         self.language = language
+        # Only a reply this accepts is carried out, such as “yes” to the island's question.
+        self.answer = answer
+        self.answered = False
         self.citation: Citation | None = None
         self.result_card: ResultCard | None = None
         self.public_preview = False
@@ -80,7 +105,54 @@ class VoiceWorker(QThread):
     def _set_result_card(self, card: ResultCard) -> None:
         self.result_card = card
 
+    def _transcribe(self, audio: np.ndarray) -> str:
+        if self.language is not None:
+            return transcribe_audio(audio, language=self.language)
+        try:
+            return transcribe_audio(audio)
+        except ValueError:
+            return transcribe_audio(audio, language="de")
+
+    def _listen_for_answer(self, accept: Callable[[str], bool]) -> None:
+        """Hear one short reply to the question Luma just asked. Anything else is dropped unheard."""
+        try:
+            audio = record_audio(
+                device_name=self.microphone_name, stop_requested=self.isInterruptionRequested,
+                silence_duration=ANSWER_PAUSE, max_duration=ANSWER_SECONDS,
+            )
+            if self.isInterruptionRequested():
+                return
+            transcript = _strip_wake_prefix(self._transcribe(audio))
+            # The question may have closed while Luma transcribed; the router then sees no answer.
+            if (self.isInterruptionRequested() or not accept(transcript)
+                    or route_command(transcript).intent is not Intent.ANSWER_EVENT):
+                if not self.isInterruptionRequested():
+                    self.answer_ended.emit()
+                return
+            self.answered = True
+            self.transcript_ready.emit(transcript)
+            outcome: list[bool] = []
+            response = process_command(
+                transcript, source="voice", on_tool_opened=self.tool_requested.emit,
+                stop_requested=self.isInterruptionRequested, on_outcome=outcome.append,
+            )
+            if not self.isInterruptionRequested():
+                (self.error_occurred if outcome == [False] else self.result_ready).emit(response)
+        except InterruptedError:
+            return
+        except Exception as error:
+            # No speech before the window closed, or the microphone stopped. Nothing was asked of Luma.
+            logging.getLogger(__name__).debug("Listening for an answer ended", exc_info=True)
+            if not self.isInterruptionRequested():
+                if self.answered:
+                    self.error_occurred.emit(str(error))
+                else:
+                    self.answer_ended.emit()
+
     def run(self) -> None:
+        if self.answer is not None:
+            self._listen_for_answer(self.answer)
+            return
         try:
             audio = self.audio if self.audio is not None else record_audio(
                 device_name=self.microphone_name,
@@ -137,8 +209,19 @@ class VoiceWorker(QThread):
             public = plan.need not in (Need.LOCAL, Need.SECRET)
             if intent is Intent.WEATHER:
                 self.progress.emit("weather", 0)
+            elif intent is Intent.INDEX_FILES:
+                self.progress.emit("indexing", 0)
+            elif intent is Intent.MARKET_QUOTE:
+                self.progress.emit("quote", 0)
+            elif intent in (Intent.OPEN_FILE, Intent.SEARCH_FILES):
+                self.progress.emit("searching-files", 0)
+            elif intent in (Intent.AGENDA, Intent.ADD_EVENT):
+                self.progress.emit("calendar", 0)
             if intent is Intent.UNKNOWN and public:
-                lookup = current_answer(transcript, enabled=online, stop_requested=self.isInterruptionRequested)
+                lookup = current_answer(
+                    transcript, enabled=online, stop_requested=self.isInterruptionRequested,
+                    on_lookup=lambda: self.progress.emit("searching", 0),
+                )
                 if lookup is not None:
                     if not self.isInterruptionRequested():
                         self.citation = lookup.citation
@@ -151,7 +234,7 @@ class VoiceWorker(QThread):
                 on_outcome=outcome.append, on_card=self._set_result_card, on_source=self._remember_source,
             )
             if outcome == [False] and response == "Unknown command." and (
-                _is_question(transcript) or plan.online or refers_back(transcript)
+                _worth_answering(transcript) or plan.online or refers_back(transcript)
             ):
                 response = local_chat_reply(
                     transcript, (), online=online, stop_requested=self.isInterruptionRequested,
@@ -196,4 +279,4 @@ class FileOpenWorker(QThread):
             error = str(exc)
         if error is None:
             self.opened.emit(self.path)
-        self.result_ready.emit(error or f"Opened file: {self.path}")
+        self.result_ready.emit(error or describe_opened(self.path))

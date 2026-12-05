@@ -57,6 +57,7 @@ from luma.memory.conversations import MAX_MESSAGE_LENGTH, ConversationStore, Mes
 from luma.memory.personal import PersonalMemory
 from luma.nlu.router import route_command
 from luma.paths import application_settings
+from luma.search.matcher import AmbiguousFiles
 from luma.web.search import Need, plan_lookup, refers_back
 
 
@@ -66,6 +67,8 @@ class LocalChatWorker(QThread):
     model_notice = Signal(str)
     progress = Signal(str, int)
     failed = Signal(str)
+    files_ready = Signal(object)
+    tool_requested = Signal(str)
 
     def __init__(
         self, question: str, history: tuple[Message, ...], parent: QWidget, *,
@@ -80,6 +83,7 @@ class LocalChatWorker(QThread):
         self.sources: tuple[Citation, ...] = ()
         self.result_card: ResultCard | None = None
         self.public_preview = False
+        self.result_success = True
 
     def _set_citation(self, citation: Citation) -> None:
         self.citation = citation
@@ -105,16 +109,35 @@ class LocalChatWorker(QThread):
 
         try:
             intent = route_command(self.question).intent
-            if intent in {Intent.OPEN_FILE, Intent.CALCULATE, Intent.WEATHER}:
+            if intent in {Intent.OPEN_FILE, Intent.CALCULATE, Intent.WEATHER, Intent.INDEX_FILES, Intent.MARKET_QUOTE,
+                          Intent.AGENDA, Intent.ADD_EVENT, Intent.ANSWER_EVENT}:
                 if intent is Intent.WEATHER:
                     self.progress.emit("weather", 0)
+                elif intent in (Intent.AGENDA, Intent.ADD_EVENT):
+                    self.progress.emit("calendar", 0)
+                elif intent is Intent.INDEX_FILES:
+                    self.progress.emit("indexing", 0)
+                elif intent is Intent.OPEN_FILE:
+                    self.progress.emit("searching-files", 0)
+                elif intent is Intent.MARKET_QUOTE:
+                    self.progress.emit("quote", 0)
                 outcomes: list[bool] = []
-                answer = process_command(
-                    self.question, source="chat" if intent is Intent.WEATHER else "text",
-                    stop_requested=self.isInterruptionRequested,
-                    on_card=self._set_result_card, on_outcome=outcomes.append, on_source=self._set_citation,
-                )
-                if outcomes == [False] and intent is Intent.WEATHER:
+                try:
+                    answer = process_command(
+                        self.question, source="chat" if intent in {Intent.WEATHER, Intent.OPEN_FILE} else "text",
+                        on_tool_opened=self.tool_requested.emit
+                        if intent in (Intent.INDEX_FILES, Intent.AGENDA, Intent.ADD_EVENT, Intent.ANSWER_EVENT) else None,
+                        stop_requested=self.isInterruptionRequested,
+                        on_card=self._set_result_card, on_outcome=outcomes.append, on_source=self._set_citation,
+                    )
+                except AmbiguousFiles as choice:
+                    # Several plausible files: choose in the same picker that voice requests use.
+                    self.files_ready.emit(choice.search)
+                    count = len(choice.search.matches)
+                    label = f" match “{choice.search.label}”" if choice.search.label else " match"
+                    answer = f"{count} files{label}. Choose one in the file picker."
+                self.result_success = outcomes != [False]
+                if outcomes == [False] and intent in (Intent.WEATHER, Intent.AGENDA):
                     if not self.isInterruptionRequested():
                         self.failed.emit(answer)
                     return
@@ -159,6 +182,7 @@ class ChatPanel(QWidget):
     result_presented = Signal(object, str)
     activity = Signal(str, int)
     recover_file = Signal()
+    files_requested = Signal(object)
     talk_pressed = Signal()
     talk_released = Signal()
     reading_changed = Signal()
@@ -205,7 +229,8 @@ class ChatPanel(QWidget):
         self.online_lookup = QCheckBox("Online lookup")
         self.online_lookup.setToolTip(
             "Fetch public data from the World Bank, ECB, Python.org and the Swiss Federal Administration. "
-            "Your messages and conversation history stay on this computer."
+            "Your messages and conversation history stay on this computer. Weather requests always contact "
+            "Open-Meteo with only the place or approximate coordinates."
         )
         self.online_lookup.setAccessibleDescription(self.online_lookup.toolTip())
         self.online_lookup.setChecked(self.settings.value("online_knowledge_enabled", False, type=bool) is True)
@@ -526,20 +551,29 @@ class ChatPanel(QWidget):
         if len(text) > MAX_MESSAGE_LENGTH:
             self._error(f"Use at most {MAX_MESSAGE_LENGTH:,} characters per message.")
             return
+        self.response_started.emit()
         intent = route_command(text).intent
+        outcomes: list[bool] = []
         if intent is Intent.SCHEDULE:
-            result = process_command(text, confirm_schedule=self._confirm_schedule)
+            result = process_command(text, confirm_schedule=self._confirm_schedule, on_outcome=outcomes.append)
             self.show_orb_result(result, recoverable=False, heading="Scheduled tasks")
             self.status.clear()
             self.question.clear()
+            self.response_completed.emit(outcomes == [True])
             return
         if self.open_tool is not None and intent in (
             Intent.OPEN_CONVERTER, Intent.OPEN_CALENDAR, Intent.CLIPBOARD_HEIC,
             Intent.CLIPBOARD_SEARCH, Intent.CLIPBOARD_PAUSE, Intent.CLIPBOARD_RESUME, Intent.SCREEN, Intent.WINDOW,
             Intent.DIAGNOSTICS, Intent.MAINTENANCE, Intent.SELECTED_SUMMARY, Intent.CONVERT, Intent.SEARCH_FILES,
         ):
-            self.status.setText(process_command(text, on_tool_opened=self.open_tool))
+            self.status.setText(process_command(
+                text, on_tool_opened=self.open_tool, on_outcome=outcomes.append,
+                on_card=lambda card: self.result_presented.emit(card, ""),
+            ))
             self.question.clear()
+            if outcomes == [True] and intent is Intent.SEARCH_FILES:
+                self.activity.emit("handoff", 0)
+            self.response_completed.emit(outcomes == [True])
             return
         try:
             history = ()
@@ -572,14 +606,20 @@ class ChatPanel(QWidget):
         self.search.setEnabled(False)
         self.conversations.setEnabled(False)
         worker.text_ready.connect(self._stream_text)
+        worker.files_ready.connect(self.files_requested)
+        worker.tool_requested.connect(self._worker_tool)
         worker.model_notice.connect(self._show_model_notice)
         worker.progress.connect(self._show_progress)
         worker.answer_ready.connect(self._answer)
-        self.response_started.emit()
+        self.activity.emit("processing", 0)
         worker.failed.connect(self._error)
         worker.finished.connect(self._finished)
         worker.finished.connect(worker.deleteLater)
         worker.start()
+
+    def _worker_tool(self, tool: str) -> None:
+        if self.open_tool is not None:
+            self.open_tool(tool)
 
     def _confirm_schedule(self, summary: str) -> bool:
         dialog = QMessageBox(self)
@@ -631,9 +671,10 @@ class ChatPanel(QWidget):
             self._error("The answer could not be saved to the conversation.")
             return
         self._show_messages()
-        if self.worker is not None:
+        success = self.worker is None or self.worker.result_success
+        if self.worker is not None and success:
             self.result_presented.emit(self.worker.result_card, answer if self.worker.public_preview else "")
-        self.response_completed.emit(True)
+        self.response_completed.emit(success)
 
     def _error(self, message: str) -> None:
         if not self._cancel_requested:

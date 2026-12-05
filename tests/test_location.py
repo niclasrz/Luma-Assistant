@@ -24,6 +24,7 @@ from luma.location.macos import (
     kCLAuthorizationStatusRestricted,
     kCLLocationAccuracyKilometer,
 )
+from luma.location.models import Location
 from luma.location.provider import LocationError
 
 kCLAuthorizationStatusAuthorizedAlways: int = CoreLocation.kCLAuthorizationStatusAuthorizedAlways
@@ -122,8 +123,13 @@ def _install_fake_manager(
     """
 
     class _Factory:
+        services_enabled = True
+
         def alloc(self):
             return self
+
+        def locationServicesEnabled(self):
+            return self.services_enabled
 
         def init(self):
             return fake_manager
@@ -344,3 +350,156 @@ def test_cleanup_releases_manager_and_delegate(monkeypatch):
     assert provider._manager is None
     assert provider._delegate is None
     assert fake_manager.delegate is None
+
+def test_unanswered_permission_prompt_is_reported_as_undetermined(monkeypatch):
+    fake_manager = FakeLocationManager(authorization_status=kCLAuthorizationStatusNotDetermined)
+    _install_fake_manager(monkeypatch, fake_manager)
+    with pytest.raises(LocationError) as failure:
+        MacOSLocationProvider(timeout=0.2).get_location()
+    assert failure.value.kind == "undetermined"
+    assert fake_manager.request_location_calls == 0
+
+
+def test_denied_and_disabled_carry_their_kind(monkeypatch):
+    fake_manager = FakeLocationManager(authorization_status=kCLAuthorizationStatusDenied)
+    _install_fake_manager(monkeypatch, fake_manager)
+    with pytest.raises(LocationError) as failure:
+        MacOSLocationProvider(timeout=0.2).get_location()
+    assert failure.value.kind == "denied"
+    from luma.location import macos
+
+    monkeypatch.setattr(macos.CLLocationManager, "services_enabled", False)
+    with pytest.raises(LocationError) as failure:
+        MacOSLocationProvider(timeout=0.2).get_location()
+    assert failure.value.kind == "disabled"
+
+
+@pytest.fixture(autouse=True)
+def _no_pending_prompt(monkeypatch):
+    from luma.location import macos
+
+    monkeypatch.setattr(macos, "_prompt_asked_at", None)
+    # Naming the town asks Apple's geocoder over the network; these tests stay offline.
+    monkeypatch.setattr(macos, "locality_name", lambda latitude, longitude: "")
+
+
+def _from_worker_while_main_runs(provider: MacOSLocationProvider) -> "Location | LocationError":
+    """Call get_location on a worker thread while this (main) thread runs its run loop, as Qt does."""
+    import threading
+    import time
+
+    from luma.location.macos import Foundation
+
+    outcome: list[Location | LocationError] = []
+    worker = threading.Thread(target=lambda: outcome.append(_attempt(provider)), name="LumaWorker")
+    worker.start()
+    deadline = time.monotonic() + 5
+    while worker.is_alive() and time.monotonic() < deadline:
+        Foundation.NSRunLoop.currentRunLoop().runMode_beforeDate_(
+            Foundation.NSDefaultRunLoopMode, Foundation.NSDate.dateWithTimeIntervalSinceNow_(0.02))
+    worker.join(1)
+    # Let the cleanup the worker queued run as well.
+    for _ in range(5):
+        Foundation.NSRunLoop.currentRunLoop().runMode_beforeDate_(
+            Foundation.NSDefaultRunLoopMode, Foundation.NSDate.dateWithTimeIntervalSinceNow_(0.02))
+    return outcome[0]
+
+
+def _attempt(provider: MacOSLocationProvider) -> "Location | LocationError":
+    try:
+        return provider.get_location()
+    except LocationError as error:
+        return error
+
+
+class _ThreadRecordingManager(FakeLocationManager):
+    def __init__(self, authorization_status: int) -> None:
+        super().__init__(authorization_status)
+        self.threads: list[str] = []
+
+    def _record(self) -> None:
+        import threading
+
+        self.threads.append(threading.current_thread().name)
+
+    def setDelegate_(self, delegate) -> None:
+        self._record()
+        super().setDelegate_(delegate)
+
+    def requestWhenInUseAuthorization(self) -> None:
+        self._record()
+        super().requestWhenInUseAuthorization()
+
+    def requestLocation(self) -> None:
+        self._record()
+        super().requestLocation()
+
+
+def test_worker_requests_run_core_location_on_the_main_thread(monkeypatch):
+    # Root cause of the never-shown permission prompt: weather runs on a Qt worker thread,
+    # and a manager created there has no run loop for its prompt or delegate callbacks.
+    import threading
+
+    fake_manager = _ThreadRecordingManager(kCLAuthorizationStatusNotDetermined)
+
+    def on_request_when_in_use(manager):
+        manager.authorization_status = kCLAuthorizationStatusAuthorizedAlways
+        manager.delegate.locationManagerDidChangeAuthorization_(manager)
+
+    def on_request_location(manager):
+        manager.delegate.locationManager_didUpdateLocations_(manager, [_FakeLocation(47.37, 8.54)])
+
+    fake_manager.on_request_when_in_use = on_request_when_in_use
+    fake_manager.on_request_location = on_request_location
+    _install_fake_manager(monkeypatch, fake_manager)
+
+    provider = MacOSLocationProvider(timeout=2.0)
+    result = _from_worker_while_main_runs(provider)
+
+    assert not isinstance(result, LocationError), result
+    assert (result.latitude, result.longitude) == (47.37, 8.54)
+    main = threading.main_thread().name
+    assert fake_manager.threads and set(fake_manager.threads) == {main}
+    assert fake_manager.request_when_in_use_calls == 1 and fake_manager.request_location_calls == 1
+    assert fake_manager.delegate is None and provider._manager is None
+
+
+def test_worker_reports_denied_permission_without_waiting(monkeypatch):
+    import time
+
+    fake_manager = _ThreadRecordingManager(kCLAuthorizationStatusDenied)
+    _install_fake_manager(monkeypatch, fake_manager)
+    began = time.monotonic()
+    result = _from_worker_while_main_runs(MacOSLocationProvider(timeout=3.0))
+    assert isinstance(result, LocationError) and result.kind == "denied"
+    assert time.monotonic() - began < 2 and fake_manager.request_location_calls == 0
+
+
+def test_an_unanswered_prompt_does_not_block_the_next_request_again(monkeypatch):
+    import time
+
+    fake_manager = FakeLocationManager(authorization_status=kCLAuthorizationStatusNotDetermined)
+    _install_fake_manager(monkeypatch, fake_manager)
+    with pytest.raises(LocationError):
+        MacOSLocationProvider(timeout=0.2).get_location()
+    began = time.monotonic()
+    with pytest.raises(LocationError) as failure:
+        MacOSLocationProvider(timeout=5.0).get_location()
+    assert failure.value.kind == "undetermined" and time.monotonic() - began < 1
+    assert fake_manager.request_when_in_use_calls == 1
+
+
+def test_answering_the_prompt_later_is_used_by_the_next_request(monkeypatch):
+    fake_manager = FakeLocationManager(authorization_status=kCLAuthorizationStatusNotDetermined)
+    _install_fake_manager(monkeypatch, fake_manager)
+    with pytest.raises(LocationError):
+        MacOSLocationProvider(timeout=0.2).get_location()
+    # The user chose Allow in the still-open system prompt.
+    fake_manager.authorization_status = kCLAuthorizationStatusAuthorizedAlways
+
+    def on_request_location(manager):
+        assert manager.delegate is not None
+        manager.delegate.locationManager_didUpdateLocations_(manager, [_FakeLocation(1.0, 2.0)])
+
+    fake_manager.on_request_location = on_request_location
+    assert MacOSLocationProvider(timeout=1.0).get_location().latitude == 1.0

@@ -57,17 +57,4 @@ BALANCED = ModelProfile(
     ),
     3072, 4096, "Apache 2.0",
 )
-QUALITY = ModelProfile(
-    "Quality",
-    ModelVariant(
-        "mlx-community/Qwen2.5-3B-Instruct-4bit", "4f83f8f146fdf28b512a06562b671d7af4fab457",
-        "model.safetensors", 1_736_293_090, "f212cf6fb9923281a09c135e05d43a052ee5ef7121f5b1dc0b0fb2de80f97cfd",
-    ),
-    ModelVariant(
-        "Qwen/Qwen2.5-3B-Instruct-GGUF", "7dabda4d13d513e3e842b20f0d435c732f172cbe",
-        "qwen2.5-3b-instruct-q4_k_m.gguf", 2_104_932_768, "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d",
-    ),
-    4096, 4096, "Qwen Research",
-)
-PROFILES = (LIGHT, BALANCED, QUALITY)
-QUALITY_MIN_RAM = 12 * 2**30
+PROFILES = (LIGHT, BALANCED)

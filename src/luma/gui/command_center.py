@@ -61,7 +61,13 @@ from luma.gui.panel_position import anchored_panel
 from luma.gui.panel_style import PANEL_CORNER_RADIUS, PanelColors, PanelSurface
 from luma.gui.pdf_converter import PdfConverterPanel
 from luma.gui.privacy_settings import PrivacySettings
-from luma.gui.status_pill import PILL_ENABLED, PILL_PUBLIC_RESULTS, PILL_WITHOUT_NOTCH
+from luma.gui.status_pill import (
+    PILL_ENABLED,
+    PILL_PUBLIC_RESULTS,
+    PILL_WITHOUT_NOTCH,
+    island_enabled,
+    island_without_notch,
+)
 from luma.knowledge import Citation
 from luma.maintenance import COMMANDS
 from luma.memory.personal import PersonalMemory
@@ -76,6 +82,7 @@ if TYPE_CHECKING:
     from luma.gui.selected_text import SelectedTextPanel
     from luma.gui.windows_backdrop import WindowsBackdrop
     from luma.maintenance import Mode as MaintenanceMode
+    from luma.maintenance.plans import Plan
     from luma.screen import Mode
     from luma.selection import Capture
 
@@ -132,6 +139,9 @@ class CommandCenter(QMainWindow):
     desktop_action_requested = Signal(str)
     dismissed = Signal()
     recover_file = Signal()
+    files_requested = Signal(object)
+    index_tool_requested = Signal(str)
+    desktop_organize_requested = Signal()
     voice_cancel_requested = Signal()
     selection_shortcut_requested = Signal(str)
     selection_summary_requested = Signal()
@@ -236,9 +246,12 @@ class CommandCenter(QMainWindow):
         models_layout.addWidget(models)
         models_layout.addStretch()
         self.settings_group = PanelGroup("Settings category", (
-            ("Appearance", self._appearance_settings()), ("Voice input", self._transcription_settings()),
+            ("Appearance", self._appearance_settings()),
+            *((("Dynamic Island" if QGuiApplication.platformName() == "cocoa" else "Status overlay",
+                self._island_settings()),) if QGuiApplication.platformName() in ("cocoa", "windows") else ()),
+            ("Voice input", self._transcription_settings()),
             ("Models", model_settings), ("Privacy", self.privacy),
-            ("Sounds", self._sound_settings()),
+            ("Sounds and haptics", self._sound_settings()),
         ))
         for name, panel in (
             ("Assistant", self.chat), ("Converter", self.converters),
@@ -264,6 +277,7 @@ class CommandCenter(QMainWindow):
         self.resize_grip.setAccessibleName("Resize Luma panel")
         self.resize_grip.finished.connect(self._remember_size)
         self.chat.recover_file.connect(self.recover_file)
+        self.chat.files_requested.connect(self.files_requested)
         self.chat.reading_changed.connect(self.reposition)
         self.chat.options_button.toggled.connect(self.reposition)
         self.chat.history_button.toggled.connect(self.reposition)
@@ -477,6 +491,12 @@ class CommandCenter(QMainWindow):
         panel.begin(mode)
         self.present()
 
+    def review_desktop(self, plan: Plan) -> None:
+        """Open the full list of a proposed Desktop plan; approving here asks once more."""
+        self.show_maintenance("desktop")
+        if self.maintenance is not None:
+            self.maintenance.review_plan(plan)
+
     def dismiss_maintenance(self) -> None:
         if self.maintenance is not None and not self.maintenance.isHidden():
             self.maintenance.clear()
@@ -591,30 +611,41 @@ class CommandCenter(QMainWindow):
             self.panel_shortcut_status.setWordWrap(True)
             self.panel_shortcut_status.hide()
             form.addRow(self.panel_shortcut_status)
-        platform = QGuiApplication.platformName()
-        if platform in ("cocoa", "windows"):
-            overlay = QCheckBox("Notch status overlay" if platform == "cocoa" else "Top-edge status overlay")
-            enabled = self.settings.value(PILL_ENABLED, False, type=bool) is True
-            overlay.setChecked(enabled)
-            overlay.setToolTip("Show activity and results. Quiet mode hides the overlay.")
-            overlay.toggled.connect(lambda value: self._save_overlay_option(PILL_ENABLED, value))
-            form.addRow(overlay)
-            if platform == "cocoa":
-                fallback = QCheckBox("Show on displays without a notch")
-                fallback.setChecked(self.settings.value(PILL_WITHOUT_NOTCH, False, type=bool) is True)
-                fallback.setEnabled(enabled)
-                overlay.toggled.connect(fallback.setEnabled)
-                fallback.toggled.connect(lambda value: self._save_overlay_option(PILL_WITHOUT_NOTCH, value))
-                form.addRow(fallback)
-            previews = QCheckBox("Preview answers from public sources")
-            previews.setToolTip("Public answers can be visible over other apps and during screen sharing.")
-            previews.setChecked(self.settings.value(PILL_PUBLIC_RESULTS, False, type=bool) is True)
-            previews.setEnabled(enabled)
-            overlay.toggled.connect(previews.setEnabled)
-            previews.toggled.connect(lambda value: self._save_overlay_option(PILL_PUBLIC_RESULTS, value))
-            form.addRow(previews)
         layout.addLayout(form)
         layout.addStretch()
+        return page
+
+    def _island_settings(self) -> QWidget:
+        """The Dynamic Island on a Mac, or the status overlay at the top edge on Windows."""
+        page = QWidget()
+        form = QFormLayout(page)
+        mac = QGuiApplication.platformName() == "cocoa"
+        overlay = self.island_toggle = QCheckBox("Show the Dynamic Island" if mac else "Show the status overlay")
+        enabled = island_enabled(self.settings)
+        overlay.setChecked(enabled)
+        overlay.setToolTip("Shows what Luma is doing, short results, and questions that need your approval.")
+        overlay.toggled.connect(lambda value: self._save_overlay_option(PILL_ENABLED, value))
+        form.addRow(overlay)
+        options = []
+        if mac:
+            fallback = QCheckBox("Also on displays without a notch")
+            fallback.setChecked(island_without_notch(self.settings))
+            fallback.toggled.connect(lambda value: self._save_overlay_option(PILL_WITHOUT_NOTCH, value))
+            options.append(fallback)
+        previews = QCheckBox("Show answers in the island")
+        previews.setToolTip("Up to three lines of each answer. The island stays visible over other apps and "
+                            "during screen sharing.")
+        previews.setChecked(self.settings.value(PILL_PUBLIC_RESULTS, False, type=bool) is True)
+        previews.toggled.connect(lambda value: self._save_overlay_option(PILL_PUBLIC_RESULTS, value))
+        options.append(previews)
+        for option in options:
+            option.setEnabled(enabled)
+            overlay.toggled.connect(option.setEnabled)
+            form.addRow(option)
+        note = QLabel("Approvals, such as organizing your Desktop, appear in the island with Approve and Review "
+                      "buttons. Quiet mode only mutes sounds.")
+        note.setWordWrap(True)
+        form.addRow(note)
         return page
 
     def set_panel_shortcut(self, key: str, failed: bool) -> None:
@@ -654,15 +685,16 @@ class CommandCenter(QMainWindow):
             feedback.settings_changed()
 
         for key, label, default in (
-            ("sounds", "Interaction sounds", True), ("quiet", "Quiet mode", False),
-            ("mic_cues", "Wake and listening sounds", False), ("haptics", "Trackpad feedback", False),
+            ("sounds", "Interaction sounds", True), ("quiet", "Quiet mode (mute sounds)", False),
+            ("mic_cues", "Wake and listening sounds", False), ("haptics", "Trackpad haptics", True),
         ):
             option = QCheckBox(label)
             option.setChecked(feedback.enabled(key, default))
             option.toggled.connect(lambda checked, setting=key: save(setting, checked))
             if key == "haptics":
                 option.setEnabled(QGuiApplication.platformName() == "cocoa")
-                option.setToolTip("Available with a compatible Mac trackpad.")
+                option.setToolTip("Distinct taps for listening, answers, finished tasks and errors, felt on a Force "
+                                  "Touch trackpad. Quiet mode keeps them.")
             form.addRow(option)
         volume = QSlider(Qt.Orientation.Horizontal)
         volume.setAccessibleName("Interaction sound volume")
@@ -671,7 +703,7 @@ class CommandCenter(QMainWindow):
         volume.valueChanged.connect(lambda level: save("volume", level))
         form.addRow("Sound volume", volume)
         preview = QToolButton()
-        preview.setText("Preview sound")
+        preview.setText("Preview")
         preview.clicked.connect(lambda: feedback.play(Cue.RESPONSE))
         form.addRow(preview)
 
@@ -748,6 +780,8 @@ class CommandCenter(QMainWindow):
             self._ensure_clipboard_history().resume()
         elif tool.startswith("clipboard-search:"):
             self.show_clipboard_history(tool.removeprefix("clipboard-search:"))
+        elif tool == "maintenance-desktop":
+            self.desktop_organize_requested.emit()
         elif tool.startswith("maintenance-"):
             mode = tool.removeprefix("maintenance-")
             for supported in COMMANDS.values():
@@ -760,6 +794,9 @@ class CommandCenter(QMainWindow):
             self.show_screen("summarize")
         elif tool == "screen-visual":
             self.show_screen("visual")
+        elif tool == "calendar-connect":
+            self.select(self.calendar)
+            self.calendar.start_connect()
         elif tool in ("calendar", "calendar-today", "calendar-tomorrow"):
             self.select(self.calendar)
             if tool != "calendar":
@@ -769,6 +806,9 @@ class CommandCenter(QMainWindow):
         elif tool.startswith("files:"):
             self.select(self.files)
             self.files.search_for(tool.removeprefix("files:"))
+        elif tool in ("index-setup", "index-updated") or tool.startswith(("calendar-add:", "calendar-answer:")):
+            # The main window owns the island, so approvals and index changes go through it.
+            self.index_tool_requested.emit(tool)
         elif tool.startswith("convert:"):
             _prefix, category, output, raw = tool.split(":", 3)
             self.prepare_conversion(category, output, Path(raw) if raw else None)

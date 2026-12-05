@@ -6,6 +6,8 @@ Worker senden ausschliesslich Qt-Signale; sie greifen nie direkt auf Widgets zu.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 
 from luma.audio.permissions import microphone_permission
@@ -30,6 +32,9 @@ class WorkerManager(QObject):
     selection_ready = Signal(object, str)
     wake_detected = Signal()
     listening_started = Signal()
+    # Luma opened the microphone itself, briefly, for the answer to a question it asked.
+    answer_listening = Signal()
+    answer_ended = Signal()
     processing_started = Signal()
     transcript_ready = Signal(str)
     progress = Signal(str, int)
@@ -58,6 +63,7 @@ class WorkerManager(QObject):
         self._shutdown_emitted = False
         self._pending_voice_start = False
         self._pending_push_to_talk = False
+        self._pending_answer: Callable[[str], bool] | None = None
         self._voice_cancelled = False
         self._wake_capturing = False
         self._wake_failed = False
@@ -81,12 +87,18 @@ class WorkerManager(QObject):
 
     def start_voice(self, *, push_to_talk: bool = False) -> None:
         """Request a recording; wait for wake-word listening to stop if needed."""
-        if self._shutting_down or self.voice_worker is not None:
+        listening = self.listening_for_answer()
+        if self._shutting_down or (self.voice_worker is not None and not listening):
             return
         if self._pending_voice_start:
             return
+        self._pending_answer = None
         self._pending_voice_start = True
         self._pending_push_to_talk = push_to_talk
+        if listening:
+            # A request of the user's own replaces listening for an answer; it starts once that stops.
+            self.stop_answer()
+            return
         if self.wake_word_worker is not None:
             self._request_stop_wake()
             return
@@ -103,6 +115,9 @@ class WorkerManager(QObject):
     def cancel_voice(self) -> None:
         if self._shutting_down:
             return
+        if self.listening_for_answer():
+            self.stop_answer()
+            return
         if self.voice_worker is not None and not self._voice_cancelled:
             self._voice_cancelled = True
             self.voice_worker.requestInterruption()
@@ -115,9 +130,41 @@ class WorkerManager(QObject):
             return
         self.voice_cancelled.emit()
 
+    def listen_for_answer(self, accept: Callable[[str], bool]) -> None:
+        """Listen once, for a few seconds, for a spoken answer to the question Luma just asked.
+
+        Only a reply `accept` approves is carried out. Listening starts after the current request.
+        """
+        if self._shutting_down or self.selection_context is not None or self._pending_voice_start:
+            return
+        self._pending_answer = accept
+        if self.voice_worker is not None:
+            return
+        if self.wake_word_worker is not None:
+            self._request_stop_wake()
+            return
+        self._launch_answer()
+
+    def listening_for_answer(self) -> bool:
+        worker = self.voice_worker
+        return (worker is not None and worker.answer is not None and not worker.answered
+                and not self._voice_cancelled)
+
+    def stop_answer(self) -> None:
+        """Stop listening for an answer, unless one was already heard."""
+        self._pending_answer = None
+        worker = self.voice_worker
+        if worker is None or not self.listening_for_answer():
+            return
+        self._voice_cancelled = True
+        worker.requestInterruption()
+        self.answer_ended.emit()
+
     def set_selection_context(self, context):
         previous = self.selection_context
         self.selection_context = context
+        if context is not None:
+            self.stop_answer()
         if previous is not None and previous is not context:
             self._pending_voice_start = False
             if self.voice_worker is not None and self.voice_worker.selection_context is previous:
@@ -157,6 +204,7 @@ class WorkerManager(QObject):
             return
         self._shutting_down = True
         self._pending_voice_start = False
+        self._pending_answer = None
         self._wake_restart.stop()
         self._request_stop_wake()
         if self.voice_worker is not None:
@@ -182,18 +230,37 @@ class WorkerManager(QObject):
 
         self._pending_voice_start = False
         wake_capture = self._wake_audio is not None
-        language = application_settings().value(TRANSCRIPTION_LANGUAGE_KEY)
         worker = VoiceWorker(
             microphone_name=self.microphone_name, selection_context=self.selection_context,
-            audio=self._wake_audio, push_to_talk=self._pending_push_to_talk,
-            language=language if isinstance(language, str) and language in {"de", "en"} else None,
+            audio=self._wake_audio, push_to_talk=self._pending_push_to_talk, language=self._language(),
         )
+        self._wake_audio = None
+        self._pending_push_to_talk = False
+        self._start(worker)
+        if not wake_capture:
+            self.listening_started.emit()
+
+    def _launch_answer(self) -> None:
+        accept, self._pending_answer = self._pending_answer, None
+        if accept is None or self._shutting_down or self._pending_voice_start:
+            return
+        if self.voice_worker is not None or self.wake_word_worker is not None or not self._can_record():
+            return
+        worker = VoiceWorker(microphone_name=self.microphone_name, language=self._language(), answer=accept)
+        worker.answer_ended.connect(self._on_answer_ended)
+        self._start(worker)
+        self.answer_listening.emit()
+
+    @staticmethod
+    def _language() -> str | None:
+        language = application_settings().value(TRANSCRIPTION_LANGUAGE_KEY)
+        return language if isinstance(language, str) and language in {"de", "en"} else None
+
+    def _start(self, worker: VoiceWorker) -> None:
         # Qt ownership keeps deletion on this thread through deleteLater. A
         # Python-owned thread object could be freed by the garbage collector
         # on any thread while Qt still delivers its queued events.
         worker.setParent(self)
-        self._wake_audio = None
-        self._pending_push_to_talk = False
         self._voice_cancelled = False
         worker.file_opened.connect(self._on_file_opened)
         worker.tool_requested.connect(self._on_tool_requested)
@@ -208,8 +275,6 @@ class WorkerManager(QObject):
         worker.finished.connect(worker.deleteLater)
         self.voice_worker = worker  # Store the worker reference before it can finish.
         worker.start()
-        if not wake_capture:
-            self.listening_started.emit()
 
     def _start_wake_worker(self) -> None:
         if (self._shutting_down or not self.wake_word_enabled or self._wake_failed
@@ -318,6 +383,11 @@ class WorkerManager(QObject):
             self.public_preview = getattr(self.voice_worker, "public_preview", False)
             self.result_ready.emit(result)
 
+    @Slot()
+    def _on_answer_ended(self) -> None:
+        if self._receiving_voice_result():
+            self.answer_ended.emit()
+
     @Slot(str)
     def _on_voice_error(self, error: str) -> None:
         if self._receiving_voice_result():
@@ -335,6 +405,8 @@ class WorkerManager(QObject):
             self._finish_shutdown_if_possible()
         elif self._pending_voice_start:
             self._launch_pending_voice()
+        elif self._pending_answer is not None:
+            self._launch_answer()
         elif self.wake_word_enabled:
             self._start_wake_worker()
 
@@ -385,6 +457,8 @@ class WorkerManager(QObject):
             self._finish_shutdown_if_possible()
         elif self._pending_voice_start:
             self._launch_pending_voice()
+        elif self._pending_answer is not None:
+            self._launch_answer()
         elif stalled and self.wake_word_enabled:
             self._wake_restart.start(WAKE_RESTART_MS[min(self._wake_stalls, len(WAKE_RESTART_MS) - 1)])
             self._wake_stalls += 1

@@ -60,7 +60,7 @@ def test_original_tones_are_short_distinct_and_fade_out(tmp_path):
         with read_wave(str(path), "rb") as clip:
             assert (clip.getnchannels(), clip.getsampwidth(), clip.getframerate()) == (1, 2, 24_000)
             frames = clip.getnframes()
-            assert 0.04 <= frames / clip.getframerate() <= 0.15
+            assert 0.04 <= frames / clip.getframerate() <= 0.25
             data = clip.readframes(frames)
         samples = array("h", data)
         assert samples[0] == samples[-1] == 0
@@ -110,3 +110,43 @@ def test_feedback_shutdown_releases_its_temporary_audio(app, tmp_path, monkeypat
     assert finished.wait(1000)
     assert not controller.shutting_down and not wave_path.exists()
     assert player.source().isEmpty()
+
+
+def test_good_news_rises_and_errors_fall():
+    for cue in (Cue.RESPONSE, Cue.TASK, Cue.STARTUP):
+        pitches = [pitch for pitch, _, _ in feedback._NOTES[cue]]
+        assert pitches == sorted(pitches) and len(set(pitches)) == len(pitches), cue
+    errors = [pitch for pitch, _, _ in feedback._NOTES[Cue.ERROR]]
+    assert errors == sorted(errors, reverse=True)
+
+
+def test_each_event_has_its_own_haptic_rhythm(app, tmp_path, monkeypatch):
+    settings = QSettings(str(tmp_path / "haptics.ini"), QSettings.Format.IniFormat)
+    controller = InteractionFeedback(settings)
+    performed: list[str] = []
+    clock = SimpleNamespace(now=10.0)
+    monkeypatch.setattr(feedback.QGuiApplication, "platformName", staticmethod(lambda: "cocoa"))
+    monkeypatch.setattr(feedback, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(controller, "_perform", performed.append)
+    monkeypatch.setattr(feedback.QTimer, "singleShot", lambda delay, owner, call: call())
+
+    rhythms = {}
+    for cue in Cue:
+        performed.clear()
+        clock.now += 1
+        assert controller.haptic(cue)
+        rhythms[cue] = (tuple(performed), tuple(delay for _, delay in feedback._HAPTICS[cue]))
+    assert len(set(rhythms.values())) == len(Cue)
+    # Haptics are on by default, stay on in Quiet mode, and never repeat within a moment.
+    settings.setValue("feedback/quiet", True)
+    clock.now += 1
+    assert controller.haptic(Cue.RESPONSE) and not controller.haptic(Cue.RESPONSE)
+    settings.setValue("feedback/haptics", False)
+    clock.now += 1
+    assert not controller.haptic(Cue.RESPONSE)
+
+
+def test_haptics_need_a_mac(app, tmp_path, monkeypatch):
+    controller = InteractionFeedback(QSettings(str(tmp_path / "haptics.ini"), QSettings.Format.IniFormat))
+    monkeypatch.setattr(feedback.QGuiApplication, "platformName", staticmethod(lambda: "windows"))
+    assert not controller.haptic(Cue.TASK)

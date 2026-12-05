@@ -103,7 +103,7 @@ class IndexManager(QObject):
             return
         try:
             with closing(sqlite3.connect(self.db_path)) as db:
-                paths = [row[0] for row in db.execute("SELECT path FROM directories LIMIT 512")]
+                paths = [row[0] for row in db.execute("SELECT path FROM directories WHERE mtime >= 0 LIMIT 512")]
         except sqlite3.Error as error:
             self.status.emit(f"Index unavailable: {error}")
             paths = []

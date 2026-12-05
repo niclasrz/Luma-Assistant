@@ -3,10 +3,14 @@
 import logging
 import sys
 import threading
+from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QHideEvent, QShowEvent
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -19,16 +23,17 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from luma.ai.model_catalog import BALANCED, PROFILES, QUALITY, QUALITY_MIN_RAM
+from luma.ai.model_catalog import BALANCED, PROFILES
 from luma.ai.model_storage import change_chat_storage, remove_chat_download
-from luma.ai.profile_settings import (
-    CONTEXT_KEY,
-    CONTEXT_OPTIONS,
-    PROFILE_KEY,
-    system_memory_bytes,
-)
+from luma.ai.profile_settings import CONTEXT_KEY, CONTEXT_OPTIONS, PROFILE_KEY
+from luma.gui.display_options import system_display_options, watch_display_options
+from luma.gui.orb_reply import is_dark
+from luma.gui.panel_style import PANEL_CORNER_RADIUS, PanelColors
 from luma.models import WAKE_NAME, wake_directory
 from luma.paths import application_settings, model_cache_directory
+
+if TYPE_CHECKING:
+    from luma.gui.macos_glass import MacGlass
 
 if sys.platform == "win32":
     from luma.windows_models import WHISPER, install_model, installed_model
@@ -76,6 +81,12 @@ class ModelSetupDialog(QDialog):
 
         self.setWindowTitle("Luma Model Setup")
         self.setMinimumWidth(480)
+        self.setObjectName("modelSetup")
+        self._cocoa = QApplication.platformName() == "cocoa"
+        if self._cocoa:
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self._backdrop: MacGlass | None = None
+        self._stop_display_observer: Callable[[], None] | None = None
 
         self.worker: ModelInstaller | None = None
         self.buttons: list[tuple[str, QPushButton]] = []
@@ -92,7 +103,9 @@ class ModelSetupDialog(QDialog):
         preferences = QFormLayout()
         self.profile = QComboBox()
         self.profile.addItems([profile.name for profile in PROFILES])
-        self.profile.setCurrentText(str(self.settings.value(PROFILE_KEY, BALANCED.name)))
+        saved_profile = str(self.settings.value(PROFILE_KEY, BALANCED.name))
+        index = self.profile.findText(saved_profile)
+        self.profile.setCurrentIndex(index if index >= 0 else self.profile.findText(BALANCED.name))
         self.context = QComboBox()
         preferences.addRow("Chat profile", self.profile)
         preferences.addRow("Context window", self.context)
@@ -109,8 +122,6 @@ class ModelSetupDialog(QDialog):
             'Whisper license</a> | '
             '<a href="https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct/blob/main/LICENSE">'
             'Light and Balanced license</a> | '
-            '<a href="https://huggingface.co/Qwen/Qwen2.5-3B-Instruct/blob/main/LICENSE">'
-            'Quality license</a> | '
             '<a href="https://k2-fsa.github.io/sherpa/onnx/kws/pretrained_models/index.html">'
             'Wake model source</a>'
         )
@@ -162,6 +173,41 @@ class ModelSetupDialog(QDialog):
         layout.addWidget(self.cancel_button)
         self.refresh()
 
+    def _apply_material(self) -> None:
+        options = system_display_options()
+        dark = is_dark(str(self.settings.value("command_center_theme", "System")))
+        PanelColors.for_theme(dark, options.high_contrast).apply(self)
+        if options.reduce_transparency or options.high_contrast:
+            self._release_backdrop()
+        elif self._cocoa and self._backdrop is None:
+            from luma.gui.macos_glass import MacGlass
+
+            self._backdrop = MacGlass.attach(self, PANEL_CORNER_RADIUS, dark=dark)
+        if self._backdrop is not None:
+            self._backdrop.set_dark(dark)
+            self.setStyleSheet(self.styleSheet() + "\nQDialog#modelSetup { background: transparent; }")
+
+    @property
+    def material_backend(self) -> str:
+        return self._backdrop.backend if self._backdrop is not None else "Qt opaque"
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self._stop_display_observer = watch_display_options(self._apply_material)
+        self._apply_material()
+
+    def _release_backdrop(self) -> None:
+        if self._backdrop is not None:
+            self._backdrop.detach()
+            self._backdrop = None
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        if self._stop_display_observer is not None:
+            self._stop_display_observer()
+            self._stop_display_observer = None
+        self._release_backdrop()
+        super().hideEvent(event)
+
     def _refresh_context(self, *, reset: bool) -> None:
         profile = next((item for item in PROFILES if item.name == self.profile.currentText()), BALANCED)
         previous = self.context.blockSignals(True)
@@ -177,12 +223,7 @@ class ModelSetupDialog(QDialog):
                 break
         self.context.setCurrentIndex(index)
         self.context.blockSignals(previous)
-        note = "Larger context windows use more memory."
-        if profile == QUALITY:
-            note = "Quality is subject to the Qwen Research license and recommends 12 GiB RAM or more."
-            if system_memory_bytes() < QUALITY_MIN_RAM:
-                note += " On this computer, Luma uses an installed Balanced or Light model instead."
-        self.profile_note.setText(note)
+        self.profile_note.setText("Larger context windows use more memory.")
 
     def _change_profile(self, profile: str) -> None:
         self.settings.setValue(PROFILE_KEY, profile)

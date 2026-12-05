@@ -27,7 +27,10 @@ CATEGORIES = {
     "Videos": frozenset([".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm", ".wmv", ".mpeg", ".mpg"]),
     "Audio": frozenset([".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".aiff", ".wma"]),
 }
-DESTINATIONS = frozenset((*CATEGORIES, "Other"))
+SCREENSHOTS = "Screenshots"
+# macOS names screenshots and recordings like this in English and German.
+_SCREENSHOT_PREFIXES = ("screenshot ", "screen shot ", "screen recording ", "bildschirmfoto ", "bildschirmaufnahme ")
+DESTINATIONS = frozenset((*CATEGORIES, SCREENSHOTS, "Other"))
 MAX_ENTRIES = 1000
 MAX_SCAN_SECONDS = 2.0
 MIN_STABLE_SECONDS = 60
@@ -191,7 +194,10 @@ class Inventory:
 
 def category(name: str) -> str:
     suffix = Path(name).suffix.casefold()
-    return next((label for label, endings in CATEGORIES.items() if suffix in endings), "Other")
+    found = next((label for label, endings in CATEGORIES.items() if suffix in endings), "Other")
+    if found in ("Images", "Videos") and name.casefold().startswith(_SCREENSHOT_PREFIXES):
+        return SCREENSHOTS
+    return found
 
 
 def check_cancel(cancelled: Cancel) -> None:
@@ -213,7 +219,8 @@ def entries(scope: Scope, cancelled: Cancel, now: float | None = None) -> Invent
                 incomplete = True
                 break
             name = item.name
-            if name.startswith(".") or not safe_name(name) or name.casefold().endswith(_TEMP):
+            # "~$" marks an Office document's lock file while it is open.
+            if name.startswith((".", "~$")) or not safe_name(name) or name.casefold().endswith(_TEMP):
                 skipped += 1
                 continue
             try:

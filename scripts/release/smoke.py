@@ -63,7 +63,7 @@ def smoke(output: str) -> None:
         settings = application_settings()
         settings.setValue("feedback/sounds", False)
         settings.sync()
-        save_folders(database_path(), [], mode="custom")
+        save_folders(database_path(), [], mode="off")
         results["isolated_data"] = data_directory().is_relative_to(root)
         results["calculator"] = process_command("calculate 8 + 4") == "Result: 12"
         results["logs"] = log_path().is_relative_to(root) and log_path().is_file()

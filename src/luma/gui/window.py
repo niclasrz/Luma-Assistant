@@ -14,11 +14,12 @@ from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, cast, get_args
 
-from PySide6.QtCore import QPoint, Qt, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import QPoint, Qt, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
     QCloseEvent,
+    QDesktopServices,
     QFont,
     QIcon,
     QKeySequence,
@@ -35,6 +36,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from luma.agenda import answer as agenda_answer
 from luma.core.presentation import ResultCard
 from luma.gui.automations import AutomationManager
 from luma.gui.context_menu import LumaContextMenu
@@ -44,16 +46,16 @@ from luma.gui.file_selection import FileSelectionDialog
 from luma.gui.index_manager import IndexManager
 from luma.gui.model_setup import ModelSetupDialog
 from luma.gui.orb import OrbState, OrbWidget
-from luma.gui.orb_reply import OrbReply, display_number
+from luma.gui.orb_reply import OrbReply, display_number, is_dark, style_floating_text
 from luma.gui.response_view import ResponseDialog
 from luma.gui.setup import SetupDialog
 from luma.gui.status_pill import (
-    PILL_ENABLED,
     PILL_PUBLIC_RESULTS,
     Source,
     Status,
     StatusPill,
     activity_text,
+    island_enabled,
 )
 from luma.gui.typography import install_typography
 from luma.gui.voice_worker import FileOpenWorker
@@ -66,16 +68,23 @@ from luma.paths import (
     database_path,
     resource_path,
 )
-from luma.search.catalog import configured
+from luma.search.catalog import needs_setup
 from luma.search.matcher import FileSearch
 from luma.selection import SHORTCUT_KEY
 from luma.selection.shortcut import PANEL_SHORTCUT
 
 if TYPE_CHECKING:
+    from luma.agenda.sources import Saved
     from luma.diagnostics.power import KeepAwake
+    from luma.gui.agenda_writer import AgendaWriter
+    from luma.gui.agenda_writer import Proposal as EventProposal
     from luma.gui.command_center import CommandCenter
     from luma.gui.desktop_job import DesktopJob
+    from luma.gui.desktop_organizer import DesktopOrganizer
     from luma.gui.selected_text import CaptureWorker
+    from luma.maintenance.journal import Outcome
+    from luma.maintenance.organize import Proposal
+    from luma.maintenance.plans import Plan
     from luma.selection import Capture
     from luma.selection.shortcut import Shortcut
     from luma.window_management import WindowManager
@@ -91,6 +100,8 @@ _ACTIVE_STAGES = {
     "searching": Status.SEARCHING_WEB, "reading": Status.READING_SOURCES, "loading": Status.LOADING_MODEL,
     "generating": Status.GENERATING, "weather": Status.WEATHER, "ocr": Status.OCR, "selected-text": Status.SELECTED_TEXT,
     "searching-files": Status.SEARCHING_FILES, "calendar": Status.CALENDAR,
+    "quote": Status.MARKET_QUOTE, "indexing": Status.SEARCHING_FILES,
+    "processing": Status.THINKING,
 }
 _FINAL_STAGES = {
     "done": Status.DONE, "error": Status.ERROR, "offline": Status.OFFLINE, "cancelled": Status.CANCELLED,
@@ -124,6 +135,16 @@ class LumaWindow(QMainWindow):
         self._tool_requested_for_voice = False
         self._selection_worker: CaptureWorker | None = None
         self._desktop_worker: DesktopJob | None = None
+        self._organizer: DesktopOrganizer | None = None
+        self._agenda: AgendaWriter | None = None
+        # Which island question is showing, so a late timer never withdraws a newer one.
+        self._island_question = 0
+        # Who asked the question on screen: "desktop" or "event".
+        self._question_owner = ""
+        # The calendar question the island shows: "add" before saving, "undo" just after.
+        self._event_question = ""
+        # When Luma last asked for approval; the answer that follows plays no second cue.
+        self._asked_at = -10.0
         self._desktop_report = False
         self._desktop_voice = False
         self._summary_capture = False
@@ -290,6 +311,9 @@ class LumaWindow(QMainWindow):
             self._command_center.dismissed.connect(self._dismiss_response)
             self._command_center.dismissed.connect(self._cancel_selection_summary)
             self._command_center.recover_file.connect(self._recover_file)
+            self._command_center.files_requested.connect(self._choose_file)
+            self._command_center.index_tool_requested.connect(self._on_tool_requested)
+            self._command_center.desktop_organize_requested.connect(self._organize_desktop)
             self._command_center.selection_shortcut_requested.connect(self._set_selection_shortcut)
             self._command_center.selection_summary_requested.connect(self._summarize_typed_selection)
             self._command_center.panel_shortcut_requested.connect(self._set_panel_shortcut)
@@ -311,6 +335,9 @@ class LumaWindow(QMainWindow):
         if name not in get_args(Source):
             return
         source = cast("Source", name)
+        if stage == "handoff":
+            self._finish_notch(source, only_active=True)
+            return
         if stage == "offline" and source in ("chat", "voice"):
             # The answer still arrives; it reports that no source could be reached.
             self._web_offline.add(source)
@@ -372,9 +399,7 @@ class LumaWindow(QMainWindow):
     def _configure_notch(self) -> None:
         platform = QApplication.platformName()
         enabled = (
-            not self._closing and platform in ("cocoa", "windows")
-            and self.window_settings.settings.value(PILL_ENABLED, False, type=bool) is True
-            and not self.feedback.enabled("quiet")
+            not self._closing and platform in ("cocoa", "windows") and island_enabled(self.window_settings.settings)
         )
         if not enabled:
             self._close_notch()
@@ -387,25 +412,22 @@ class LumaWindow(QMainWindow):
                 if platform == "cocoa":
                     from luma.gui.macos_notch import MacNotch
 
-                    renderer = MacNotch(self, self.window_settings.settings, self._refresh_notch, self._clear_notch)
+                    renderer = MacNotch(self, self.window_settings.settings, self._refresh_notch)
                 else:
                     from luma.gui.windows_overlay import WindowsOverlay
 
-                    renderer = WindowsOverlay(self, self.window_settings.settings, self._clear_notch)
-            except (ImportError, AttributeError, RuntimeError):
-                logging.getLogger(__name__).debug("The status overlay is unavailable", exc_info=True)
+                    renderer = WindowsOverlay(self, self.window_settings.settings, self._refresh_notch)
+            except (ImportError, AttributeError, RuntimeError) as error:
+                logging.getLogger(__name__).warning("Dynamic Island initialization failed (%s)", type(error).__name__)
                 return
             self._notch = StatusPill(renderer, self)
+            self._notch.action_chosen.connect(self._island_action)
         else:
             self._refresh_notch()
 
     def _refresh_notch(self) -> None:
         if self._notch is not None:
             self._notch.refresh(public_results=self._public_notch_results())
-
-    def _clear_notch(self) -> None:
-        if self._notch is not None:
-            self._notch.clear()
 
     def _close_notch(self) -> None:
         if self._notch is not None:
@@ -433,7 +455,7 @@ class LumaWindow(QMainWindow):
     @Slot()
     def _notch_chat_started(self) -> None:
         self._web_offline.discard("chat")
-        self._begin_notch("chat", Status.THINKING)
+        self._begin_notch("chat", Status.UNDERSTANDING)
 
     @Slot(bool)
     def _notch_automation_completed(self, success: bool) -> None:
@@ -544,6 +566,23 @@ class LumaWindow(QMainWindow):
                 center.selected_text.status.setText("The shortcut is unavailable. Choose another chord, or paste a passage.")
 
     def _on_tool_requested(self, tool: str) -> None:
+        if tool == "maintenance-desktop":
+            self._organize_desktop()
+            return
+        if tool.startswith("calendar-add:"):
+            self._propose_event(tool.removeprefix("calendar-add:"), spoken=self.sender() is self.manager)
+            return
+        if tool.startswith("calendar-answer:"):
+            self._answer_event(tool.removeprefix("calendar-answer:"))
+            return
+        if tool == "index-setup":
+            if not self._closing:
+                self._show_setup()
+            return
+        if tool == "index-updated":
+            # Refresh folder watchers and the index status after a requested scan.
+            self.index_manager.schedule(resume=True)
+            return
         if tool == "selected-summary":
             self._return_to_idle()
             self._start_selection_capture(summarize=True)
@@ -551,13 +590,15 @@ class LumaWindow(QMainWindow):
         if tool.startswith(("window:", "diagnostics:")):
             self._start_desktop_action(tool, voice=True)
             return
-        if (tool in ("converter", "calendar", "calendar-today", "calendar-tomorrow")
+        if (tool in ("converter", "calendar", "calendar-today", "calendar-tomorrow", "calendar-connect")
                 or tool.startswith(("clipboard-", "screen-", "maintenance-", "convert:", "files:"))) and not self._closing:
             center = self._ensure_command_center()
             if center is not None:
                 self.reply.hide()
                 self._tool_requested_for_voice = True
                 center.open_tool(tool)
+                if tool.startswith("files:"):
+                    self._finish_notch("voice", only_active=True)
                 center.present(activate=False)
 
     @Slot(str)
@@ -676,6 +717,7 @@ class LumaWindow(QMainWindow):
         else:
             text = "Keep Awake · " + datetime.fromtimestamp(deadline).strftime("%H:%M")
             self.keep_awake_label.setText(text)
+            self._style_floating_labels()
             self.keep_awake_label.show()
         self._finish_notch("power", Status.AWAKE if deadline is not None else Status.AWAKE_ENDED)
         if message:
@@ -695,6 +737,289 @@ class LumaWindow(QMainWindow):
                 self._finish_notch("voice")
 
     @Slot()
+    def _organize_desktop(self) -> None:
+        """Propose a plan for the Desktop; nothing moves until the user approves it."""
+        if self._closing:
+            return
+        if self._organizer is None:
+            from luma.gui.desktop_organizer import DesktopOrganizer
+
+            organizer = self._organizer = DesktopOrganizer(self)
+            organizer.proposed.connect(self._desktop_proposed)
+            organizer.tidy.connect(self._desktop_tidy)
+            organizer.organized.connect(self._desktop_organized)
+            organizer.restored.connect(self._desktop_restored)
+            organizer.failed.connect(self._desktop_failed)
+            organizer.expired.connect(self._desktop_expired)
+        if not self._organizer.start():
+            self._display_result("Luma is still working on your Desktop.")
+            return
+        self._withdraw_question()
+        self._begin_notch("desktop", Status.ORGANIZING)
+
+    def _ask(self, title: str, rows: tuple[str, ...], actions: tuple[str, ...], *, timeout_ms: int = 0,
+             owner: str = "desktop") -> bool:
+        if self._notch is None or self._closing or not self._notch.ask("approval", ResultCard(title, rows), actions):
+            return False
+        self._question_owner = owner
+        self._island_question += 1
+        if timeout_ms:
+            question = self._island_question
+            QTimer.singleShot(timeout_ms, self, lambda: self._withdraw_question(question))
+        return True
+
+    def _withdraw_question(self, question: int | None = None) -> None:
+        if question is None or question == self._island_question:
+            self.manager.stop_answer()
+            self._event_question = ""
+            agenda_answer.close()
+            self._island_question += 1
+            self._finish_notch("approval")
+
+    @Slot(object)
+    def _desktop_proposed(self, proposal: Proposal) -> None:
+        self._finish_notch("desktop", only_active=True)
+        rows = proposal.summary()
+        self.feedback.play(Cue.ATTENTION)
+        if self._ask("Organize your Desktop?", rows, ("Approve", "Review", "Cancel")):
+            sentence = ": ".join(rows[:2]) + "." + "".join(f" {row}." for row in rows[2:])
+            self._display_result(f"{sentence} Approve in the Dynamic Island, or choose Review to see every file first.")
+        else:
+            plan = self._organizer.take() if self._organizer is not None else None
+            if plan is not None:
+                self._review_desktop_plan(plan)
+
+    def _review_desktop_plan(self, plan: Plan) -> None:
+        center = self._ensure_command_center()
+        if center is not None:
+            self.reply.hide()
+            center.review_desktop(plan)
+            center.present()
+
+    @Slot(str, str)
+    def _island_action(self, source: str, action: str) -> None:
+        if source != "approval" or self._closing:
+            return
+        self.feedback.haptic_click()
+        if self._question_owner == "event":
+            self._withdraw_question()
+            self._event_action(action)
+            return
+        organizer = self._organizer
+        self._withdraw_question()
+        if organizer is None:
+            return
+        if action == "Approve":
+            if organizer.approve():
+                self._begin_notch("desktop", Status.ORGANIZING_FILES)
+            else:
+                self._display_result("That plan expired. Ask Luma to organize your Desktop again.")
+        elif action == "Review":
+            plan = organizer.take()
+            if plan is not None:
+                self._review_desktop_plan(plan)
+        elif action == "Undo":
+            if organizer.undo():
+                self._begin_notch("desktop", Status.ORGANIZING_FILES)
+        elif action == "Cancel":
+            organizer.discard()
+            self._display_result("Okay. Nothing on your Desktop moved.")
+
+    def _agenda_writer(self) -> AgendaWriter:
+        if self._agenda is None:
+            from luma.gui.agenda_writer import AgendaWriter
+
+            writer = self._agenda = AgendaWriter(self)
+            writer.added.connect(self._event_added)
+            writer.removed.connect(self._event_removed)
+            writer.failed.connect(self._event_failed)
+            writer.expired.connect(self._event_expired)
+        return self._agenda
+
+    def _propose_event(self, payload: str, *, spoken: bool = False) -> None:
+        """Show a new event for approval. Nothing is saved until the user chooses Add or says yes."""
+        import json
+
+        from luma.agenda import compose
+        from luma.agenda.sources import new_event_page
+        from luma.gui.agenda_writer import proposal_from
+
+        if self._closing:
+            return
+        try:
+            proposal = proposal_from(json.loads(payload))
+        except (ValueError, TypeError):
+            logging.getLogger(__name__).warning("Ignored an unreadable calendar proposal")
+            return
+        if proposal.target.kind == "browser":
+            # A read-only connection: Google Calendar's own page asks the user to save the event.
+            if not QDesktopServices.openUrl(QUrl(new_event_page(proposal.draft))):
+                self._display_result("Couldn't open your browser. Check your default browser and try again.")
+            return
+        writer = self._agenda_writer()
+        if writer.busy:
+            self._display_result("Luma is still saving the last calendar change. Try again in a moment.")
+            return
+        writer.propose(proposal)
+        self._withdraw_question()
+        rows = compose.draft_rows(proposal.draft, proposal.target.name)
+        german = proposal.draft.german
+        title = "In den Kalender eintragen?" if german else "Add to Calendar?"
+        actions = ("Eintragen", "Abbrechen") if german else ("Add", "Cancel")
+        self.feedback.play(Cue.ATTENTION)
+        self._asked_at = monotonic()
+        if self._ask(title, rows, actions, owner="event"):
+            self._event_question = "add"
+            agenda_answer.ask("add", proposal.draft.title, german=german)
+            if spoken:
+                # A spoken request can be answered the same way, without the wake word.
+                self.manager.listen_for_answer(lambda text: agenda_answer.parse(text) is not None)
+            return
+        # Without the island, the same question appears as a dialog.
+        QTimer.singleShot(0, self, lambda: self._confirm_event_in_dialog(proposal))
+
+    def _confirm_event_in_dialog(self, proposal: EventProposal) -> None:
+        from luma.agenda import compose
+
+        writer = self._agenda
+        if writer is None or writer.pending is not proposal or self._closing:
+            return
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("Add to Calendar")
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        title, when, calendar = compose.draft_rows(proposal.draft, proposal.target.name)
+        dialog.setText(f"{title}\n{when}\n{calendar}")
+        add = dialog.addButton("Add", QMessageBox.ButtonRole.AcceptRole)
+        dialog.addButton(QMessageBox.StandardButton.Cancel)
+        dialog.setDefaultButton(add)
+        dialog.exec()
+        self._event_action("Add" if dialog.clickedButton() is add else "Cancel")
+
+    def _answer_event(self, choice: str) -> None:
+        """Carry out “yes”, “no” or “undo”, spoken or typed, as if its island button was chosen."""
+        action = {"add": "Add", "cancel": "Cancel", "undo": "Undo"}.get(choice)
+        question = self._event_question
+        if self._closing or action is None or not question or (choice == "undo") != (question == "undo"):
+            return
+        self._withdraw_question()
+        # The reply to the answer already says what happens, so a cancellation isn't announced twice.
+        self._event_action(action, announce=False)
+
+    def _event_action(self, action: str, *, announce: bool = True) -> None:
+        writer = self._agenda
+        if writer is None:
+            return
+        if action in ("Add", "Eintragen"):
+            german = writer.pending.draft.german if writer.pending is not None else False
+            if writer.approve():
+                self._begin_notch("calendar", Status.ADDING_EVENT)
+            else:
+                self._display_result("Diese Anfrage ist abgelaufen. Sag es bitte noch einmal." if german
+                                     else "That request expired. Ask Luma to add the event again.")
+        elif action in ("Undo", "Rückgängig"):
+            if writer.undo():
+                self._begin_notch("calendar", Status.ADDING_EVENT)
+        elif action in ("Cancel", "Abbrechen"):
+            german = writer.pending.draft.german if writer.pending is not None else False
+            writer.discard()
+            if announce:
+                self._display_result("Okay, nichts eingetragen." if german
+                                     else "Okay. Nothing was added to your calendar.")
+
+    @Slot(object, object)
+    def _event_added(self, proposal: EventProposal, saved: Saved) -> None:
+        from luma.agenda import compose
+
+        self._finish_notch("calendar", only_active=True)
+        title, when, _calendar = compose.draft_rows(proposal.draft, saved.calendar)
+        german = proposal.draft.german
+        heading = "Eingetragen" if german else "Added to Calendar"
+        actions = ("Rückgängig", "Fertig") if german else ("Undo", "Done")
+        if self._ask(heading, (title, when, saved.calendar), actions, timeout_ms=10_000, owner="event"):
+            self._event_question = "undo"
+            agenda_answer.ask("undo", title, german=german)
+            if german:
+                self._display_result(f"Eingetragen: „{title}“, {when}, in {saved.calendar}. "
+                                     "Zum Entfernen „rückgängig“ sagen oder Rückgängig wählen.")
+            else:
+                self._display_result(f"Added “{title}” on {when} to {saved.calendar}. "
+                                     "Say “undo” or choose Undo in the island to remove it.")
+        else:
+            self._finish_notch("calendar", Status.DONE, card=ResultCard(heading, (title, when)))
+            self._display_result(f"Eingetragen: „{title}“, {when}, in {saved.calendar}." if german
+                                 else f"Added “{title}” on {when} to {saved.calendar}.")
+        self.feedback.play(Cue.TASK)
+
+    @Slot(object)
+    def _event_removed(self, proposal: EventProposal) -> None:
+        self._finish_notch("calendar", only_active=True)
+        german = proposal.draft.german
+        heading = "Entfernt" if german else "Removed"
+        self._finish_notch("calendar", Status.DONE, card=ResultCard(heading, (proposal.draft.title,)))
+        self._display_result(f"„{proposal.draft.title}“ wurde wieder entfernt." if german
+                             else f"Removed “{proposal.draft.title}” from your calendar.")
+        self.feedback.play(Cue.TASK)
+
+    @Slot(str)
+    def _event_failed(self, error: str) -> None:
+        self._withdraw_question()
+        self._finish_notch("calendar", Status.ERROR)
+        self._display_result(error)
+        self.feedback.play(Cue.ERROR)
+
+    @Slot()
+    def _event_expired(self) -> None:
+        if self._question_owner == "event":
+            self._withdraw_question()
+
+    @Slot()
+    def _desktop_tidy(self) -> None:
+        self._finish_notch("desktop", Status.DONE, card=ResultCard("Desktop is tidy", ("Nothing needs to move",)))
+        self._display_result("Your Desktop is already tidy. Folders and files of an unknown kind stay where they are.")
+        self.feedback.play(Cue.RESPONSE)
+
+    @Slot(object)
+    def _desktop_organized(self, outcome: Outcome) -> None:
+        from luma.gui.desktop_organizer import moved_summary
+
+        self._finish_notch("desktop", only_active=True)
+        rows = moved_summary(outcome)
+        if not outcome.moved:
+            self._finish_notch("desktop", Status.ERROR)
+            self._display_result("Nothing moved. The files changed since the plan was made. Ask again to see a fresh plan.")
+            self.feedback.play(Cue.ERROR)
+            return
+        if not self._ask("Desktop organized", rows, ("Undo", "Done"), timeout_ms=10_000):
+            self._finish_notch("desktop", Status.DONE, card=ResultCard("Desktop organized", rows))
+        moved, *details = rows
+        folders = f" ({details[0].replace(' · ', ', ')})" if details else ""
+        skipped = "".join(f" {row}." for row in details[1:])
+        self._display_result(f"Done. {moved} into folders on your Desktop{folders}.{skipped} "
+                             "Choose Undo in the island to put them back.")
+        self.feedback.play(Cue.TASK)
+
+    @Slot(object)
+    def _desktop_restored(self, outcome: Outcome) -> None:
+        self._finish_notch("desktop", only_active=True)
+        moved = len(outcome.moved)
+        files = "1 file" if moved == 1 else f"{moved} files"
+        self._finish_notch("desktop", Status.DONE, card=ResultCard("Undone", (f"Put {files} back",)))
+        self._display_result(f"Put {files} back where they were on your Desktop.")
+        self.feedback.play(Cue.TASK)
+
+    @Slot(str)
+    def _desktop_failed(self, error: str) -> None:
+        self._withdraw_question()
+        self._finish_notch("desktop", Status.ERROR)
+        self._display_result(error)
+        self.feedback.play(Cue.ERROR)
+
+    @Slot()
+    def _desktop_expired(self) -> None:
+        self._withdraw_question()
+        self._finish_notch("desktop", Status.CANCELLED)
+
+    @Slot()
     def _desktop_finished(self) -> None:
         self._desktop_worker = None
         self._desktop_voice = False
@@ -711,7 +1036,7 @@ class LumaWindow(QMainWindow):
             return
         self._configure_notch()
         self.feedback.play(Cue.STARTUP)
-        if not configured(self.index_manager.db_path):
+        if needs_setup(self.index_manager.db_path):
             self._show_setup()
         if not self._closing:
             self.automations.start()
@@ -845,9 +1170,6 @@ class LumaWindow(QMainWindow):
         font.setPointSizeF(12.0)
         font.setWeight(QFont.Weight.Normal)
         self.status_label.setFont(font)
-        self.status_label.setStyleSheet(
-            "QLabel { color: rgba(248, 250, 255, 245); background: transparent; }"
-        )
         self.status_label.hide()
         layout.addWidget(self.status_label, alignment=Qt.AlignmentFlag.AlignCenter)
         self.keep_awake_label = QLabel()
@@ -856,10 +1178,10 @@ class LumaWindow(QMainWindow):
         self.keep_awake_label.setFont(tag_font)
         self.keep_awake_label.setTextFormat(Qt.TextFormat.PlainText)
         self.keep_awake_label.setAccessibleName("Keep Awake status")
-        self.keep_awake_label.setStyleSheet(self.status_label.styleSheet())
         self.keep_awake_label.setToolTip("Luma's temporary idle-sleep request. The display can still sleep.")
         self.keep_awake_label.hide()
         layout.addWidget(self.keep_awake_label, alignment=Qt.AlignmentFlag.AlignCenter)
+        self._style_floating_labels()
         self.reply = OrbReply(self, self.orb)
         self.reply.details_requested.connect(self._show_last_result)
         self.reply.dismissed.connect(self._dismiss_response)
@@ -913,6 +1235,8 @@ class LumaWindow(QMainWindow):
         self.manager.selection_ready.connect(self._on_file_selection_voice)
         self.manager.wake_detected.connect(self._on_wake_detected)
         self.manager.listening_started.connect(self._on_listening_started)
+        self.manager.answer_listening.connect(self._on_answer_listening)
+        self.manager.answer_ended.connect(self._on_answer_ended)
         self.manager.processing_started.connect(self._on_processing_started)
         self.manager.transcript_ready.connect(self._on_transcript_ready)
         self.manager.progress.connect(self._on_voice_progress)
@@ -930,12 +1254,21 @@ class LumaWindow(QMainWindow):
             center.show_status(text)
             return
         first_line = text.partition("\n")[0]
+        self._style_floating_labels()
         self.status_label.setText(
             self.status_label.fontMetrics().elidedText(
                 first_line, Qt.TextElideMode.ElideRight, WINDOW_WIDTH - 16
             )
         )
         self.status_label.show()
+
+    def _style_floating_labels(self) -> None:
+        """Status text beneath the orb shares the response's background-free, adaptive look."""
+        options = system_display_options()
+        dark = is_dark(str(self.window_settings.settings.value("command_center_theme", "System")))
+        for label in (self.status_label, self.keep_awake_label):
+            style_floating_text(label, dark=dark, high_contrast=options.high_contrast,
+                                reduce_transparency=options.reduce_transparency)
 
     def hide_status(self) -> None:
         self.status_label.clear()
@@ -984,6 +1317,20 @@ class LumaWindow(QMainWindow):
         if self._command_center is not None and self._command_center.isVisible():
             self._command_center.show_status("Listening…")
 
+    @Slot()
+    def _on_answer_listening(self) -> None:
+        # The island keeps showing the question; the orb shows that Luma is listening for the answer.
+        self.orb.set_state(OrbState.LISTENING)
+        self._begin_notch("voice", Status.LISTENING)
+        self.feedback.capture_active(True)
+
+    @Slot()
+    def _on_answer_ended(self) -> None:
+        self.feedback.capture_active(False)
+        self._finish_notch("voice")
+        if self.orb.state is OrbState.LISTENING:
+            self.orb.set_state(OrbState.RESPONDING if self.reply.isVisible() else OrbState.IDLE)
+
     def _on_processing_started(self) -> None:
         self.feedback.capture_active(False)
         self.orb.set_state(OrbState.PROCESSING)
@@ -1015,7 +1362,7 @@ class LumaWindow(QMainWindow):
             card = self.manager.result_card if from_voice else None
             text = result if from_voice and self.manager.public_preview else ""
             self._finish_notch("voice", Status.RESULT if card else Status.READY, only_active=True, card=card, text=text)
-        if not self._closing:
+        if not self._closing and monotonic() - self._asked_at > 2.0:
             self.feedback.play(Cue.RESPONSE)
 
     def _on_voice_cancelled(self) -> None:
@@ -1059,6 +1406,7 @@ class LumaWindow(QMainWindow):
             self._file_dialog.listen.setEnabled(True)
             self._file_dialog.status.setText(error)
             self._return_to_idle()
+            self._finish_notch("voice", Status.ERROR)
             return
         self._display_result(error)
         self._finish_notch("voice", Status.ERROR)
@@ -1080,7 +1428,7 @@ class LumaWindow(QMainWindow):
             "chat", Status.OFFLINE if offline else Status.READY if success else Status.ERROR,
             only_active=success,
         )
-        if not self._closing:
+        if not self._closing and (not success or monotonic() - self._asked_at > 2.0):
             self.feedback.play(Cue.RESPONSE if success else Cue.ERROR)
 
     def _on_task_completed(self, success: bool) -> None:
@@ -1161,6 +1509,10 @@ class LumaWindow(QMainWindow):
         self._shutdown_poll.start()
         self._close_notch()
         self._cancel_desktop_action()
+        if self._organizer is not None:
+            self._organizer.cancel()
+        if self._agenda is not None:
+            self._agenda.cancel()
         if self._power is not None:
             self._power.shutdown()
         if self._selection_shortcut is not None:

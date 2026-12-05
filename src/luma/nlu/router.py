@@ -5,11 +5,15 @@ from rapidfuzz.distance import DamerauLevenshtein
 from luma.actions.calculator import calculate
 from luma.actions.math_requests import is_calculation_request
 from luma.actions.schedules import parse_schedule
+from luma.agenda import answer as agenda_answer
+from luma.agenda import request as agenda_request
 from luma.core.command import Command, Intent
 from luma.diagnostics import parse as diagnostic_request
 from luma.maintenance import mode_for
+from luma.markets import request as market_request
 from luma.nlu import everyday
-from luma.weather.recognition import named_weather, weather_period
+from luma.weather import locate as weather_context
+from luma.weather import request as weather_request
 from luma.window_management import parse as window_request
 
 OPEN_PREFIXES = (
@@ -26,6 +30,26 @@ CALCULATE_PREFIXES = (
     "berechne ",
     "rechne ",
 )
+
+
+def _calendar(text: str) -> Command | None:
+    """A new event, the time for one Luma asked about, or a question about the calendar."""
+    if agenda_request.wants_event(text) and agenda_request.parse_draft(text) is not None:
+        return Command(Intent.ADD_EVENT)
+    missing = agenda_request.awaiting()
+    if missing is not None and agenda_request.complete(missing, text) is not None:
+        return Command(Intent.ADD_EVENT, "follow-up")
+    query = agenda_request.parse_query(text)
+    if query is not None:
+        return Command(Intent.AGENDA, query.kind)
+    recent = agenda_request.recent_query()
+    weather_at = weather_context.answered_at()
+    if recent is not None and (weather_at is None or recent[1] > weather_at):
+        # “And tomorrow?” follows whichever of the calendar and the weather answered last.
+        follow = agenda_request.follow_up(text)
+        if follow is not None:
+            return Command(Intent.AGENDA, follow.kind)
+    return None
 
 
 def route_command(text: str) -> Command:
@@ -45,6 +69,9 @@ def route_command(text: str) -> Command:
         if tool_request.startswith(invocation):
             tool_request = tool_request[len(invocation):].lstrip()
             break
+    # “Yes” or “undo” answers the calendar question the island is showing, when it is the next request.
+    if (answer := agenda_answer.read(cleaned)) is not None:
+        return Command(Intent.ANSWER_EVENT, answer.choice)
     if (maintenance := mode_for(tool_request)) is not None:
         return Command(Intent.MAINTENANCE, maintenance)
     if tool_request in {
@@ -85,22 +112,24 @@ def route_command(text: str) -> Command:
         return Command(intent=Intent.OPEN_CONVERTER, target=None)
     if tool_request in {"open calendar", "open google calendar", "öffne kalender", "kalender öffnen"}:
         return Command(Intent.OPEN_CALENDAR)
-    if tool_request in {
-        "what meetings do i have tomorrow", "show my meetings tomorrow", "show tomorrow's calendar",
-        "what's on my calendar tomorrow", "what is on my calendar tomorrow",
-        "welche termine habe ich morgen", "zeige meine termine morgen",
-    }:
-        return Command(Intent.OPEN_CALENDAR, "tomorrow")
-    if (calendar := everyday.calendar_day(tool_request)) is not None:
+    if (calendar := _calendar(cleaned)) is not None:
         return calendar
     if (conversion := everyday.conversion(tool_request)) is not None:
         return conversion
+    if (quote := market_request.parse(cleaned)) is not None:
+        return Command(Intent.MARKET_QUOTE, quote.spelled)
+    if (index := everyday.index_request(tool_request)) is not None:
+        return Command(Intent.INDEX_FILES, index)
     if (file_search := everyday.file_search(tool_request)) is not None:
         return file_search
     if parse_schedule(cleaned) is not None:
         return Command(Intent.SCHEDULE, cleaned)
 
-    # Recognize both English and German file-opening commands.
+    # Recognize both English and German file-opening commands, including a polite lead-in.
+    polite = re.match(r"(?:please|bitte|can you|could you|would you)\s+(?=open\s|öffne)", lowered)
+    if polite:
+        cleaned = cleaned[polite.end():]
+        lowered = lowered[polite.end():]
     for prefix in OPEN_PREFIXES:
         if lowered.startswith(prefix):
             target = cleaned[len(prefix):].strip()
@@ -177,11 +206,10 @@ def route_command(text: str) -> Command:
     ):
         return Command(intent=Intent.OPEN_FILE, target=cleaned)
 
-    if named := named_weather(cleaned):
-        period, place = named
-        return Command(Intent.WEATHER, f"{period}:{place}")
-    period = weather_period(cleaned)
-    if period is not None:
-        return Command(intent=Intent.WEATHER, target=period)
+    if (weather := weather_request.parse(cleaned)) is not None:
+        return Command(Intent.WEATHER, weather.target())
+    # "What about Friday?" is a weather question only right after a weather answer.
+    if weather_context.recent() is not None and weather_request.follow_up(cleaned) is not None:
+        return Command(Intent.WEATHER, "follow-up")
 
     return Command(intent=Intent.UNKNOWN, target=None)

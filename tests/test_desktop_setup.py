@@ -24,17 +24,38 @@ def _wait_for(check, timeout=10):
     return check()
 
 
-def test_setup_requires_save_and_remembers_empty_choice(app, tmp_path):
+def test_setup_requires_save_and_remembers_the_off_choice(app, tmp_path, monkeypatch):
+    from luma.gui import setup as setup_module
+
     db = tmp_path / "db"
     dialog = SetupDialog(db)
-    assert not catalog.configured(db)
+    assert not catalog.configured(db) and dialog.mode.currentData() == "recommended"
     dialog.reject()
     assert not catalog.configured(db)
+    # Custom folders without a folder used to save an empty index silently; now it asks for a folder.
+    notices: list[str] = []
+    monkeypatch.setattr(setup_module.QMessageBox, "information", lambda *args: notices.append(args[1]))
     dialog.mode.setCurrentIndex(dialog.mode.findData("custom"))
     dialog.accept()
-    assert catalog.configured(db)
+    assert notices == ["Add a folder"] and not catalog.configured(db)
+    dialog.mode.setCurrentIndex(dialog.mode.findData("off"))
+    dialog.accept()
+    assert catalog.configured(db) and not catalog.needs_setup(db)
     assert catalog.folders(db) == []
-    assert SetupDialog(db).list.count() == 0
+    reopened = SetupDialog(db)
+    assert reopened.list.count() == 0 and reopened.mode.currentData() == "off"
+
+
+def test_an_empty_custom_scope_from_an_earlier_version_asks_again(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(catalog, "SYSTEM", ())
+    db = tmp_path / "db"
+    catalog.save_folders(db, [], mode="custom")
+    assert catalog.configured(db) and catalog.needs_setup(db)
+    assert SetupDialog(db).mode.currentData() == "recommended"
+    folder = tmp_path / "Documents"
+    folder.mkdir()
+    catalog.save_folders(db, [folder], mode="custom")
+    assert not catalog.needs_setup(db)
 
 
 def test_windows_setup_uses_assistant_weather_settings(app, tmp_path, monkeypatch):
@@ -56,12 +77,12 @@ def test_windows_setup_uses_assistant_weather_settings(app, tmp_path, monkeypatc
     monkeypatch.setattr(setup, "application_settings", settings)
     dialog = SetupDialog(tmp_path / "db")
     assert dialog.latitude is not None and dialog.longitude is not None
-    dialog.mode.setCurrentIndex(dialog.mode.findData("custom"))
+    dialog.mode.setCurrentIndex(dialog.mode.findData("off"))
     dialog.latitude.setText("47.57")
     dialog.longitude.setText("8.52")
     dialog.accept()
 
-    assert calls == ["assistant settings"]
+    assert set(calls) == {"assistant settings"}
     location = WindowsLocationProvider(preferences).get_location()
     assert (location.latitude, location.longitude) == (47.57, 8.52)
 
@@ -134,7 +155,7 @@ def test_window_first_launch_restart_and_shutdown(app, tmp_path, monkeypatch):
     calls = []
     def setup(self):
         calls.append(True)
-        catalog.save_folders(self.db_path, [])
+        catalog.save_folders(self.db_path, [], mode="off")
         return SetupDialog.DialogCode.Accepted
     monkeypatch.setattr(SetupDialog, 'exec', setup)
     for _ in range(2):

@@ -1,64 +1,84 @@
 """Backward-compatible command entry point using typed, allowlisted actions."""
 
+import json
 import logging
 import sys
 import time
 from collections.abc import Callable
+from dataclasses import replace
+from datetime import datetime, timedelta
+from datetime import time as day_time
 from pathlib import Path
 
 from luma.actions.files import open_file_error
 from luma.actions.math_requests import answer_calculation
 from luma.actions.schedules import Confirm, run_schedule
+from luma.agenda import answer as agenda_answer
+from luma.agenda import compose as agenda_compose
+from luma.agenda import request as agenda_request
+from luma.agenda import sources as agenda_sources
 from luma.ai.service import get_interpreter
 from luma.core.command import Intent, file_selection_command
 from luma.core.execution import ActionRegistry, ActionRequest, ActionResult, Capability
 from luma.core.presentation import ResultCard
-from luma.knowledge import OPEN_METEO_SOURCE, Citation
-from luma.location.provider import LocationError
+from luma.integrations.credentials import CredentialError, read_secret
+from luma.integrations.google_calendar import CalendarError
+from luma.integrations.google_oauth import GoogleAuthError
+from luma.integrations.http import NetworkError
+from luma.knowledge import OPEN_METEO_SOURCE, TWELVE_DATA_SOURCE, Citation
+from luma.markets import quotes as market_quotes
+from luma.markets import request as market_request
+from luma.markets.twelve_data import KEY_SLOT as TWELVE_DATA_KEY_SLOT
+from luma.markets.twelve_data import MarketDataError, TwelveData
 from luma.nlu.router import route_command
-from luma.paths import database_path
+from luma.paths import application_settings, database_path
+from luma.search.catalog import (
+    IndexReport,
+    configured,
+    folders,
+    indexed_count,
+    synchronize_report,
+)
 from luma.search.matcher import (
     AmbiguousFiles,
     FileSearch,
     can_open_indexed,
+    describe_opened,
     search_files,
+    short_path,
 )
 from luma.services.logger import log_command
-from luma.weather.formatter import describe_weather_code, format_weather
-from luma.weather.models import WeatherPeriod
+from luma.weather import locate as weather_locate
+from luma.weather import report as weather_report
+from luma.weather import request as weather_request
 from luma.weather.open_meteo import OpenMeteoProvider
 from luma.weather.provider import WeatherError
-from luma.weather.service import WeatherService
-
-_PERIOD_FROM_TARGET: dict[str, WeatherPeriod] = {
-    "yesterday": WeatherPeriod.YESTERDAY,
-    "today": WeatherPeriod.TODAY,
-    "tomorrow": WeatherPeriod.TOMORROW,
-}
 
 
 def _ms_since(start: float) -> float:
     return (time.perf_counter() - start) * 1000
 
 
-def _parse_period(target: str) -> WeatherPeriod | None:
-    return _PERIOD_FROM_TARGET.get(target.lower())
+_NO_FOLDERS = ("File search isn't set up yet. Say “Index my files” to choose folders, such as your Desktop, "
+               "Documents and Downloads.")
 
 
-def get_weather_service() -> WeatherService:
-    """Create a weather provider with platform-specific location access."""
-    if sys.platform == "win32":
-        from luma.location.windows import WindowsLocationProvider
-        location_provider = WindowsLocationProvider()
-    elif sys.platform == "darwin":
-        from luma.location.macos import MacOSLocationProvider
-        location_provider = MacOSLocationProvider()
-    else:
-        raise LocationError("Location is unavailable on this platform.")
-    return WeatherService(
-        location_provider=location_provider,
-        weather_provider=OpenMeteoProvider(),
-    )
+def _index_state(db_path: Path) -> tuple[int, int]:
+    """Approved folders and indexed files; (0, 0) before setup."""
+    if not db_path.exists() or not configured(db_path):
+        return 0, 0
+    return len(folders(db_path)), indexed_count(db_path)
+
+
+def _not_found(target: str, label: str, db_path: Path) -> str:
+    approved, files = _index_state(db_path)
+    if not approved:
+        return f"File not found: {_NO_FOLDERS}"
+    if not files:
+        return "File not found: your file index is empty. Say “Index my files” to scan your approved folders."
+    places = "folder" if approved == 1 else "folders"
+    return (f"File not found: no indexed file matches “{label or target}” in your {approved:,} approved {places} "
+            f"({files:,} files). If you added it recently, say “Update my file index”.")
 
 
 def _open_indexed_file(
@@ -70,15 +90,15 @@ def _open_indexed_file(
         return ActionResult("Unknown command.", False, "missing_target")
 
     db_path = database_path()
-    search = search_files(target, db_path)
+    search = search_files(target, db_path, stop_requested=request.stop_requested)
     if search.matches and search.direct is None:
         selection = AmbiguousFiles(search)
-        if request.source == "voice":
+        if request.source in {"voice", "chat"}:
             raise selection
         return ActionResult(selection.describe_choices(), False, "ambiguous_file", log=False)
 
     if search.direct is None:
-        return ActionResult(f"File not found: {target}", False, "file_not_found")
+        return ActionResult(_not_found(target, search.label, db_path), False, "file_not_found")
 
     file_path = search.direct.path
     # Recheck the approved index immediately before the OS open call.
@@ -96,7 +116,48 @@ def _open_indexed_file(
 
     if on_file_opened is not None:
         on_file_opened(search, file_path)
-    return ActionResult(f"Opened file: {file_path}", True)
+    return ActionResult(describe_opened(file_path), True)
+
+
+def describe_index(report: IndexReport) -> str:
+    places = "folder" if report.roots == 1 else "folders"
+    changes = (f"{report.added:,} new, {report.removed:,} removed" if report.added or report.removed
+               else "no changes since the last scan")
+    lines = [f"File index updated: {report.files:,} files in {report.roots:,} approved {places} ({changes})."]
+    if report.missing:
+        lines.append("Approved folders that no longer exist: "
+                     + ", ".join(short_path(Path(path)) for path in report.missing[:5]) + ".")
+    if report.inaccessible:
+        shown = ", ".join(short_path(Path(path)) for path in report.inaccessible[:5])
+        more = f" and {len(report.inaccessible) - 5:,} more" if len(report.inaccessible) > 5 else ""
+        lines.append(f"{len(report.inaccessible):,} folders could not be read (permission denied): {shown}{more}."
+                     if len(report.inaccessible) != 1 else f"1 folder could not be read (permission denied): {shown}.")
+        if sys.platform == "darwin":
+            lines.append("Allow access in System Settings › Privacy & Security › Files and Folders.")
+    other = [error for error in report.errors if "permission denied" not in error.casefold()
+             and "operation not permitted" not in error.casefold()]
+    if other:
+        lines.append(f"{len(other):,} other problems: " + "; ".join(other[:3]))
+    return "\n".join(lines)
+
+
+def _index_files(request: ActionRequest, on_tool_opened: Callable[[str], None] | None) -> ActionResult:
+    db_path = database_path()
+    if not _index_state(db_path)[0]:
+        if on_tool_opened is not None:
+            on_tool_opened("index-setup")
+        return ActionResult(_NO_FOLDERS, False, "index_not_configured")
+    never: Callable[[], bool] = lambda: False
+    report = synchronize_report(
+        db_path, request.stop_requested or never, rebuild=request.command.target == "rebuild",
+    )
+    if report.cancelled:
+        raise InterruptedError("Indexing cancelled.")
+    if on_tool_opened is not None:
+        on_tool_opened("index-updated")
+    unreadable = set(report.missing) | set(report.inaccessible)
+    failed = all(str(root) in unreadable for root in folders(db_path))
+    return ActionResult(describe_index(report), not failed, "index_failed" if failed else None)
 
 
 def _calculate(request: ActionRequest) -> ActionResult:
@@ -112,61 +173,168 @@ def _calculate(request: ActionRequest) -> ActionResult:
 
 
 def _weather(request: ActionRequest) -> ActionResult:
-    target, _, place = (request.command.target or "").partition(":")
-    period = _parse_period(target)
-    if period is None:
+    target = request.command.target or ""
+    weather = weather_request.parse(request.input_text or "")
+    if weather is None and (follow := weather_request.follow_up(request.input_text or "")) is not None:
+        previous = weather_locate.recent()
+        weather = weather_request.merge(previous[0], follow) if previous else replace(follow, day=follow.day or "today")
+    if weather is None:
+        # A validated AI fallback carries only a period.
+        weather = weather_request.from_target(target)
+    if weather is None:
         return ActionResult("Unknown weather period.", False, "invalid_weather_period")
-    if place:
-        return _named_weather(place, period, request)
-    if request.source in {"voice", "chat"}:
-        return ActionResult(
-            "Name a city, for example ‘Weather in Zürich, Switzerland’.", False, "weather_location_required",
+    provider = OpenMeteoProvider(timeout=6.0, stop_requested=request.stop_requested)
+    try:
+        place = weather_locate.resolve(
+            weather, lambda name: provider.geocode(name, german=weather.german), application_settings(),
+            weather_device_location(),
         )
-    try:
-        day = get_weather_service().get_weather(period)
-    except LocationError:
-        return ActionResult("Location unavailable.", False, "location_failed")
-    except WeatherError:
-        return ActionResult("Weather unavailable.", False, "weather_failed")
-    return ActionResult(format_weather(day, period), True)
-
-
-
-def _named_weather(place: str, period: WeatherPeriod, request: ActionRequest) -> ActionResult:
-    try:
-        forecast = OpenMeteoProvider(stop_requested=request.stop_requested).get_named_forecast(place)
+        request.check_cancel()
+        forecast = provider.forecast(place, hourly=weather.hourly)
+        request.check_cancel()
+        report = weather_report.compose(forecast, weather)
+    except weather_locate.LocationNeeded as error:
+        return ActionResult(str(error), False, "weather_location_required")
     except WeatherError as error:
         return ActionResult(str(error), False, "weather_failed")
-    request.check_cancel()
-    index = tuple(WeatherPeriod).index(period)
-    day = forecast.days[index]
-    temperature = f"↓ {round(day.temperature_min_c)}°  ↑ {round(day.temperature_max_c)}°"
-    current = ""
-    if period is WeatherPeriod.TODAY:
-        if forecast.current_c is None or forecast.current_code is None or forecast.current_time is None:
-            current = "Current conditions unavailable"
-        else:
-            condition = describe_weather_code(forecast.current_code)
-            icon = {0: "☀", 1: "☀", 2: "☁", 3: "☁"}.get(forecast.current_code, "")
-            time_label = forecast.current_time.strftime("%H:%M")
-            current = f"{icon} {round(forecast.current_c)} °C · {condition} · {time_label} local".strip()
-    elif period is WeatherPeriod.TOMORROW:
-        current = describe_weather_code(day.weather_code).capitalize()
-    outlook = f"{day.date:%a %d %b} · {temperature} · {day.precipitation_probability}% precipitation"
-    tomorrow = forecast.days[-1]
-    next_day = (
-        f"Tomorrow · {round(tomorrow.temperature_min_c)}–{round(tomorrow.temperature_max_c)} °C"
-        f" · {describe_weather_code(tomorrow.weather_code)}"
-        if period is WeatherPeriod.TODAY else ""
-    )
-    rows = tuple(row for row in (current, outlook, next_day, "Open-Meteo · CC BY 4.0") if row)
-    text = "\n".join((forecast.location, format_weather(day, period), *rows))
-    parts = forecast.location.split(", ")
-    short_location = ", ".join((parts[0], parts[-1])) if len(parts) > 2 else forecast.location
+    weather_locate.remember(replace(weather, day=report.day.isoformat(), follow_up=False), place)
     return ActionResult(
-        text, True, card=ResultCard(f"Weather · {short_location}", rows),
-        citation=Citation("Weather data by Open-Meteo · CC BY 4.0", OPEN_METEO_SOURCE),
+        report.text, True, card=ResultCard(report.title, report.rows),
+        citation=Citation("Open-Meteo · CC BY 4.0", OPEN_METEO_SOURCE),
     )
+
+
+def _market_quote(request: ActionRequest) -> ActionResult:
+    parsed = market_request.parse(request.input_text or "") or market_request.QuoteRequest(
+        (request.command.target or "").casefold(), request.command.target or "")
+    if not parsed.query:
+        return ActionResult("Name a company, ticker or index, for example “Tesla stock price”.", False, "quote_missing")
+    online = application_settings().value("online_knowledge_enabled", False, type=bool) is True
+    if not online:
+        return ActionResult("Stock quotes come from Twelve Data online. Turn on Online lookup in Options, then ask "
+                            "again.", False, "online_disabled")
+    try:
+        api_key = market_key()
+    except CredentialError as error:
+        return ActionResult(str(error), False, "quote_failed")
+    if not api_key:
+        return ActionResult("Stock quotes need your own free Twelve Data API key. Add it in Options › Market data; "
+                            "the free plan is for personal use.", False, "quote_key_missing")
+    provider = TwelveData(api_key, stop=request.stop_requested)
+    try:
+        result = market_quotes.answer(parsed, provider)
+    except market_quotes.Ambiguous as error:
+        return ActionResult(str(error), False, "quote_ambiguous")
+    except MarketDataError as error:
+        return ActionResult(str(error), False, "quote_failed")
+    request.check_cancel()
+    return ActionResult(result.text, True, card=ResultCard(result.title, result.rows),
+                        citation=Citation("Market data by Twelve Data", TWELVE_DATA_SOURCE))
+
+
+def calendar_events(start: datetime, end: datetime, stop: Callable[[], bool] | None) -> tuple:
+    """Events in the connected calendar; replaced in tests."""
+    return agenda_sources.read(start, end, stop)
+
+
+def calendar_target(stop: Callable[[], bool] | None) -> agenda_sources.Target:
+    """Where an approved event will go; replaced in tests."""
+    return agenda_sources.target(stop)
+
+
+def _calendar_failure(error: Exception, on_tool_opened: Callable[[str], None] | None) -> ActionResult:
+    if isinstance(error, agenda_sources.NotConnected):
+        if on_tool_opened is not None:
+            on_tool_opened("calendar-connect")
+        return ActionResult(str(error), False, "calendar_not_connected")
+    if isinstance(error, NetworkError):
+        return ActionResult("Couldn't reach your calendar. Check your internet connection and try again.", False,
+                            "calendar_offline")
+    return ActionResult(str(error) or "Calendar is unavailable right now.", False, "calendar_failed")
+
+
+_CALENDAR_ERRORS = (CalendarError, CredentialError, GoogleAuthError, NetworkError, OSError)
+
+
+def _agenda(request: ActionRequest, on_tool_opened: Callable[[str], None] | None) -> ActionResult:
+    now = datetime.now().astimezone()
+    text = request.input_text or ""
+    query = agenda_request.parse_query(text, now) or agenda_request.follow_up(text, now) or agenda_request.AgendaQuery(
+        "day", now.date(), 1, "today")
+    if query.kind == "next":
+        # Start a little earlier so an event that is already under way counts as “now”.
+        start, end = now - timedelta(hours=12), now + timedelta(days=30)
+    else:
+        start = datetime.combine(query.first, day_time()).astimezone()
+        # A day looks a week ahead, so an empty day can say what comes next.
+        end = datetime.combine(query.first + timedelta(days=query.days if query.kind != "day" else 8),
+                               day_time()).astimezone()
+    try:
+        events = calendar_events(start, end, request.stop_requested)
+    except InterruptedError:
+        raise
+    except _CALENDAR_ERRORS as error:
+        return _calendar_failure(error, on_tool_opened)
+    request.check_cancel()
+    answer = agenda_compose.answer(query, events, now)
+    agenda_request.remember_query(query)
+    return ActionResult(answer.text, True, card=answer.card)
+
+
+def _add_event(request: ActionRequest, on_tool_opened: Callable[[str], None] | None) -> ActionResult:
+    now = datetime.now().astimezone()
+    text = request.input_text or ""
+    if request.command.target == "follow-up" and (missing := agenda_request.awaiting()) is not None:
+        draft: agenda_request.EventDraft | agenda_request.MissingTime | None = agenda_request.complete(missing, text, now)
+    else:
+        draft = agenda_request.parse_draft(text, now)
+    if isinstance(draft, agenda_request.MissingTime):
+        agenda_request.remember_missing(draft)
+        question = (f"Wann soll ich „{draft.title}“ eintragen? Zum Beispiel „morgen um 15 Uhr“." if draft.german
+                    else f"When should I add “{draft.title}”? For example “tomorrow at 3 pm”.")
+        return ActionResult(question, True, log=False)
+    if draft is None:
+        return ActionResult("Say the event and when, for example “add dentist tomorrow at 3 pm”.", False,
+                            "event_unclear", log=False)
+    agenda_request.forget_missing()
+    if on_tool_opened is None:
+        return ActionResult("Open Luma on your desktop to add calendar events.", False, "ui_unavailable", log=False)
+    try:
+        target = calendar_target(request.stop_requested)
+    except InterruptedError:
+        raise
+    except _CALENDAR_ERRORS as error:
+        failure = _calendar_failure(error, on_tool_opened)
+        return replace(failure, log=False)
+    request.check_cancel()
+    proposal = {"draft": json.loads(draft.to_json()), "target": {"kind": target.kind, "name": target.name}}
+    on_tool_opened("calendar-add:" + json.dumps(proposal, ensure_ascii=False))
+    if target.kind == "browser":
+        return ActionResult(
+            f"Opening Google Calendar with “{draft.title}” filled in. Select Save there to add it.", True, log=False,
+        )
+    return ActionResult(agenda_compose.draft_sentence(draft, target.name), True, log=False)
+
+
+def _answer_event(request: ActionRequest, on_tool_opened: Callable[[str], None] | None) -> ActionResult:
+    """Carry out “yes”, “no” or “undo” for the calendar question the island is showing."""
+    question = agenda_answer.asking()
+    answer = agenda_answer.parse(request.input_text or "")
+    if question is None or answer is None or answer.choice != request.command.target or on_tool_opened is None:
+        return ActionResult("There is no calendar question to answer right now.", False, "no_question", log=False)
+    on_tool_opened(f"calendar-answer:{answer.choice}")
+    return ActionResult(agenda_answer.reply(answer, question), True, log=False)
+
+
+def market_key() -> str | None:
+    """The user's Twelve Data key from the system credential vault; replaced in tests."""
+    return read_secret(TWELVE_DATA_KEY_SLOT)
+
+
+def weather_device_location():
+    """The platform's one-shot location provider; replaced in tests."""
+    return weather_locate.device_provider()
+
 
 def _open_tool(tool: str, title: str, on_tool_opened: Callable[[str], None] | None) -> ActionResult:
     if on_tool_opened is None:
@@ -186,6 +354,12 @@ def _command_registry(
         lambda item: _open_indexed_file(item, on_file_opened),
     )
     registry.register(Capability(Intent.CALCULATE, "Calculate"), _calculate)
+    registry.register(Capability(Intent.AGENDA, "Answer calendar questions"),
+                      lambda item: _agenda(item, on_tool_opened))
+    registry.register(Capability(Intent.ADD_EVENT, "Propose a calendar event for approval"),
+                      lambda item: _add_event(item, on_tool_opened))
+    registry.register(Capability(Intent.ANSWER_EVENT, "Answer the calendar question in the island"),
+                      lambda item: _answer_event(item, on_tool_opened))
     registry.register(Capability(Intent.WEATHER, "Weather"), _weather)
     registry.register(
         Capability(Intent.OPEN_CONVERTER, "Open Converter"),
@@ -254,6 +428,8 @@ def _command_registry(
         if on_tool_opened is None:
             return ActionResult("Open Luma’s desktop panel to review maintenance.", False, "ui_unavailable", log=False)
         on_tool_opened(f"maintenance-{item.command.target}")
+        if item.command.target == "desktop":
+            return ActionResult("Looking at your Desktop. Nothing moves until you approve.", True, log=False)
         return ActionResult("Opened a maintenance review in Luma.", True, log=False)
 
     registry.register(Capability(Intent.MAINTENANCE, "Review app updates and approved local files"), maintenance)
@@ -273,7 +449,10 @@ def _command_registry(
             else:
                 note = f" Add {name} with Add files or by dropping it; it has no single match in your indexed folders."
         on_tool_opened(f"convert:{category}:{output}:{path}")
-        return ActionResult(f"Opened the Converter for {output}.{note}", True, log=False)
+        return ActionResult(
+            f"Opened the Converter for {output}.{note}", True, log=False,
+            card=ResultCard("Ready to convert", ("Review the file and format in Luma.",)),
+        )
 
     registry.register(Capability(Intent.CONVERT, "Prepare a local file conversion"), convert)
 
@@ -285,6 +464,11 @@ def _command_registry(
         return ActionResult(f"Searching approved files for {query}." if query else "Type a file name to search.", True, log=False)
 
     registry.register(Capability(Intent.SEARCH_FILES, "Search indexed file names"), find_files)
+    registry.register(Capability(Intent.MARKET_QUOTE, "Look up a market quote"), _market_quote)
+    registry.register(
+        Capability(Intent.INDEX_FILES, "Update the index of approved folders"),
+        lambda item: _index_files(item, on_tool_opened),
+    )
     return registry
 
 
@@ -333,8 +517,6 @@ def process_command(
             logging.getLogger(__name__).debug("AI fallback failed", exc_info=True)
             ai_error = f"{type(error).__name__}: {error}"
 
-    if ai_used and command.intent is Intent.WEATHER and source in {"voice", "chat"}:
-        command.target = None
     registry = _command_registry(on_file_opened, on_tool_opened)
     result = registry.dispatch(
         ActionRequest(command=command, input_text=input_text, source=source, stop_requested=stop_requested),

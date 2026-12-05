@@ -107,6 +107,20 @@ _FILE_SEARCH = (
     re.compile(r"find\s+(?:the\s+|my\s+)?(?P<query>.+?)\s+(?:document|file|pdf)s?"),
     re.compile(r"(?:suche|finde)\s+(?:nach\s+)?(?:dem\s+|der\s+|das\s+|meine[mnr]?\s+)?(?:dokument|datei|pdf)"
                r"(?:\s+(?:namens\s+)?(?P<query>.+))?"),
+    # `Find my CV`, `Suche meine Präsentation`: a possessive keeps web questions out.
+    re.compile(r"(?:find|search\s+for|look\s+for|locate)\s+(?P<query>my\s+.+)"),
+    re.compile(r"(?:suche|such|finde)\s+(?:nach\s+)?(?P<query>(?:meine[mnrs]?|meinem)\s+.+)"),
+)
+_INDEX = re.compile(
+    r"(?:please\s+|can you\s+|could you\s+)?(?:"
+    r"(?P<verb>re-?index|index|scan)\s+(?:all\s+)?(?:my|the)\s+(?:files|documents|folders)(?:\s+again)?|"
+    r"(?P<verb2>update|refresh|rebuild|rescan|re-?create)\s+(?:my|the)\s+(?:file\s+|search\s+)?index|"
+    r"(?P<verb3>update|refresh|rebuild)\s+index|rebuild\s+file\s+index|reindex)"
+    r"|(?:bitte\s+)?(?:"
+    r"(?:indiziere|indexiere|scanne)\s+(?:bitte\s+)?(?:alle\s+)?(?:meine|die)\s+(?:dateien|dokumente|ordner)(?:\s+neu)?|"
+    r"(?P<verb_de>aktualisiere|erneuere|baue)\s+(?:bitte\s+)?(?:meinen|den)\s+(?:datei|such)?index(?:\s+neu(?:\s+auf)?)?|"
+    r"(?:datei|such)?index\s+(?P<verb_de2>aktualisieren|erneuern|neu\s+aufbauen)|"
+    r"(?:dateien|meine\s+dateien)\s+(?:neu\s+)?indizieren)"
 )
 _DEICTIC = frozenset({"this", "that", "it", "dieses", "dies", "das"})
 _CALENDAR = re.compile(
@@ -131,6 +145,7 @@ def file_search(text: str) -> Command | None:
     for pattern in _FILE_SEARCH:
         if match := pattern.fullmatch(text):
             query = (match.groupdict().get("query") or "").strip(" .?!\"'")
+            query = re.sub(r"^(?:my|meine[mnrs]?|meinem)\s+", "", query)
             words = query.split()
             if words and words[0] in _DEICTIC:
                 query = " ".join(words[1:])
@@ -146,3 +161,14 @@ def calendar_day(text: str) -> Command | None:
         return None
     when = next((value for value in match.groupdict().values() if value), "today")
     return Command(Intent.OPEN_CALENDAR, {"heute": "today", "morgen": "tomorrow"}.get(when, when))
+
+
+def index_request(text: str) -> str | None:
+    """`Index my files` → `update`; `Rebuild my file index` → `rebuild`."""
+    match = _INDEX.fullmatch(text)
+    if match is None:
+        return None
+    rebuild = (match["verb2"] in {"rebuild", "recreate", "re-create"} or match["verb3"] == "rebuild"
+               or text.startswith("rebuild") or match["verb_de"] == "baue" or match["verb_de2"] == "neu aufbauen"
+               or text.endswith(" neu auf"))
+    return "rebuild" if rebuild else "update"

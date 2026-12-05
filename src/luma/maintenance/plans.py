@@ -188,7 +188,7 @@ def preview(snapshot: Snapshot, names: tuple[str, ...], cancelled: Cancel) -> Pl
             for name in affected:
                 retained[name] = (keep, indexed[keep].identity)
     identifier = uuid4().hex
-    organize = snapshot.mode == "downloads"
+    organize = snapshot.mode in ("downloads", "desktop")
     parents = {name: indexed[name].category if organize else RECOVERY + identifier for name in names}
     directories = parent_snapshot(scope, set(parents.values()))
     if not organize and any(value is not None for value in directories.values()):

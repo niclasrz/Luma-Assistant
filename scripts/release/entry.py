@@ -19,6 +19,15 @@ if __name__ == "__main__":
             report = {"desktop_smoke_exception": traceback.format_exc()}
             Path(sys.argv[2]).write_text(json.dumps(report, indent=2), encoding="utf-8")
             raise SystemExit(1) from None
+    elif len(sys.argv) == 3 and sys.argv[1] == "--files-smoke":
+        from files_smoke import files_smoke
+        files_smoke(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == "--weather-smoke":
+        from weather_smoke import weather_smoke
+        weather_smoke(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == "--quotes-smoke":
+        from quotes_smoke import quotes_smoke
+        quotes_smoke(sys.argv[2])
     elif len(sys.argv) == 3 and sys.argv[1] == "--release-inference":
         from inference import inference
         inference(sys.argv[2])

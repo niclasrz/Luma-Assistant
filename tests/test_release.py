@@ -333,8 +333,10 @@ def test_release_metadata_and_entitlements():
         ).read_bytes()
     )
 
+    # The microphone for voice, and calendars for questions about the day and approved new events.
     assert entitlements == {
-        "com.apple.security.device.audio-input": True
+        "com.apple.security.device.audio-input": True,
+        "com.apple.security.personal-information.calendars": True,
     }
 
     source = (
@@ -345,6 +347,7 @@ def test_release_metadata_and_entitlements():
     assert '"CFBundleVersion": "1"' in source
     assert 'bundle_identifier="com.niclasrz.lumaassistant"' in source
     assert 'console=False' in source
+    assert '"NSCalendarsFullAccessUsageDescription"' in source and '"EventKit"' in source
     assert 'target_arch="arm64"' in source
 
 

@@ -115,13 +115,14 @@ def _population_link(country: str) -> str:
 
 
 OPEN_METEO_SOURCE = "https://open-meteo.com/en/docs"
+TWELVE_DATA_SOURCE = "https://twelvedata.com/"
 
 
 def trusted_source_url(url: str) -> bool:
     python_origin = "https://www.python.org"
     return (
         url == ECB_SOURCE
-        or url in {_SWISS_CIVICS_EN, _SWISS_CIVICS_DE, OPEN_METEO_SOURCE}
+        or url in {_SWISS_CIVICS_EN, _SWISS_CIVICS_DE, OPEN_METEO_SOURCE, TWELVE_DATA_SOURCE}
         or url in {_population_link(country) for country in _COUNTRIES}
         or url.startswith(python_origin) and _PYTHON_LINK.fullmatch(url[len(python_origin):]) is not None
         or _FEDERAL_ARTICLE.fullmatch(url) is not None
@@ -401,7 +402,9 @@ def _technology_update(content: bytes, *, now: datetime, today: bool, german: bo
     return KnowledgeAnswer(text, Citation("NASA", url))
 
 
-def current_answer(question: str, *, enabled: bool, stop_requested: CancelCheck = None) -> KnowledgeAnswer | None:
+def current_answer(
+    question: str, *, enabled: bool, stop_requested: CancelCheck = None, on_lookup: Callable[[], None] | None = None,
+) -> KnowledgeAnswer | None:
     statement, concise = re.subn(
         r"[?!]\s*(?:answer with only the city name|nenne nur die stadt)[.!]?\s*$", "", question, flags=re.IGNORECASE,
     )
@@ -432,13 +435,21 @@ def current_answer(question: str, *, enabled: bool, stop_requested: CancelCheck 
             "Aktuelle Angaben lassen sich offline nicht prüfen. Aktiviere die Online-Abfrage in den Optionen."
             if german else "I cannot verify current information offline. Turn on Online lookup in Options to search the web."
         )
+
+    def download(url: str):
+        if on_lookup is not None:
+            on_lookup()
+        return _download(url, stop_requested)
+
     try:
         if technology:
             return _technology_update(
-                _download(NASA_TECHNOLOGY, stop_requested), now=datetime.now().astimezone(),
+                download(NASA_TECHNOLOGY), now=datetime.now().astimezone(),
                 today=_TODAY.search(question) is not None, german=german,
             )
         if news:
+            if on_lookup is not None:
+                on_lookup()
             return _federal_news(_TODAY.search(question) is not None, german, stop_requested)
         if population:
             for country, names in _COUNTRIES.items():
@@ -450,7 +461,7 @@ def current_answer(question: str, *, enabled: bool, stop_requested: CancelCheck 
                         f"https://api.worldbank.org/v2/country/{country}/indicator/"
                         f"{_POPULATION_INDICATOR}?format=json&{series}"
                     )
-                    return _population(_download(url, stop_requested), country, german, year)
+                    return _population(download(url), country, german, year)
         elif exchange:
             if pair:
                 base, target = (code.upper() for code in pair.groups())
@@ -460,13 +471,13 @@ def current_answer(question: str, *, enabled: bool, stop_requested: CancelCheck 
                             "Die Online-Abfrage unterstützt den jüngsten EZB-Referenzkurs."
                             if german else "Online lookup supports the latest published ECB reference rate."
                         )
-                    return _exchange_rate(_download(ECB_RATES, stop_requested), base, target, german)
+                    return _exchange_rate(download(ECB_RATES), base, target, german)
             return KnowledgeAnswer(
                 "Nenne zwei Währungscodes, zum Beispiel EUR/CHF."
                 if german else "Include two currency codes, such as EUR/CHF."
             )
         elif _PYTHON.search(question) and _RELEASE.search(question):
-            return _python_release(_download(PYTHON_DOWNLOADS, stop_requested), german)
+            return _python_release(download(PYTHON_DOWNLOADS), german)
     except InterruptedError:
         raise
     except ConflictingSourceData:

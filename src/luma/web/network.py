@@ -39,6 +39,14 @@ class FetchError(OSError):
     """A page or provider could not be retrieved within the limits."""
 
 
+class HTTPStatusError(FetchError):
+    """The source answered with an HTTP status other than 200."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(f"The source returned HTTP {status}.")
+        self.status = status
+
+
 class BlockedAddress(FetchError):
     """The URL points at a private, local or otherwise non-public destination."""
 
@@ -152,6 +160,11 @@ class _PinnedConnection(http.client.HTTPSConnection):
                 continue
             try:
                 self.sock = _tls().wrap_socket(sock, server_hostname=self.host)
+            except TimeoutError as error:
+                # A stalled handshake on one address should not fail a host that has others.
+                sock.close()
+                failure = error
+                continue
             except BaseException:
                 sock.close()
                 raise
@@ -211,7 +224,7 @@ def _request(
                 url = urljoin(url, location.strip())
                 continue
             if response.status != 200:
-                raise FetchError(f"The source returned HTTP {response.status}.")
+                raise HTTPStatusError(response.status)
             kind, _, parameters = (response.getheader("Content-Type") or "").partition(";")
             kind = kind.strip().casefold()
             if kind not in accept:

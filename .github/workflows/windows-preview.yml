@@ -92,13 +92,30 @@ jobs:
           Get-ChildItem -LiteralPath 'dist/LumaAssistant' -File -Recurse |
             Where-Object { $_.Name -match 'qtvirtualkeyboard' } |
             Remove-Item -ErrorAction Stop
-      - name: Smoke test packaged command center
+      - name: Package and extract the portable ZIP
+        shell: pwsh
+        run: |
+          $archive = Join-Path $PWD.Path "dist/LumaAssistant-0.1.0-Windows-x64.zip"
+          Compress-Archive -LiteralPath "dist/LumaAssistant" -DestinationPath $archive
+          $extracted = Join-Path $env:RUNNER_TEMP "luma-portable"
+          Expand-Archive -LiteralPath $archive -DestinationPath $extracted
+          $app = Join-Path $extracted "LumaAssistant"
+          if (-not (Test-Path -LiteralPath (Join-Path $app "LumaAssistant.exe")) -or
+              -not (Test-Path -LiteralPath (Join-Path $app "_internal"))) {
+            throw "Portable archive is missing its executable or runtime files."
+          }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+          $size = (Get-Item -LiteralPath $archive).Length
+          Write-Output "Portable ZIP size: $size bytes"
+          Set-Content -Encoding ascii -LiteralPath "$archive.sha256" -Value "$hash  $(Split-Path -Leaf $archive)"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "LUMA_PORTABLE_APP=$app"
+      - name: Smoke test the extracted portable application
         shell: pwsh
         env:
           QT_QPA_PLATFORM: windows
           LUMA_SMOKE_SCREENSHOTS: desktop-captures
         run: |
-          $exe = (Resolve-Path "dist/LumaAssistant/LumaAssistant.exe").Path
+          $exe = Join-Path $env:LUMA_PORTABLE_APP "LumaAssistant.exe"
           $working = Join-Path $env:RUNNER_TEMP "LumaAssistant-smoke-$env:GITHUB_RUN_ID"
           New-Item -ItemType Directory -Path $working | Out-Null
           $env:LUMA_SMOKE_SCREENSHOTS = Join-Path $PWD.Path "desktop-captures"
@@ -107,6 +124,7 @@ jobs:
           if ($version.ProductName -ne "Luma Assistant" -or $version.ProductVersion -ne "0.1.0") {
             throw "Incorrect Windows preview metadata."
           }
+          Write-Output "Authenticode: $((Get-AuthenticodeSignature -LiteralPath $exe).Status)"
           $process = Start-Process -FilePath $exe -WorkingDirectory $working -ArgumentList @("--desktop-smoke", "desktop-smoke.json") -PassThru
           try {
             if (-not $process.WaitForExit(35000)) {
@@ -124,20 +142,6 @@ jobs:
               Stop-Process -Id $process.Id -Force
             }
           }
-      - name: Upload Windows UI captures
-        uses: actions/upload-artifact@v4
-        with:
-          name: LumaAssistant-Windows-UI
-          path: desktop-captures/
-          if-no-files-found: error
-          retention-days: 14
-      - name: Upload Windows preview files
-        uses: actions/upload-artifact@v4
-        with:
-          name: LumaAssistant-Windows-preview
-          path: dist/LumaAssistant/
-          if-no-files-found: error
-          retention-days: 14
       - name: Verify the optional user-installed HEIF codec
         env:
           QT_QPA_PLATFORM: offscreen
@@ -146,3 +150,21 @@ jobs:
           python -m pip install --only-binary=pillow-heif -e ".[heif]"
           python -m pip check
           python -m pytest -q tests/test_heif.py
+      - name: Upload Windows UI captures
+        if: github.event.repository.private
+        uses: actions/upload-artifact@v4
+        with:
+          name: LumaAssistant-Windows-UI
+          path: desktop-captures/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload Windows preview files
+        if: github.event.repository.private
+        uses: actions/upload-artifact@v4
+        with:
+          name: LumaAssistant-Windows-preview
+          path: |
+            dist/LumaAssistant-0.1.0-Windows-x64.zip
+            dist/LumaAssistant-0.1.0-Windows-x64.zip.sha256
+          if-no-files-found: error
+          retention-days: 14

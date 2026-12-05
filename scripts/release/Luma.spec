@@ -10,9 +10,13 @@ datas = [
     (str(root / "src/luma/assets/geist"), "luma/assets/geist"),
     (str(root / "src/luma/audio/keywords.txt"), "luma/audio"),
 ]
+# An optional Google Desktop OAuth client, kept out of the repository, lets Connect open Google sign-in directly.
+google_client = root / "src/luma/config/google_oauth_client.json"
+if google_client.is_file():
+    datas.append((str(google_client), "luma/config"))
 binaries = []
 hiddenimports = ["AVFoundation", "ApplicationServices", "HIServices", "CoreText", "CoreLocation", "Foundation", "Quartz", "AppKit", "objc", "mlx._reprlib_fix", "mlx.__array_api_info"]
-hiddenimports += ["luma.screen.macos", "ScreenCaptureKit", "Vision", "CoreML"]
+hiddenimports += ["luma.screen.macos", "ScreenCaptureKit", "Vision", "CoreML", "EventKit"]
 for package in ("mlx", "mlx_whisper", "mlx_lm", "sherpa_onnx"):
     datas += collect_data_files(package)
     binaries += collect_dynamic_libs(package)
@@ -21,7 +25,7 @@ for package in ("mlx_lm.models", "mlx_lm.tokenizer_utils", "mlx_lm.tool_parsers"
 hiddenimports += collect_submodules(
     "scipy._external.array_api_compat.numpy", filter=lambda name: ".tests" not in name,
 )
-for package in ("mlx", "mlx-lm", "mlx-whisper", "transformers", "huggingface-hub", "tiktoken", "tokenizers", "safetensors", "numpy", "regex", "tqdm", "requests", "packaging", "pyyaml", "PySide6", "PySide6_Essentials", "PySide6_Addons", "sounddevice", "sherpa-onnx-core", "sherpa-onnx", "pyobjc-core", "pyobjc-framework-Cocoa", "pyobjc-framework-CoreLocation", "scipy", "numba", "llvmlite", "rapidfuzz"):
+for package in ("mlx", "mlx-lm", "mlx-whisper", "transformers", "huggingface-hub", "tiktoken", "tokenizers", "safetensors", "numpy", "regex", "tqdm", "requests", "packaging", "pyyaml", "PySide6", "PySide6_Essentials", "PySide6_Addons", "sounddevice", "sherpa-onnx-core", "sherpa-onnx", "pyobjc-core", "pyobjc-framework-Cocoa", "pyobjc-framework-CoreLocation", "pyobjc-framework-EventKit", "scipy", "numba", "llvmlite", "rapidfuzz"):
     datas += copy_metadata(package)
 a = Analysis(
     [str(root / "scripts/release/entry.py")], pathex=[str(root / "src")],
@@ -58,5 +62,7 @@ app = BUNDLE(
         "NSLocationUsageDescription": "Luma uses your approximate location to provide local weather when requested.",
         "NSLocationWhenInUseUsageDescription": "Luma uses your approximate location for local weather when requested.",
         "NSScreenCaptureUsageDescription": "Luma reads a single image of the window or screen you select for OCR or visual analysis.",
+        "NSCalendarsFullAccessUsageDescription": "Luma reads your calendars to answer questions about your day and adds the events you approve.",
+        "NSCalendarsUsageDescription": "Luma reads your calendars to answer questions about your day and adds the events you approve.",
     },
 )

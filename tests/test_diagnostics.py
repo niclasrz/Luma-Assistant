@@ -189,7 +189,7 @@ def test_typed_storage_report_and_shutdown_release_awake_status(app, monkeypatch
 
     report = Mock(return_value="Your home volume has 42 GiB free.")
     monkeypatch.setattr(measure, "report", report)
-    save_folders(database_path(), [], mode="custom")
+    save_folders(database_path(), [], mode="off")
     window = LumaWindow()
     lease = Mock()
     schedule = Schedule()

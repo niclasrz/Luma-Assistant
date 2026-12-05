@@ -13,7 +13,7 @@ from PySide6.QtCore import (
     Qt,
     QTimer,
 )
-from PySide6.QtGui import QColor, QFontMetrics, QPalette
+from PySide6.QtGui import QColor, QFontMetrics, QGuiApplication, QPalette
 from PySide6.QtWidgets import QLabel, QLayout, QVBoxLayout, QWidget
 
 from luma.gui.display_options import system_display_options
@@ -32,9 +32,9 @@ def notifications_allowed() -> bool:
 
 
 class WindowsOverlay(PanelSurface):
-    def __init__(self, anchor: QWidget, settings, clear) -> None:
+    def __init__(self, anchor: QWidget, settings, refresh) -> None:
         super().__init__(anchor)
-        self.anchor, self.settings, self._clear = anchor, settings, clear
+        self.anchor, self.settings, self._refresh = anchor, settings, refresh
         self.setWindowFlags(
             Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.WindowDoesNotAcceptFocus | Qt.WindowType.WindowTransparentForInput
@@ -64,12 +64,15 @@ class WindowsOverlay(PanelSurface):
         self._screen = None
 
     def _check_screen(self) -> None:
-        if not self.anchor.isVisible() or self.anchor.screen() != self._screen or not notifications_allowed():
-            self._clear()
+        if self._display() != self._screen or not notifications_allowed():
+            self._refresh()
+
+    def _display(self):
+        return QGuiApplication.screenAt(self.anchor.frameGeometry().center()) or QGuiApplication.primaryScreen()
 
     def present(self, indication: Indication) -> bool:
-        screen = self.anchor.screen()
-        if not self.anchor.isVisible() or screen is None or not notifications_allowed():
+        screen = self._display()
+        if screen is None or not notifications_allowed():
             self.hide()
             return False
         available = screen.availableGeometry()

@@ -8,6 +8,12 @@ class Intent(Enum):
     OPEN_CONVERTER = "open_converter"
     CONVERT = "convert"
     OPEN_CALENDAR = "open_calendar"
+    # Questions about the calendar, answered in the reply.
+    AGENDA = "agenda"
+    # A new event, saved only after the user approves it.
+    ADD_EVENT = "add_event"
+    # “Yes”, “no” or “undo” for the calendar question the island is showing.
+    ANSWER_EVENT = "answer_event"
     CLIPBOARD_HEIC = "clipboard_heic"
     CLIPBOARD_SEARCH = "clipboard_search"
     CLIPBOARD_PAUSE = "clipboard_pause"
@@ -20,6 +26,8 @@ class Intent(Enum):
     SCHEDULE = "schedule"
     REMINDER = "reminder"
     SEARCH_FILES = "search_files"
+    INDEX_FILES = "index_files"
+    MARKET_QUOTE = "market_quote"
     CALCULATE = "calculate"
     WEATHER = "weather"
     UNKNOWN = "unknown"

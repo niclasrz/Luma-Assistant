@@ -4,7 +4,15 @@ from luma.location.models import Location
 
 
 class LocationError(Exception):
-    """Raised when permission, location retrieval, or the provider fails."""
+    """Raised when permission, location retrieval, or the provider fails.
+
+    `kind` is one of disabled, denied, undetermined, timeout or unavailable, so
+    callers can give specific recovery steps.
+    """
+
+    def __init__(self, message: str, kind: str = "unavailable") -> None:
+        super().__init__(message)
+        self.kind = kind
 
 
 class LocationProvider(Protocol):

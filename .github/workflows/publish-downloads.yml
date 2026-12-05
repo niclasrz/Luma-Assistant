@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main' && inputs.approved
+    if: github.repository == 'niclasrz/Luma-Assistant' && github.ref == 'refs/heads/main' && inputs.approved
     runs-on: ubuntu-latest
     environment: public-downloads
     timeout-minutes: 35
@@ -73,8 +73,10 @@ jobs:
         env:
           SSH_KEY: ${{ secrets.LUMA_PUBLISH_SSH_KEY }}
           KNOWN_HOSTS: ${{ secrets.LUMA_SSH_KNOWN_HOSTS }}
+          SSH_DESTINATION: ${{ secrets.LUMA_PUBLISH_SSH_DESTINATION }}
         run: |
           set -euo pipefail
+          [[ $SSH_DESTINATION =~ ^luma-publish@[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
           umask 077
           keys=$(mktemp -d)
           trap 'rm -rf "$keys"' EXIT
@@ -82,7 +84,7 @@ jobs:
           printf '%s\n' "$KNOWN_HOSTS" > "$keys/known_hosts"
           publisher=(ssh -T -o StrictHostKeyChecking=yes -o BatchMode=yes -o IdentitiesOnly=yes
                      -o ConnectTimeout=12 -o "UserKnownHostsFile=$keys/known_hosts" -i "$keys/key"
-                     luma-publish@109.199.100.51)
+                     "$SSH_DESTINATION")
 
           cd "$RUNNER_TEMP/luma-publication"
           records=$(jq -er '.platforms[] | [.file, .sha256] | @tsv' luma-publication.json)

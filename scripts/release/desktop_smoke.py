@@ -33,6 +33,7 @@ def desktop_smoke(output: str) -> None:
     from luma.gui import window as desktop
     from luma.gui.display_options import DisplayOptions
     from luma.gui.feedback import Cue, write_tone
+    from luma.gui.model_setup import ModelSetupDialog
     from luma.gui.pdf_converter import PdfOperation
     from luma.gui.typography import install_typography
     from luma.maintenance.plans import inspect
@@ -47,6 +48,8 @@ def desktop_smoke(output: str) -> None:
     app.setApplicationName(paths.APPLICATION_NAME)
     native_hardware = app.platformName() == "cocoa" and os.environ.get("LUMA_SMOKE_HARDWARE") == "1"
     existing_models = paths.data_directory() / "models" if native_hardware else None
+    island_requests = app.platformName() == "cocoa" and os.environ.get("LUMA_SMOKE_ISLAND_REQUESTS") in {"1", "files"}
+    island_models = paths.data_directory() / "models" if island_requests else None
     with TemporaryDirectory(prefix="luma-desktop-smoke-") as temporary:
         root = Path(temporary)
         paths.QStandardPaths.writableLocation = lambda _location: str(root)
@@ -56,7 +59,9 @@ def desktop_smoke(output: str) -> None:
         settings = paths.application_settings()
         settings.setValue("feedback/sounds", False)
         settings.sync()
-        save_folders(paths.database_path(), [], mode="custom")
+        save_folders(paths.database_path(), [], mode="off")
+        if island_models is not None and island_models.is_dir():
+            (paths.data_directory() / "models").symlink_to(island_models, target_is_directory=True)
 
         window = desktop.LumaWindow()
         window.show()
@@ -64,6 +69,11 @@ def desktop_smoke(output: str) -> None:
         center = window._command_center
         if center is None or not center.isVisible():
             raise RuntimeError("Could not open the packaged command center")
+        if island_requests and os.environ.get("LUMA_SMOKE_ISLAND_ONLY") == "1":
+            from island_requests_smoke import island_only
+
+            island_only(output, window, center)
+            return
 
         def capture(name: str) -> bool | None:
             target = os.environ.get("LUMA_SMOKE_SCREENSHOTS")
@@ -129,6 +139,12 @@ def desktop_smoke(output: str) -> None:
             return None
 
         material_backend = center.material_backend
+        model_setup = ModelSetupDialog(window)
+        model_setup.show()
+        app.processEvents()
+        model_material = model_setup.material_backend
+        model_setup.close()
+        center.present()
 
         def controls_fit(*widgets: QWidget) -> bool:
             app.processEvents()
@@ -295,14 +311,19 @@ def desktop_smoke(output: str) -> None:
             and window.reply.frameGeometry().top() > window.orb.mapToGlobal(window.orb.rect().bottomLeft()).y()
         )
         window._dismiss_response()
-        window._on_result_ready(
+        paragraph = (
             "A lunar eclipse happens when Earth passes between the Sun and the Moon. "
             "A reddish colour is possible during a total eclipse because the atmosphere scatters shorter wavelengths. "
             "In a partial eclipse, only some of the Moon crosses the darkest shadow. "
             "The event is visible from locations where the Moon is above the horizon at the time."
         )
+        # A paragraph is shown completely beneath the orb; only longer answers continue in Details.
+        window._on_result_ready(paragraph)
+        full_paragraph = window.reply.text.text() == paragraph and not window.reply.details.isVisible()
+        window._dismiss_response()
+        window._on_result_ready(" ".join([paragraph] * 4))
         capture("07-long-orb-response")
-        long_response = window.reply.details.isVisible() and not center.isVisible()
+        long_response = full_paragraph and window.reply.details.isVisible() and not center.isVisible()
         window._dismiss_response()
         window._show_command_center()
         display = center._display_options
@@ -577,9 +598,29 @@ def desktop_smoke(output: str) -> None:
             center.is_selected(center.converter) and center.converter.format.currentText() == "PNG"
             and "Choose an image" in center.voice_status.text()
         )
+        # A calendar question without a connection offers the ways to connect; the smoke declines.
+        from luma.gui.calendar_panel import ConnectDialog
+
+        offered: list[str] = []
+
+        def decline_chooser() -> None:
+            dialog = QApplication.activeModalWidget()
+            if isinstance(dialog, ConnectDialog):
+                offered.append(dialog.windowTitle())
+                dialog.reject()
+
+        chooser = QTimer()
+        chooser.timeout.connect(decline_chooser)
+        chooser.start(50)
         center.chat.question.setText("What is on my calendar today?")
         center.chat.send_button.click()
-        everyday = everyday and center.is_selected(center.calendar) and center.calendar.days.currentText() == "Today"
+        deadline = time.monotonic() + 15
+        while not offered and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.02)
+        chooser.stop()
+        calendar_offered = len(offered) == 1 and center.is_selected(center.calendar) and not center.calendar.connected
+        everyday = everyday and calendar_offered
         center.show_status("")
         if platform == "darwin":
             from notch_smoke import macos_notch_smoke
@@ -588,9 +629,13 @@ def desktop_smoke(output: str) -> None:
         else:
             from luma.gui.status_pill import PILL_ENABLED
 
-            initially_hidden = window._notch is None
+            initially_shown = window._notch is not None
+            center._save_overlay_option(PILL_ENABLED, False)
+            released = window._notch is None
             center._save_overlay_option(PILL_ENABLED, True)
-            notch_checks = {"status_overlay_optional": initially_hidden and center.navigation.count() == 4}
+            notch_checks = {
+                "status_overlay_optional": initially_shown and released and center.navigation.count() == 4,
+            }
             if app.platformName() == "windows":
                 from luma.gui.windows_overlay import WindowsOverlay
 
@@ -626,6 +671,7 @@ def desktop_smoke(output: str) -> None:
                 center.settings_group.navigation.itemText(index) for index in range(center.settings_group.navigation.count())
             ],
             "calendar_disconnected_by_default": not center.calendar.connected,
+            "calendar_question_offers_to_connect": calendar_offered,
             "local_calculation": len(calculated) == 2 and calculated[-1].content == "x = 6",
             "interaction_feedback": feedback_available,
             "heif_codec_checked": tuple(heif_roundtrips) == heif_formats and heif_availability_matches,
@@ -651,6 +697,9 @@ def desktop_smoke(output: str) -> None:
             "expected_native_material": sys.platform != "darwin"
             or center._display_options.high_contrast or center._display_options.reduce_transparency
             or material_backend == "NSGlassEffectView",
+            "model_setup_material": sys.platform != "darwin"
+            or center._display_options.high_contrast or center._display_options.reduce_transparency
+            or model_material == "NSGlassEffectView",
         }
         QTimer.singleShot(0, window._quit_luma)
         QTimer.singleShot(10000, lambda: app.exit(2))

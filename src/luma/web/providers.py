@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from html import unescape
 from typing import Protocol
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 from xml.etree import ElementTree
 
 from luma.web.network import FEED_TYPES, FetchError, Stop, fetch, fetch_json
@@ -332,6 +332,70 @@ class Packages:
         notes = tuple(text for part in str(release.get("body") or "").split("\n") if len(text := _text(part, 600)) >= 40)[:6]
         fact = f"GitHub lists release {tag[:60]} of {owner}/{repository}" + (f", published on {published}." if published else ".")
         return [Hit(f"{owner}/{repository} {tag[:60]} · GitHub", url, fact, "GitHub", published, (fact, *notes), True)]
+
+
+class DuckDuckGo:
+    """General web results from DuckDuckGo's HTML results page. Free and needs no account.
+
+    Only the short search query is sent. Ads are skipped, and the instant-answer abstract,
+    when DuckDuckGo shows one, becomes the first hit with its source page.
+    """
+
+    name = "DuckDuckGo"
+    _RESULT = re.compile(r'<div class="result\b([^"]*)"(.*?)(?=<div class="result\b|<div class="nav-link|\Z)', re.DOTALL)
+    _TITLE = re.compile(r'<a\b([^>]*\bclass="result__a"[^>]*)>(.*?)</a>', re.DOTALL)
+    _SNIPPET = re.compile(r'<(?:a|div)\b[^>]*\bclass="result__snippet"[^>]*>(.*?)</(?:a|div)>', re.DOTALL)
+    _HREF = re.compile(r'\bhref="([^"]{1,2400})"')
+    _ABSTRACT = re.compile(
+        r'<h1 class="zci__heading">\s*<a\b[^>]*href="([^"]{1,2400})"[^>]*>(.*?)</a>.*?'
+        r'<div class="zci__result"[^>]*>(.*?)</div>', re.DOTALL,
+    )
+
+    def __init__(self, region: str = "wt-wt", recent: str = "") -> None:
+        self.region = region
+        # "d" or "w" limits results to the past day or week.
+        self.recent = recent if recent in ("d", "w") else ""
+
+    def search(self, query: str, stop: Stop) -> list[Hit]:
+        # Current questions ask for news; the topic alone mostly finds shops and recipes.
+        query = f"{query} news" if self.recent and "news" not in query.casefold() else query
+        parameters = {"q": query, "kl": self.region} | ({"df": self.recent} if self.recent else {})
+        response = fetch("https://html.duckduckgo.com/html/?" + urlencode(parameters), stop=stop, follow=False)
+        return self.parse(response.body.decode(response.charset, errors="replace"))
+
+    @classmethod
+    def parse(cls, html: str) -> list[Hit]:
+        hits: list[Hit] = []
+        if abstract := cls._ABSTRACT.search(html):
+            url, title = cls._target(abstract[1]), _text(abstract[2], 240)
+            summary = _text(re.sub(r"<a\b[^>]*>\s*More at.*?</a>", " ", abstract[3], flags=re.DOTALL), 700)
+            if url and title and len(summary) >= 40:
+                hits.append(Hit(title, url, summary, cls.name, content=(summary,)))
+        for match in cls._RESULT.finditer(html):
+            classes, body = match[1], match[2]
+            if "result--ad" in classes or "badge--ad" in body:
+                continue
+            link = cls._TITLE.search(body)
+            href = cls._HREF.search(link[1]) if link else None
+            url = cls._target(href[1]) if href else ""
+            title = _text(link[2], 240) if link else ""
+            if not url or not title or "duckduckgo.com" in (urlsplit(url).hostname or ""):
+                continue
+            snippet = cls._SNIPPET.search(body)
+            hits.append(Hit(title, url, _text(snippet[1], 400) if snippet else "", cls.name))
+            if len(hits) >= 9:
+                break
+        return hits
+
+    @staticmethod
+    def _target(href: str) -> str:
+        href = unescape(href)
+        if href.startswith("//"):
+            href = "https:" + href
+        parts = urlsplit(href)
+        if (parts.hostname or "").endswith("duckduckgo.com") and parts.path.startswith("/l/"):
+            href = dict(parse_qsl(parts.query)).get("uddg", "")
+        return _https(href)
 
 
 class BraveSearch:

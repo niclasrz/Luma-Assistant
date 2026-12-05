@@ -23,6 +23,7 @@ from luma.web.network import (
 from luma.web.page import Page, clean, parse_page, site_name
 from luma.web.providers import (
     CurrentEvents,
+    DuckDuckGo,
     FederalNews,
     HackerNews,
     Hit,
@@ -35,9 +36,9 @@ from luma.web.providers import (
 
 Progress = Callable[[str, int], None]
 MAX_SOURCES = 5
-_SEARCH_DEADLINE = 15.0
-_SLOW_PROVIDER_GRACE = 3.0
-_READ_DEADLINE = 10.0
+_SEARCH_DEADLINE = 8.0
+_SLOW_PROVIDER_GRACE = 1.5
+_READ_DEADLINE = 6.0
 
 
 class Need(Enum):
@@ -52,6 +53,8 @@ class Need(Enum):
     DOCS = "docs"
     COMPARE = "compare"
     EXPLAIN = "explain"
+    # A factual question about the world, such as who holds an office or how tall a building is.
+    FACT = "fact"
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,7 +95,8 @@ class Lookup:
 _STOP_WORDS = frozenset({
     "a", "about", "after", "all", "also", "an", "and", "any", "are", "as", "at", "be", "been", "before", "but",
     "by", "can", "could", "did", "do", "does", "find", "for", "from", "get", "give", "had", "has", "have", "how",
-    "i", "if", "in", "into", "is", "it", "its", "just", "latest", "look", "me", "more", "most", "my", "new", "news",
+    "i", "if", "in", "into", "is", "it", "its", "just", "latest", "look", "me", "more", "most", "much", "many", "my",
+    "new", "news",
     "newest", "now", "of", "on", "online", "or", "our", "please", "recent", "search", "show", "so", "some", "tell",
     "than", "that", "the", "their", "them", "then", "there", "these", "this", "those", "to", "today", "up", "us",
     "was", "we", "web", "internet", "what", "when", "where", "which", "who", "why", "will", "with", "would", "you",
@@ -176,7 +180,23 @@ _PRIVATE_DETAIL = re.compile(
 )
 _PRIOR = {"PyPI": 3.0, "npm": 3.0, "GitHub": 3.0, "Stack Overflow": 2.0, "Wikipedia": 1.6, "GDELT": 1.0,
           "Wikipedia Current events": 2.0, "Swiss Federal Administration": 2.2, "Hacker News": 0.9,
-          "Brave Search": 1.3, "SearXNG": 1.3, "Website": 3.0}
+          "Brave Search": 1.3, "SearXNG": 1.3, "DuckDuckGo": 1.4, "Website": 3.0}
+# Questions whose answer is a fact about the world that a small offline model often gets wrong.
+_FACT = re.compile(
+    r"^(?:(?:and|so|ok(?:ay)?|hey|luma)[, ]+)*(?:"
+    r"who\s+(?:is|was|are|were|won|invented|founded|wrote|directed|owns|created|discovered|plays|played|sings|sang)\b"
+    r"|when\s+(?:is|was|did|does|will|were)\b|where\s+(?:is|was|are|were|did)\b"
+    r"|how\s+(?:tall|old|far|big|high|long|deep|large|heavy|fast|many\s+people|many\s+inhabitants)\b"
+    r"|what\s+(?:is|was|are|were)\s+the\s+(?:capital|population|height|age|price|cost|ceo|president|leader|"
+    r"prime\s+minister|chancellor|currency|founder|net\s+worth|score|result|address|tallest|largest|biggest|"
+    r"longest|highest|oldest|richest)\b"
+    r"|wer\s+(?:ist|war|sind|hat|gewann)\b|wann\s+(?:ist|war|hat|wird|findet|wurde)\b|wo\s+(?:ist|liegt|war)\b"
+    r"|wie\s+(?:alt|gro(?:ß|ss)|hoch|weit|lang|schnell|viele\s+einwohner)\b"
+    r"|was\s+ist\s+die\s+hauptstadt\b)",
+    re.IGNORECASE,
+)
+_SELF = re.compile(r"\b(?:you|your|yourself|luma|i|me|my|we|du|dich|dir|dein\w*|ich|mich|mir|mein\w*)\b",
+                   re.IGNORECASE)
 _TRACKING = re.compile(r"^(?:utm_\w+|gclid|fbclid|mc_[a-z]+|ref|ref_src|igshid|ocid|cmpid)$", re.IGNORECASE)
 
 
@@ -240,6 +260,10 @@ def plan_lookup(question: str) -> Plan:
         topic = _topic(text)
         if topic:
             return Plan(Need.CURRENT, topic, days=days, language=language)
+    if _FACT.match(text) and not _SELF.search(text) and _topic(text):
+        # Search engines answer a plain question better than its keywords ("capital of Australia").
+        question = re.sub(r"^(?:(?:and|so|ok(?:ay)?|hey|luma)[, ]+)*", "", clean(redact(text), 160), flags=re.IGNORECASE)
+        return Plan(Need.FACT, question.rstrip(" ?!.")[:120], language=language)
     return Plan(Need.NONE, language=language)
 
 
@@ -272,21 +296,31 @@ def follow_up(question: str, previous: str) -> Plan | None:
 
 def providers_for(plan: Plan, general: Provider | None) -> list[Provider]:
     wiki = Wikipedia(plan.language)
+    if isinstance(general, DuckDuckGo):
+        # Current questions get results from the past day or week.
+        recent = ("d" if plan.days <= 1 else "w") if plan.days else ""
+        general = DuckDuckGo("de-de" if plan.language == "de" else general.region, recent)
     news: list[Provider] = [
         CurrentEvents(2 if plan.days <= 1 else 3), FederalNews(plan.language, max(plan.days, 2)),
-        NewsArchive(plan.days or 7), HackerNews(max(plan.days, 7)),
+        NewsArchive(plan.days or 7),
     ]
+    if general is None:
+        # Without a general index, Hacker News fills in technology topics.
+        news.append(HackerNews(max(plan.days, 7)))
     chosen: list[Provider] = {
         Need.ERROR: [StackExchange()],
         Need.VERSION: [Packages(), wiki],
         Need.DOCS: [Packages()],
         Need.COMPARE: [wiki],
         Need.EXPLAIN: [wiki],
-        Need.SEARCH: [*news, wiki] if plan.days else [wiki, NewsArchive(30)],
+        Need.FACT: [wiki],
+        Need.SEARCH: [*news, wiki] if plan.days else [wiki] if general is not None else [wiki, NewsArchive(30)],
         Need.CURRENT: [*news, wiki],
         Need.WEBSITE: [],
     }.get(plan.need, [])
-    if general is not None and plan.need in (Need.SEARCH, Need.CURRENT, Need.COMPARE, Need.EXPLAIN, Need.ERROR, Need.DOCS, Need.VERSION):
+    if general is not None and plan.need in (
+        Need.SEARCH, Need.CURRENT, Need.COMPARE, Need.EXPLAIN, Need.FACT, Need.ERROR, Need.DOCS, Need.VERSION,
+    ):
         chosen.insert(0, general)
     return chosen
 
@@ -432,7 +466,9 @@ def lookup(
         queries = plan.subjects[:1]
     else:
         queries = (plan.query,)
-    tasks = [(provider, query) for provider in chosen for query in queries]
+    # Encyclopedia search matches keywords; a general index answers the whole question.
+    tasks = [(provider, _topic(query) if plan.need is Need.FACT and provider.name == "Wikipedia" else query)
+             for provider in chosen for query in queries]
     attempted = len(tasks)
     for (provider, _query), result in zip(tasks, _search_all(tasks, stop, time.monotonic() + _SEARCH_DEADLINE), strict=True):
         if result is None:
@@ -455,7 +491,10 @@ def lookup(
         if key in ranked or (title_key and title_key in seen_titles and not hit.official):
             continue
         seen_titles.add(title_key)
-        score = (_PRIOR.get(hit.provider, 1.0) + 2 * _overlap(terms, hit.title) + _overlap(terms, hit.snippet)
+        # For a factual question the encyclopedia is searched by keywords, so "capital of Australia" also finds
+        # "Capital punishment in Australia"; pages ranked against the whole question come first.
+        prior = 1.0 if plan.need is Need.FACT and hit.provider == "Wikipedia" else _PRIOR.get(hit.provider, 1.0)
+        score = (prior + 2 * _overlap(terms, hit.title) + _overlap(terms, hit.snippet)
                  + _age_score(hit.published, plan.days, today) + (0.5 if hit.official else 0.0))
         ranked[key] = (score, hit)
     ordered = [hit for _score, hit in sorted(ranked.values(), key=lambda item: -item[0])]
@@ -489,8 +528,11 @@ def lookup(
         if not excerpt:
             continue
         relevance = _overlap(terms, title + " " + excerpt)
-        # Providers match their own queries; a fresh article may name the topic differently ("Swiss").
-        if plan.need is not Need.WEBSITE and terms and relevance == 0 and not _age_score(published, plan.days, today):
+        # Federal news may name the topic differently ("Federal Council" for "Swiss"); everything else must
+        # mention the topic, and at least half of a longer query.
+        renamed = hit.provider == "Swiss Federal Administration" and _age_score(published, plan.days, today)
+        needed = 0.5 if len(terms) >= 3 else 1e-9
+        if plan.need is not Need.WEBSITE and terms and relevance < needed and not renamed:
             continue
         score = relevance * 2 + (1.0 if read else 0.0) + _age_score(published, plan.days, today) - position * 0.15
         url = page.url if page is not None and canonical(page.url) == canonical(hit.url) else hit.url

@@ -30,39 +30,19 @@ _GERMAN_NAMED_TOPIC = re.compile(
     r"(?:(?:wie (?:ist|war|wird) das |(?:zeige|sag) mir (?:das )?)?wetter"
     r")(?: (?:heute|morgen|gestern))?"
 )
-_PLACE = re.compile(
-    r"(?: in | for (?!today\b|tomorrow\b|yesterday\b)| für )([\wÀ-ž][\wÀ-ž .,'’\-]{1,59})[?!.]*$", re.IGNORECASE,
-)
-_PERIOD_SUFFIX = re.compile(r" (today|tomorrow|yesterday|heute|morgen|gestern)$", re.IGNORECASE)
+# Speech transcripts and quick typing drop apostrophes ("whats", "hows", "tomorrows"), and a day's
+# possessive ("tomorrow's weather") names the day itself.
+_CONTRACTED = re.compile(r"\b(what|how)s\b")
+_POSSESSIVE_DAY = re.compile(r"\b(today|tonight|tomorrow|yesterday)'?s\b")
 
 
-def named_weather(text: str) -> tuple[str, str] | None:
-    text = " ".join(text.strip().split())
-    match = _PLACE.search(text)
-    if match is None:
-        return None
-    place = match[1].rstrip(" .")
-    suffix = _PERIOD_SUFFIX.search(place)
-    question = text[:match.start()]
-    if suffix is not None:
-        question += suffix[0]
-        place = place[:suffix.start()]
-    parts = [part.strip() for part in place.split(",")]
-    if not 1 <= len(parts) <= 3 or not all(
-        2 <= len(part) <= 36 and part[0].isalpha() and all(
-            char.isalpha() or char in " -.'’" for char in part
-        ) for part in parts
-    ):
-        return None
-    folded = question.casefold().replace("’", "'")
-    if not any(pattern.fullmatch(folded) for pattern in (_ENGLISH, _GERMAN_QUESTION, _GERMAN_NAMED_TOPIC)):
-        return None
-    period = weather_period(question)
-    return (period, ", ".join(parts)) if period is not None else None
+def expand_contractions(text: str) -> str:
+    """Restore dropped apostrophes in question words and reduce day possessives; expects casefolded text."""
+    return _POSSESSIVE_DAY.sub(r"\1", _CONTRACTED.sub(r"\1's", text))
 
 
 def weather_period(text: str) -> str | None:
-    text = " ".join(text.casefold().replace("’", "'").strip(" ?!.").split())
+    text = expand_contractions(" ".join(text.casefold().replace("’", "'").strip(" ?!.").split()))
     words = set(re.findall(r"\b\w+\b", text))
     if words & {"übermorgen", "vorgestern"} or re.search(r"\bnächste[nsrm]? (woche|monat)\b", text):
         return None

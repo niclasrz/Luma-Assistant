@@ -22,6 +22,7 @@ class LocalModelSession:
     @contextmanager
     def use(
         self, config: AIConfig, stop_requested: Callable[[], bool] | None = None,
+        *, on_create: Callable[[], None] | None = None,
     ) -> Iterator[LocalBackend]:
         def check_cancel() -> None:
             if stop_requested is not None and stop_requested():
@@ -36,6 +37,8 @@ class LocalModelSession:
                 self._timer.cancel()
                 self._timer = None
             if config != self._config:
+                if on_create is not None:
+                    on_create()
                 self._release()
                 self._backend = create_backend(config)
                 self._config = config

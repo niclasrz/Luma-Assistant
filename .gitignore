@@ -2,7 +2,7 @@
 __pycache__/
 *.py[cod]
 *.egg-info/
-.venv/
+.venv
 venv/
 .pytest_cache/
 .mypy_cache/
@@ -60,3 +60,6 @@ CLAUDE.md
 *.tmp
 *.swp
 *~
+
+# A Google OAuth Desktop client bundled into local builds
+/src/luma/config/google_oauth_client.json

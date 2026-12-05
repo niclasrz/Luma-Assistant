@@ -23,7 +23,8 @@ from PySide6.QtWidgets import (
 
 from luma.gui.model_setup import ModelSetupDialog
 from luma.paths import application_settings
-from luma.search.catalog import configured, custom_folders, index_options, save_folders
+from luma.search.catalog import custom_folders, index_options, needs_setup, save_folders
+from luma.weather.locate import DEFAULT_PLACE_KEY
 
 
 class SetupDialog(QDialog):
@@ -39,7 +40,8 @@ class SetupDialog(QDialog):
         self.mode.addItem("Recommended · Desktop, Documents, Downloads", "recommended")
         self.mode.addItem("Custom folders", "custom")
         self.mode.addItem("Entire PC" if sys.platform == "win32" else "Entire Mac", "entire")
-        self.mode.setCurrentIndex(self.mode.findData(self.saved_mode if configured(db_path) else "recommended"))
+        self.mode.addItem("Off · don't search files", "off")
+        self.mode.setCurrentIndex(self.mode.findData("recommended" if needs_setup(db_path) else self.saved_mode))
         layout.addWidget(self.mode)
         self.description = QLabel()
         self.description.setWordWrap(True)
@@ -54,9 +56,17 @@ class SetupDialog(QDialog):
         self._update_mode()
 
         models = QPushButton("Speech and Optional Models…")
-        models.setToolTip("Model downloads and weather need internet. Voice use may request microphone access.")
+        models.setToolTip("Model downloads and weather need internet. Voice use may request microphone access. "
+                          "Weather for your current location may request location access.")
         models.clicked.connect(lambda: ModelSetupDialog(self).exec())
         layout.addWidget(models)
+        self.weather_settings = application_settings()
+        layout.addWidget(QLabel("Default weather location (used when your current location is unavailable):"))
+        self.default_place = QLineEdit(str(self.weather_settings.value(DEFAULT_PLACE_KEY, "") or ""))
+        self.default_place.setPlaceholderText("City, optionally with country, e.g. Zürich, Switzerland")
+        self.default_place.setAccessibleName("Default weather location")
+        self.default_place.setMaxLength(120)
+        layout.addWidget(self.default_place)
         self.location_settings = None
         self.latitude = None
         self.longitude = None
@@ -100,10 +110,11 @@ class SetupDialog(QDialog):
         self.tabs.setTabEnabled(0, mode == "custom")
         self.description.setText({
             "recommended": "Search your Desktop, Documents and Downloads. Save to approve these folders.",
-            "custom": "Choose the folders Luma may search. An empty list turns indexing off.",
+            "custom": "Choose the folders Luma may search.",
             "entire": "Search accessible local files on the startup disk. System areas, app internals, "
                       "hidden folders, caches and temporary folders are skipped. "
                       "Operating-system permissions still apply.",
+            "off": "Luma won't index or open files by name. You can turn this on again here.",
         }[mode])
 
     def add_path(self, path, items=None):
@@ -131,6 +142,10 @@ class SetupDialog(QDialog):
             if answer != QMessageBox.StandardButton.Yes:
                 return
         selected = [Path(self.list.item(i).text()) for i in range(self.list.count())]
+        if mode == "custom" and not selected:
+            QMessageBox.information(self, "Add a folder",
+                                    "Add at least one folder, choose Recommended, or choose Off to turn file search off.")
+            return
         if mode == "recommended":
             locations = (QStandardPaths.StandardLocation.DesktopLocation,
                          QStandardPaths.StandardLocation.DocumentsLocation,
@@ -151,7 +166,14 @@ class SetupDialog(QDialog):
                     if not (-90 <= lat <= 90 and -180 <= lon <= 180):
                         raise ValueError("Weather coordinates are outside the valid range.")
                     coordinates = (lat, lon)
+            place = " ".join(self.default_place.text().split())
+            if place and not all(char.isalpha() or char in " ,.-'’" for char in place):
+                raise ValueError("Enter the default weather location as a place name, such as Zürich, Switzerland.")
             save_folders(self.db_path, selected, mode=mode, exclusions=exclusions)
+            if place:
+                self.weather_settings.setValue(DEFAULT_PLACE_KEY, place)
+            else:
+                self.weather_settings.remove(DEFAULT_PLACE_KEY)
             if self.location_settings is not None:
                 if coordinates is None:
                     self.location_settings.remove("weather_latitude")

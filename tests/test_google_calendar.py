@@ -159,20 +159,53 @@ def test_calendar_opens_offline_and_event_editor_keeps_the_calendar_zone(app, mo
     assert times.start.utcoffset() in (timedelta(hours=1), timedelta(hours=2))
 
 
-def test_tomorrow_request_opens_calendar_without_a_model_or_connection(app, monkeypatch):
+def test_a_calendar_question_in_chat_without_a_connection_offers_to_connect(app, monkeypatch):
+    import time
+
+    from luma.agenda import sources
     from luma.core import controller
 
     def unexpected():
-        raise AssertionError("This calendar command should route directly to the UI")
+        raise AssertionError("A calendar question routes without the model")
+
+    def not_connected(*_args):
+        raise sources.NotConnected("Connect your calendar first.")
 
     monkeypatch.setattr(controller, "get_interpreter", unexpected)
+    monkeypatch.setattr(controller, "calendar_events", not_connected)
+    started = []
+    monkeypatch.setattr(CalendarPanel, "start_connect", lambda self: started.append(True))
     center = CommandCenter()
     center.chat.question.setText("What's on my calendar tomorrow?")
     center.chat.send_button.click()
+    worker = center.chat.worker
+    assert worker is not None and worker.wait(5000)
+    deadline = time.monotonic() + 5
+    while not started and time.monotonic() < deadline:
+        app.processEvents()
     assert center.is_selected(center.calendar)
-    assert center.calendar.days.currentText() == "Tomorrow"
-    assert "Connect Google Calendar" in center.calendar.status.text()
+    assert started == [True]
     center.close()
+
+
+def test_a_question_shows_the_choices_and_never_opens_a_sign_in_page_by_itself(app, monkeypatch):
+    from luma.gui import calendar_panel
+
+    shown = []
+    monkeypatch.setattr(calendar_panel.ConnectDialog, "exec", lambda dialog: shown.append(dialog.windowTitle()) or 0)
+    monkeypatch.setattr(CalendarPanel, "_connect", lambda *_args: pytest.fail("A question started a sign-in"))
+    panel = CalendarPanel()
+    panel.connected = False
+    panel.start_connect()
+    deadline = time.monotonic() + 2
+    while not shown and time.monotonic() < deadline:
+        app.processEvents()
+    assert len(shown) == 1 and shown[0].startswith("Connect ")
+    panel.connected = True
+    panel.start_connect()
+    app.processEvents()
+    assert len(shown) == 1
+    panel.deleteLater()
 
 
 def test_calendar_has_no_browser_shortcut_and_still_signs_in_through_the_browser(app):
@@ -311,7 +344,7 @@ def test_revoked_access_offers_reconnect_with_the_saved_client(app, monkeypatch)
     _wait_idle(panel)
     assert authorized == [(CLIENT, False)] and stored == [renewed]
     assert panel.connected and not panel.needs_reconnect and panel.connect_button.isHidden()
-    assert panel.client is not None and panel.client.connection == renewed
+    assert isinstance(panel.client, api.GoogleCalendar) and panel.client.connection == renewed
 
 
 def test_connect_adopts_a_connection_already_in_the_vault(app, monkeypatch, tmp_path):
@@ -322,5 +355,43 @@ def test_connect_adopts_a_connection_already_in_the_vault(app, monkeypatch, tmp_
     panel = CalendarPanel()
     panel.connect_button.click()
     _wait_idle(panel)
-    assert panel.connected and panel.client is not None and panel.client.connection == saved
+    assert panel.connected and isinstance(panel.client, api.GoogleCalendar) and panel.client.connection == saved
     assert panel.status.text() == "Connected. Select Fetch events."
+
+
+def test_connecting_this_macs_calendar_lists_its_accounts(app, monkeypatch):
+    import sys
+    import time
+
+    from luma.agenda import sources
+    from luma.gui import calendar_panel
+    from luma.integrations import mac_calendar
+
+    class Mac(mac_calendar.MacCalendar):
+        def calendars(self, stop=None):
+            return (api.Calendar(mac_calendar.CALENDAR_ID_ALL, "All calendars", "", True, False),
+                    api.Calendar("home", "Home · iCloud", "", True, True))
+
+        def accounts(self, stop=None):
+            return ("iCloud",)
+
+    monkeypatch.setattr(calendar_panel, "MacCalendar", Mac)
+    panel = CalendarPanel()
+    panel._connect_mac()
+    deadline = time.monotonic() + 5
+    while panel.busy and time.monotonic() < deadline:
+        app.processEvents()
+    app.processEvents()
+    assert isinstance(panel.client, Mac)
+    assert sources.connected() == "mac"
+    assert panel.status.text().startswith("Connected to this Mac's Calendar · iCloud.")
+    assert "Add Google account to this Mac" in panel.status.text()
+    assert panel.add.isEnabled()
+    if sys.platform == "darwin":
+        from PySide6.QtWidgets import QPushButton
+
+        dialog = calendar_panel.ConnectDialog(panel, lambda _url: None)
+        labels = [button.text() for button in dialog.findChildren(QPushButton)]
+        assert labels[:2] == ["Use this Mac's Calendar", "Add Google account to this Mac…"]
+        dialog.deleteLater()
+    panel.deleteLater()

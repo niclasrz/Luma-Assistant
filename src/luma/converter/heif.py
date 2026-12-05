@@ -125,6 +125,8 @@ def export_heif(
         if not _write_qt_image(writer, frame, metadata.get("icc_profile")):
             raise ConversionError("The system codec could not encode this HEIC/HEIF image.")
     elif backend == "pillow" and (codec := _pillow_heif()) is not None:
-        codec.from_pillow(frame).save(path, quality=quality, **metadata)
+        codec.from_pillow(frame).save(
+            path, quality=quality, exif=metadata.get("exif"), icc_profile=metadata.get("icc_profile"), xmp=None,
+        )
     else:
         raise ConversionError("A working HEIC/HEIF encoder is unavailable.")

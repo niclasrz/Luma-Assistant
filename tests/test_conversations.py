@@ -10,8 +10,8 @@ from luma.ai.chat import local_chat_reply
 from luma.ai.config import AIConfig
 from luma.ai.context import ContextLimitError, fit_context
 from luma.ai.local_session import LocalModelSession
-from luma.ai.model_catalog import BALANCED, LIGHT, QUALITY, QUALITY_MIN_RAM
-from luma.ai.profile_settings import resolve_profile
+from luma.ai.model_catalog import BALANCED, LIGHT, PROFILES
+from luma.ai.profile_settings import PROFILE_KEY, resolve_profile, selected_model
 from luma.memory.conversations import ConversationStore
 
 
@@ -173,34 +173,31 @@ def test_local_session_can_cancel_while_another_request_owns_model(monkeypatch):
     thread.join(5)
 
 
-def test_quality_uses_installed_fallback_with_bounded_context_on_low_ram():
-    result = resolve_profile(
-        QUALITY, 4096, lambda profile: profile in {LIGHT, QUALITY}, 8 * 2**30,
-        first_use=False,
-    )
+def test_first_use_falls_back_to_an_installed_profile():
+    assert PROFILES == (LIGHT, BALANCED)
+
+    def installed(profile):
+        return profile == LIGHT
+
+    result = resolve_profile(BALANCED, 3072, installed, first_use=True)
     assert result.config == LIGHT.config(2048)
-    assert "Using Light" in result.notice
-    with pytest.raises(FileNotFoundError, match="Install Light or Balanced"):
-        resolve_profile(QUALITY, 4096, lambda profile: profile == QUALITY, 0, first_use=False)
-
-
-def test_quality_uses_its_own_context_with_enough_ram():
-    result = resolve_profile(
-        QUALITY, 1024, lambda _profile: True, QUALITY_MIN_RAM, first_use=False,
-    )
-    assert result.config == QUALITY.config(1024)
-    assert not result.notice
-
-
-def test_first_use_preserves_a_compatible_existing_quality_install():
-    result = resolve_profile(
-        BALANCED, 3072, lambda profile: profile == QUALITY, 16 * 2**30, first_use=True,
-    )
-    assert result.config == QUALITY.config(4096)
-    explicit = resolve_profile(
-        BALANCED, 3072, lambda profile: profile == QUALITY, 16 * 2**30, first_use=False,
-    )
+    assert "installed Light" in result.notice
+    explicit = resolve_profile(BALANCED, 3072, installed, first_use=False)
     assert explicit.config == BALANCED.config(3072)
+
+
+def test_retired_quality_preference_uses_balanced_without_rewriting_preferences(tmp_path, monkeypatch):
+    from PySide6.QtCore import QSettings
+
+    from luma import models, windows_models
+
+    settings = QSettings(str(tmp_path / "profiles.ini"), QSettings.Format.IniFormat)
+    settings.setValue(PROFILE_KEY, "Quality")
+    monkeypatch.setattr("luma.ai.profile_settings.application_settings", lambda: settings)
+    for module in (models, windows_models):
+        monkeypatch.setattr(module, "installed_model", lambda _name: tmp_path)
+    assert selected_model().config == BALANCED.config(3072)
+    assert settings.value(PROFILE_KEY) == "Quality"
 
 
 def test_chat_does_not_invent_live_facts():

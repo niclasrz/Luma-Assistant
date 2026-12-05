@@ -7,7 +7,7 @@ from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QStandardPaths, Qt, QThread, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, QStandardPaths, Qt, QThread, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -30,15 +30,24 @@ from luma.maintenance.updates import UpdateReport, check_updates
 
 _TITLES = {
     "updates": "App updates", "large": "Large files", "storage": "Storage in the selected folder",
-    "downloads": "Organize Downloads", "duplicates": "Duplicate files", "preview": "Review cleanup candidates",
+    "downloads": "Organize Downloads", "desktop": "Organize Desktop", "duplicates": "Duplicate files",
+    "preview": "Review cleanup candidates",
 }
 _MIB = 1024 * 1024
+
+
+def open_journal() -> Journal:
+    """The private journal that records every approved move so it can be undone."""
+    directory = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation)
+    if not directory:
+        raise MaintenanceError("The private maintenance journal location is unavailable.")
+    return Journal(Path(directory).resolve() / "Luma-Assistant" / "maintenance" / "journal.sqlite3")
 
 
 class MaintenanceJob(QThread):
     completed = Signal(object, str)
 
-    def __init__(self, operation: Callable[[Cancel], object], parent: QWidget) -> None:
+    def __init__(self, operation: Callable[[Cancel], object], parent: QObject) -> None:
         super().__init__(parent)
         self.operation = operation
 
@@ -129,6 +138,8 @@ class MaintenancePanel(QWidget):
             self.status.setText("Check official package sources for updates. The check may contact those sources.")
         elif mode == "downloads":
             self.status.setText("Confirm your Downloads folder. Review and select files before any move.")
+        elif mode == "desktop":
+            self.status.setText("Review the proposed moves for your Desktop. Nothing moves until you approve.")
         else:
             self.status.setText("Choose a local folder to inspect. Cleanup stages selected files for recovery.")
         self._controls()
@@ -178,9 +189,10 @@ class MaintenancePanel(QWidget):
         return tuple(chosen)
 
     def _choose_folder(self) -> None:
-        location = QStandardPaths.StandardLocation.DownloadLocation if self.mode == "downloads" else (
-            QStandardPaths.StandardLocation.HomeLocation
-        )
+        location = {
+            "downloads": QStandardPaths.StandardLocation.DownloadLocation,
+            "desktop": QStandardPaths.StandardLocation.DesktopLocation,
+        }.get(self.mode, QStandardPaths.StandardLocation.HomeLocation)
         folder = QFileDialog.getExistingDirectory(
             self, "Approve a folder to inspect", QStandardPaths.writableLocation(location),
             QFileDialog.Option.ShowDirsOnly | QFileDialog.Option.DontResolveSymlinks,
@@ -226,7 +238,7 @@ class MaintenancePanel(QWidget):
             categories[entry.category] += entry.identity.size
             prefix = f"Group {groups[entry.name]} · " if entry.name in groups else ""
             suffix = " · report only" if not entry.movable else ""
-            location = f" → {entry.category}/" if self.mode == "downloads" and entry.movable else ""
+            location = f" → {entry.category}/" if self.mode in ("downloads", "desktop") and entry.movable else ""
             item = QListWidgetItem(
                 f"{entry.name}\n{prefix}{entry.category} · {entry.identity.size / _MIB:,.1f} MiB{location}{suffix}",
             )
@@ -255,10 +267,13 @@ class MaintenancePanel(QWidget):
         self._start(lambda cancelled: preview(snapshot, chosen, cancelled), "Verifying the selected names…", self._show_plan)
 
     def _journal(self) -> Journal:
-        directory = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation)
-        if not directory:
-            raise MaintenanceError("The private maintenance journal location is unavailable.")
-        return Journal(Path(directory).resolve() / "Luma-Assistant" / "maintenance" / "journal.sqlite3")
+        return open_journal()
+
+    def review_plan(self, plan: Plan) -> None:
+        """Show a plan proposed elsewhere, such as in the Dynamic Island, for a full review."""
+        self.clear()
+        self.scope = plan.scope
+        self._show_plan(plan)
 
     def _undo(self) -> None:
         scope = self.scope

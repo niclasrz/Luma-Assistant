@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from functools import cache
 from importlib import import_module
@@ -16,15 +17,18 @@ from luma.gui.display_options import system_display_options, watch_display_optio
 from luma.gui.notch_geometry import Placement, Rect, place_island
 from luma.gui.status_pill import (
     ERROR_STATES,
-    PILL_WITHOUT_NOTCH,
+    MAX_LINES,
     Indication,
     Presentation,
     Status,
+    island_without_notch,
 )
 from luma.paths import resource_path
 
 AppKit = import_module("AppKit")
 objc = import_module("objc")
+_LOGGER = logging.getLogger(__name__)
+_NATIVE_ERRORS = (objc.error, ImportError, AttributeError, RuntimeError, TypeError, ValueError, KeyError)
 
 _LUMA_BLUE = (0.32, 0.62, 1.0)
 _SUCCESS = frozenset({Status.READY, Status.CONVERTED, Status.DONE, Status.RESULT, Status.FILES_FOUND, Status.EVENTS,
@@ -33,7 +37,9 @@ _FONT_SIZE = 12.5
 # Leading inset, indicator, gap and trailing inset around the caption.
 _CHROME = 16 + 8 + 9 + 18
 _BODY_INSET = 17
-_MAX_DETAIL_LINES = 4
+_MAX_DETAIL_LINES = MAX_LINES
+# Height of the row of buttons under a question.
+_ACTIONS_ROW = 32
 _TEXT_INSET = 8
 
 
@@ -51,28 +57,31 @@ def _quartz():
 
 
 def _window_covers_screen(screen) -> bool:
-    """Check public bounds only, including for custom borderless fullscreen."""
+    """Check fullscreen on this display, excluding windows fitted to the work area."""
+    app = AppKit.NSApplication.sharedApplication()
+    if any(window.isVisible() and window.isOnActiveSpace() and window.screen() == screen
+           and window.styleMask() & AppKit.NSWindowStyleMaskFullScreen for window in app.windows()):
+        return True
     quartz = _quartz()
     display = screen.deviceDescription().get("NSScreenNumber")
     if display is None:
-        return True
+        return False
     bounds = _rect(quartz.CGDisplayBounds(display))
-    if not bounds.valid:
-        return True
+    frame, visible = _rect(screen.frame()), _rect(screen.visibleFrame())
+    work_area = Rect(bounds.x + visible.x - frame.x, bounds.y + frame.top - visible.top,
+                     visible.width, visible.height)
     windows = quartz.CGWindowListCopyWindowInfo(
         quartz.kCGWindowListOptionOnScreenOnly | quartz.kCGWindowListExcludeDesktopElements,
         quartz.kCGNullWindowID,
     )
-    if windows is None:
-        return True
-    for item in windows:
+    for item in windows or ():
         if item.get(quartz.kCGWindowLayer) != 0:
             continue
         box = item.get(quartz.kCGWindowBounds)
         if box is None:
-            return True
+            continue
         window = Rect(box["X"], box["Y"], box["Width"], box["Height"])
-        if window.covers(bounds, slop=1):
+        if window.matches(bounds) and not window.matches(work_area):
             return True
     return False
 
@@ -153,6 +162,25 @@ class LumaNotchPanel(AppKit.NSPanel):
         return False
 
 
+class LumaIslandButton(AppKit.NSButton):
+    """The island never becomes key, so its buttons must take the first click."""
+
+    def acceptsFirstMouse_(self, _event):
+        return True
+
+
+class _ActionTarget(AppKit.NSObject):
+    def initWithCallback_(self, callback):
+        target = objc.super(_ActionTarget, self).init()
+        if target is None:
+            return None
+        target._callback = callback
+        return target
+
+    def pressed_(self, sender):
+        self._callback(str(sender.title()))
+
+
 class LumaIslandView(AppKit.NSView):
     """Draw a black island that continues the hardware notch into a rounded body below the menu bar."""
 
@@ -181,18 +209,20 @@ class LumaIslandView(AppKit.NSView):
 
 
 class MacNotch:
-    def __init__(
-        self, anchor: QWidget, settings: QSettings, refresh: Callable[[], None], clear: Callable[[], None],
-    ) -> None:
+    def __init__(self, anchor: QWidget, settings: QSettings, refresh: Callable[[], None]) -> None:
         self.anchor = anchor
         self.settings = settings
         self._refresh = refresh
-        self._clear = clear
         self._panel = None
         self._material = None
         self._label = None
         self._detail = None
         self._dot = None
+        self._buttons: list = []
+        self._button_titles: tuple[str, ...] = ()
+        # Set by StatusPill; receives the title of the button the user pressed.
+        self.on_action: Callable[[str], None] | None = None
+        self._action_target = _ActionTarget.alloc().initWithCallback_(self._pressed)
         self._style: tuple[bool, bool, bool] | None = None
         self._cover_check = QTimer(anchor)
         self._cover_check.setInterval(500)
@@ -208,15 +238,23 @@ class MacNotch:
         self._observers = []
         self._transition = 0
         self._target: Placement | None = None
+        self._target_screen = None
+        self._session_active = True
+        self._screens_awake = True
+        self._failure: tuple[str, str] | None = None
         workspace = AppKit.NSWorkspace.sharedWorkspace().notificationCenter()
         self._observe(AppKit.NSNotificationCenter.defaultCenter(), AppKit.NSApplicationDidChangeScreenParametersNotification,
-                      self._clear)
-        for name in (
-            AppKit.NSWorkspaceActiveSpaceDidChangeNotification, AppKit.NSWorkspaceScreensDidSleepNotification,
-            AppKit.NSWorkspaceSessionDidResignActiveNotification,
-        ):
-            self._observe(workspace, name, self._clear)
-        self._observe(workspace, AppKit.NSWorkspaceDidActivateApplicationNotification, self._foreground_changed)
+                      self._refresh)
+        self._observe(workspace, AppKit.NSWorkspaceActiveSpaceDidChangeNotification, self._refresh)
+        self._observe(workspace, AppKit.NSWorkspaceDidActivateApplicationNotification, self._refresh)
+        self._observe(workspace, AppKit.NSWorkspaceScreensDidSleepNotification, lambda: self._set_screens_awake(False))
+        self._observe(workspace, AppKit.NSWorkspaceScreensDidWakeNotification, lambda: self._set_screens_awake(True))
+        self._observe(workspace, AppKit.NSWorkspaceSessionDidResignActiveNotification, lambda: self._set_session_active(False))
+        self._observe(workspace, AppKit.NSWorkspaceSessionDidBecomeActiveNotification, lambda: self._set_session_active(True))
+
+    def _pressed(self, title: str) -> None:
+        if self.on_action is not None:
+            self.on_action(title)
 
     def _observe(self, center, name, callback: Callable[[], None]) -> None:
         observer = center.addObserverForName_object_queue_usingBlock_(
@@ -225,44 +263,57 @@ class MacNotch:
         self._observers.append((center, observer))
 
     def _screen_changed(self, _screen) -> None:
-        self._clear()
+        self._refresh()
 
     def _palette_changed(self, _palette) -> None:
         self._refresh()
 
-    def _foreground_changed(self) -> None:
-        if self._panel is not None and self._panel.isVisible():
-            self._refresh()
+    def _set_screens_awake(self, awake: bool) -> None:
+        self._screens_awake = awake
+        self._refresh()
+
+    def _set_session_active(self, active: bool) -> None:
+        self._session_active = active
+        self._refresh()
+
+    def _report_failure(self, stage: str, error: Exception) -> None:
+        failure = stage, type(error).__name__
+        if self._failure != failure:
+            _LOGGER.warning("Dynamic Island %s failed (%s)", *failure)
+            self._failure = failure
 
     def _check_cover(self) -> None:
-        # Some apps resize into borderless fullscreen without activating or
-        # changing Spaces. Check only while the island is already visible.
-        if self._panel is None or not self._panel.isVisible():
-            self._cover_check.stop()
-            return
         try:
             screen = self._screen()
-            if screen is None or not self._panel.isOnActiveSpace() or _window_covers_screen(screen):
-                self._hide_now()
-                self._clear()
-        except (objc.error, AttributeError, RuntimeError, TypeError, ValueError, KeyError):
-            self._hide_now()
-            self._clear()
+            panel = self._panel
+            if (screen is None or screen != self._target_screen or panel is None or not panel.isVisible()
+                    or not panel.isOnActiveSpace() or _window_covers_screen(screen)):
+                self._refresh()
+        except _NATIVE_ERRORS as error:
+            self._report_failure("visibility check", error)
+            self._refresh()
 
     def _screen(self):
-        # Treat the native Qt handle as an NSView, as the existing glass bridge does.
-        if not self.anchor.isVisible():
+        screens = AppKit.NSScreen.screens()
+        if not island_without_notch(self.settings):
+            # An explicit external-display opt-out can still use a connected MacBook notch.
+            screens = [screen for screen in screens if screen.safeAreaInsets().top > 0]
+        if not screens:
             return None
-        window = objc.objc_object(c_void_p=int(self.anchor.winId())).window()
-        if window is None or not window.isOnActiveSpace():
-            return None
-        return window.screen()
+        point = self.anchor.frameGeometry().center()
+        quartz = _quartz()
+        # Qt and Quartz use the top-left desktop origin. AppKit uses the bottom-left origin.
+        for screen in screens:
+            display = screen.deviceDescription().get("NSScreenNumber")
+            if display is not None and quartz.CGRectContainsPoint(quartz.CGDisplayBounds(display), (point.x(), point.y())):
+                return screen
+        return screens[0]
 
     def _placement(self, screen, indication: Indication) -> Placement | None:
         insets = screen.safeAreaInsets()
         options = {
             "safe_left": insets.left, "safe_right": insets.right, "safe_bottom": insets.bottom,
-            "without_notch": self.settings.value(PILL_WITHOUT_NOTCH, False, type=bool) is True,
+            "without_notch": island_without_notch(self.settings),
         }
         frame, visible = _rect(screen.frame()), _rect(screen.visibleFrame())
         left, right = _rect(screen.auxiliaryTopLeftArea()), _rect(screen.auxiliaryTopRightArea())
@@ -272,13 +323,17 @@ class MacNotch:
             lines = max(caption_width(line) for line in detail.splitlines())
             cap = min(460, max(240, visible.width * 0.42))
             width = max(width, min(lines + 2 * _BODY_INSET + _TEXT_INSET, cap))
+        row = _ACTIONS_ROW if indication.actions else 0
+        if row:
+            width = max(width, 320)
         base = place_island(frame, visible, insets.top, left, right, content_width=width, **options)
-        if base is None or not detail:
+        if base is None or not (detail or row):
             return base
+        # The island grows with the text, one to three lines, then the buttons.
         _, height = _detail_layout(detail, base.frame.width - 2 * _BODY_INSET)
         return place_island(
             frame, visible, insets.top, left, right, content_width=width,
-            content_height=38 + height, **options,
+            content_height=38 + height + row, **options,
         ) or base
 
     def present(self, indication: Indication) -> bool:
@@ -287,6 +342,9 @@ class MacNotch:
 
     def _present(self, indication: Indication) -> bool:
         try:
+            if not self._session_active or not self._screens_awake:
+                self._hide_now()
+                return False
             screen = self._screen()
             if screen is None:
                 self._hide_now()
@@ -296,9 +354,8 @@ class MacNotch:
                 self._hide_now()
                 return False
             panel = self._panel if self._panel is not None else self._create_panel(placement)
-            if panel is None or not panel.isOnActiveSpace():
-                self._hide_now()
-                return False
+            if panel is None:
+                raise RuntimeError("AppKit did not create a status panel")
             self._transition += 1
             self._apply_material(placement)
             self._indicate(indication)
@@ -307,24 +364,30 @@ class MacNotch:
                 self._material.band_screen_x = placement.frame.x + placement.band_x
                 self._material.band_height = placement.frame.height - placement.body_height
                 self._material.setNeedsDisplay_(True)
-            appearing = not panel.isVisible()
+            appearing = not panel.isVisible() or not panel.isOnActiveSpace()
             target = _native(placement.frame)
             if appearing:
                 panel.setFrame_display_(target, False)
                 panel.setAlphaValue_(0.0)
                 panel.orderFrontRegardless()
+            elif self._target_screen != screen:
+                panel.setFrame_display_(target, True)
+
             def change() -> None:
                 if self._target != placement and not appearing:
                     panel.animator().setFrame_display_(target, True)
                 panel.animator().setAlphaValue_(1.0)
             self._animate(change)
             self._target = placement
+            self._target_screen = screen
             self._layout(indication, placement)
-            visible = bool(panel.isVisible())
+            visible = bool(panel.isVisible() and panel.isOnActiveSpace())
             if visible and not self._cover_check.isActive():
                 self._cover_check.start()
+            self._failure = None
             return visible
-        except (objc.error, AttributeError, RuntimeError, TypeError, ValueError, KeyError):
+        except _NATIVE_ERRORS as error:
+            self._report_failure("presentation", error)
             self._hide_now()
             return False
 
@@ -341,18 +404,52 @@ class MacNotch:
         detail_width = width - 2 * _BODY_INSET
         text, _ = _detail_layout(indication.detail, detail_width) if expanded else ("", 0)
         self._detail.setStringValue_(text)
+        actions = indication.actions if expanded else ()
+        row = _ACTIONS_ROW if actions else 0
         if expanded:
-            detail_height = body - 36
-            self._detail.setFrame_(AppKit.NSMakeRect(_BODY_INSET, 7, detail_width, detail_height))
+            detail_height = max(0, body - 36 - row)
+            self._detail.setFrame_(AppKit.NSMakeRect(_BODY_INSET, 7 + row, detail_width, detail_height))
+        self._layout_actions(actions, width)
         panel = self._panel
         if panel is not None:
+            # Clicks pass through to the app below unless the island asks a question.
+            panel.setIgnoresMouseEvents_(not actions)
             panel.setAccessibilityLabel_(" · ".join(part for part in (indication.title, indication.detail) if part))
+
+    def _layout_actions(self, actions: tuple[str, ...], width: float) -> None:
+        assert self._label is not None
+        if actions != self._button_titles:
+            for button in self._buttons:
+                button.removeFromSuperview()
+            self._buttons = []
+            content = self._label.superview()
+            for index, title in enumerate(actions):
+                button = LumaIslandButton.buttonWithTitle_target_action_(title, self._action_target, "pressed:")
+                button.setBezelStyle_(AppKit.NSBezelStylePush)
+                button.setControlSize_(AppKit.NSControlSizeSmall)
+                button.setFont_(AppKit.NSFont.systemFontOfSize_weight_(11.5, AppKit.NSFontWeightSemibold))
+                if index == 0:
+                    # The first action is the one the question proposes.
+                    button.setBezelColor_(AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(*_LUMA_BLUE, 1.0))
+                button.setAccessibilityLabel_(title)
+                content.addSubview_(button)
+                self._buttons.append(button)
+            self._button_titles = actions
+        # The proposed action sits on the right, as in macOS dialogs.
+        right = width - _BODY_INSET + 6
+        for button in self._buttons:
+            button.sizeToFit()
+            size = button.frame().size
+            right -= size.width
+            button.setFrameOrigin_((right, 6))
+            right -= 4
 
     def _hide_now(self) -> None:
         """Hide without a fade, for fullscreen apps, Space changes and missing screens."""
         self._cover_check.stop()
         self._transition += 1
         self._target = None
+        self._target_screen = None
         if self._panel is not None and self._panel.isVisible():
             self._panel.setAlphaValue_(0.0)
             self._panel.orderOut_(None)
@@ -413,9 +510,10 @@ class MacNotch:
         panel.setHidesOnDeactivate_(False)
         panel.setIgnoresMouseEvents_(True)
         panel.setExcludedFromWindowsMenu_(True)
+        panel.setTitle_("Luma status")
         panel.setAnimationBehavior_(AppKit.NSWindowAnimationBehaviorNone)
         panel.setCollectionBehavior_(
-            AppKit.NSWindowCollectionBehaviorFullScreenNone | AppKit.NSWindowCollectionBehaviorTransient
+            AppKit.NSWindowCollectionBehaviorFullScreenNone | AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces
             | AppKit.NSWindowCollectionBehaviorIgnoresCycle,
         )
         self._panel = panel
@@ -437,7 +535,6 @@ class MacNotch:
             if self._material is not None and hasattr(self._material, "setCornerRadius_"):
                 self._material.setCornerRadius_(min(21, placement.body_height / 2))
             return
-        self._style = (dark, opaque, notched)
         name = AppKit.NSAppearanceNameDarkAqua if dark or notched else AppKit.NSAppearanceNameAqua
         panel.setAppearance_(AppKit.NSAppearance.appearanceNamed_(name))
         frame = placement.frame
@@ -494,11 +591,18 @@ class MacNotch:
         content.addSubview_(dot)
         panel.setContentView_(material)
         self._material, self._label, self._detail, self._dot = material, label, detail, dot
+        self._style = (dark, opaque, notched)
+        # Buttons belonged to the previous content view.
+        self._buttons, self._button_titles = [], ()
 
     def hide(self) -> None:
         self._cover_check.stop()
         panel = self._panel
-        if panel is None or not panel.isVisible():
+        if panel is None:
+            return
+        # Clicks reach the app below as soon as the island starts to fade, including its buttons.
+        panel.setIgnoresMouseEvents_(True)
+        if not panel.isVisible():
             return
 
         self._transition += 1
@@ -531,4 +635,6 @@ class MacNotch:
             self._panel.close()
             self._panel.setContentView_(None)
             self._panel = self._material = self._label = self._detail = self._dot = None
+        self._buttons, self._button_titles = [], ()
+        self.on_action = None
         self._style = None

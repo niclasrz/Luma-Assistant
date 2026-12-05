@@ -248,7 +248,8 @@ Output:
                 target=None,
             )
 
-        if intent is Intent.UNKNOWN:
+        if intent in {Intent.UNKNOWN, Intent.ADD_EVENT, Intent.ANSWER_EVENT}:
+            # Events are added or approved only from the user's own words, never from the model's reading of them.
             return Command(
                 intent=Intent.UNKNOWN,
                 target=None,

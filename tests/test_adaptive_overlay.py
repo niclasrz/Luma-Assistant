@@ -30,15 +30,14 @@ def test_named_weather_routes_the_period_and_location(question, target):
     assert command.target == target
 
 
-def test_weather_without_city_never_requests_system_location(monkeypatch):
-    system_location = Mock(side_effect=AssertionError("Desktop weather must not use system location"))
+def test_opening_a_file_named_after_weather_never_reaches_weather_services(monkeypatch):
+    located = Mock(side_effect=AssertionError("A file request must not use location"))
     named = Mock(side_effect=AssertionError("Private request must not reach the geocoder"))
-    monkeypatch.setattr("luma.core.controller.get_weather_service", system_location)
+    monkeypatch.setattr("luma.core.controller.weather_device_location", located)
     monkeypatch.setattr("luma.core.controller.OpenMeteoProvider", named)
     monkeypatch.setattr("luma.core.controller.log_command", Mock())
-    assert "Name a city" in process_command("Wetter", source="chat")
     assert "File not found" in process_command("Öffne mein Kalenderdokument über das Wetter in Wien", source="voice")
-    system_location.assert_not_called()
+    located.assert_not_called()
     named.assert_not_called()
 
 
