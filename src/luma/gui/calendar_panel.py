@@ -279,6 +279,7 @@ class CalendarPanel(QWidget):
         self.connected = self.settings.value(_CONNECTED, False, type=bool) is True
         self.needs_reconnect = False
         self._choosing = False
+        self._choose_after_connect = False
         layout = QVBoxLayout(self)
         account_row = QHBoxLayout()
         self.connect_button = QPushButton("Connect Google Calendar")
@@ -429,7 +430,7 @@ class CalendarPanel(QWidget):
         self._start(connect, "Opening Google sign-in in your browser… Select Cancel to stop waiting.")
 
     def _choose_connection(self) -> None:
-        if self._choosing or self.connected:
+        if self._choosing or self.connected or self.busy:
             return
         self._choosing = True
         try:
@@ -686,8 +687,7 @@ class CalendarPanel(QWidget):
     def _show_update(self, update: CalendarUpdate) -> None:
         if update.choose:
             self.status.setText(update.status)
-            # Ask once the worker has finished, so the dialog's own connection can start.
-            QTimer.singleShot(0, self, self._choose_connection)
+            self._choose_after_connect = True
             return
         self.client = update.client
         self.connected = update.client is not None
@@ -719,4 +719,7 @@ class CalendarPanel(QWidget):
     def _finished(self) -> None:
         self.worker = None
         self._update_buttons()
+        if self._choose_after_connect:
+            self._choose_after_connect = False
+            QTimer.singleShot(0, self, self._choose_connection)
         self.job_finished.emit()

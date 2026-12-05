@@ -2,6 +2,7 @@
 
 import time
 from datetime import datetime
+from threading import Event
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -130,12 +131,20 @@ def _wait_idle(panel) -> None:
 
 
 def test_without_a_sign_in_client_connect_offers_the_private_address(app, monkeypatch):
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QDialog
 
     from luma.gui import calendar_panel
     from luma.gui.calendar_panel import CalendarPanel, ConnectDialog
 
     opened, saved = [], []
+    release = Event()
+    run = calendar_panel.CalendarWorker.run
+
+    def keep_worker_running(worker):
+        run(worker)
+        release.wait(3)
+
     monkeypatch.setattr(oauth, "saved_connection", lambda: None)
     monkeypatch.setattr(oauth, "builtin_client", lambda: None)
     monkeypatch.setattr(oauth, "authorize", lambda *args: pytest.fail("No sign-in without a client"))
@@ -153,12 +162,22 @@ def test_without_a_sign_in_client_connect_offers_the_private_address(app, monkey
         return QDialog.DialogCode(dialog.result())
 
     monkeypatch.setattr(ConnectDialog, "exec", answer)
+    monkeypatch.setattr(calendar_panel.CalendarWorker, "run", keep_worker_running)
     panel = CalendarPanel()
     monkeypatch.setattr(panel, "_open_browser", opened.append)
     panel.connect_button.click()
-    _wait_idle(panel)
-    app.processEvents()
-    _wait_idle(panel)
+    try:
+        deadline = time.monotonic() + 2
+        while panel.status.text() != "Connect to see your upcoming events." and time.monotonic() < deadline:
+            QTest.qWait(10)
+        assert panel.status.text() == "Connect to see your upcoming events."
+        QTest.qWait(25)
+        assert panel.busy and not opened
+    finally:
+        release.set()
+    deadline = time.monotonic() + 5
+    while (not panel.connected or panel.busy) and time.monotonic() < deadline:
+        QTest.qWait(10)
     assert opened == [ical.SETTINGS_URL]
     assert saved == [ADDRESS]
     assert panel.connected and isinstance(panel.client, ical.ICalCalendar)
