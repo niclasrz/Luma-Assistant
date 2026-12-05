@@ -232,6 +232,7 @@ class VoiceWorker(QThread):
                 transcript, source="voice", on_file_opened=self.file_opened.emit,
                 on_tool_opened=self.tool_requested.emit, stop_requested=self.isInterruptionRequested,
                 on_outcome=outcome.append, on_card=self._set_result_card, on_source=self._remember_source,
+                allow_direct_calendar=self.audio is None and intent is Intent.ADD_EVENT,
             )
             if outcome == [False] and response == "Unknown command." and (
                 _worth_answering(transcript) or plan.online or refers_back(transcript)

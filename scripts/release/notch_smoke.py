@@ -409,7 +409,7 @@ def _calendar_round_trip(window: "LumaWindow", renderer) -> dict[str, bool]:
 
     calls: list[tuple[str, ...]] = []
 
-    def add(draft, stop, *, kind):
+    def add(draft, stop, *, kind, target, request_id):
         calls.append(("add", draft.title, draft.start.isoformat(timespec="minutes") if draft.start else "", kind))
         return sources.Saved("mac", "Smoke calendar", "smoke-1")
 

@@ -26,9 +26,11 @@ Speak or type, in English or German:
 | “What's next?”, “When is my next meeting?” | The event under way and the next one |
 | “And tomorrow?”, “What about Friday?” | The same question for another day, within two minutes |
 
-Add an event the same way: “Add dentist tomorrow at 3 pm”, “Schedule a meeting with Anna on Friday at 10 for an hour”, “Block focus time Tuesday morning”, “Add team standup every Monday at 9”, “Trag Zahnarzt morgen um 15 Uhr ein”. A date without a time adds an all-day event; a time without a date means the next time it comes round. When the time is missing, Luma asks when and takes the next reply, such as “tomorrow at 3”.
+Try “Add dentist tomorrow at 3 pm”, “Create a meeting with Alex on Friday at 10 for one hour”, “Block two hours tomorrow morning for studying”, or “Trag Zahnarzt morgen um 15 Uhr ein”. A timed event defaults to one hour if you omit a duration. A block with a time of day and a duration starts at the beginning of that period. For example, two hours tomorrow morning means 09:00–11:00 in your local time zone.
 
-Nothing is saved until you approve it. The Dynamic Island shows the title, the time and the calendar with **Add** and **Cancel**; without the island the same question appears in a dialog. After adding, **Undo** removes the event for ten seconds. A request the assistant model rewrote is never turned into an event; only your own words are.
+With a writable calendar connected, Luma can immediately save a clear request typed into the Assistant or spoken after you click the orb or start push-to-talk. Wake-word requests need confirmation. Change this under **Calendar → Add clear Calendar requests without asking again**. The Calendar tab still requires approval to edit or delete existing events. In “Meeting with Alex”, Alex is part of the event title. Luma leaves invitations to the calendar provider.
+
+Luma asks for missing details or confirmation when a request is ambiguous, recurring or asks about invitations. The Dynamic Island or a dialog shows the proposed title, time and calendar. With a read-only calendar address, Luma opens a draft in Google Calendar for you to save there. After a successful write, **Undo** is available in the result and, when enabled, in the Dynamic Island. It removes the specific event Luma created.
 
 You can also answer in words, spoken or typed:
 
@@ -37,7 +39,7 @@ You can also answer in words, spoken or typed:
 | **Add to Calendar?** | “Yes”, “Add it”, “Go ahead”, “Ja”, “Ja bitte”, “Trag es ein” to add; “No”, “Cancel”, “Never mind”, “Nein”, “Abbrechen” to cancel |
 | **Added to Calendar** | “Undo”, “Remove it”, “Rückgängig” within the ten seconds |
 
-When you asked for the event by voice, Luma listens for about six seconds after asking, so you can answer without the wake word or shortcut. The orb shows that it is listening. Only an answer is acted on: silence or anything else ends listening, and the question stays in the island. Choosing a button, or pressing the voice shortcut to say something else, stops listening at once. A typed request never opens the microphone.
+When a recording you started needs confirmation, Luma listens for about six seconds after asking. The orb shows when it is listening. Silence or anything other than an answer ends listening, and the question stays in the island. Choosing a button or pressing the voice shortcut again ends the reply window. Typed and wake-word requests keep the microphone closed while awaiting confirmation.
 
 An answer counts only as your next request. If you ask something else first, answer with the island's buttons. A bare “okay” or “thank you” never answers, because speech recognition can produce them from background sound.
 

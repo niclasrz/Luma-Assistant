@@ -199,15 +199,18 @@ class MacCalendar:
         )
 
     def writable_name(self, stop: Stop = None) -> str:
-        """The calendar new events go to, as Calendar's settings choose it."""
+        return self.writable_target(stop)[1]
+
+    def writable_target(self, stop: Stop = None) -> tuple[str, str]:
+        """The identifier and label of the configured default for new events."""
         self.request_access(stop)
         calendar = self.store.defaultCalendarForNewEvents()
         if calendar is None or not bool(calendar.allowsContentModifications()):
             raise CalendarError("Calendar has no default calendar for new events. Choose one in Calendar › Settings.")
-        return self._label(calendar)
+        return str(calendar.calendarIdentifier()), self._label(calendar)
 
     def add(self, title: str, start: datetime, end: datetime, *, all_day: bool, repeat: Repeat | None = None,
-            stop: Stop = None) -> Added:
+            stop: Stop = None, calendar_id: str = "") -> Added:
         self.request_access(stop)
         if not title.strip() or len(title) > 160 or end <= start:
             raise CalendarError("Enter a title and a later end time.")
@@ -215,6 +218,8 @@ class MacCalendar:
         calendar = store.defaultCalendarForNewEvents()
         if calendar is None or not bool(calendar.allowsContentModifications()):
             raise CalendarError("Calendar has no default calendar for new events. Choose one in Calendar › Settings.")
+        if calendar_id and str(calendar.calendarIdentifier()) != calendar_id:
+            raise CalendarError("The default calendar changed. Ask again to add this event.")
         event = kit.EKEvent.eventWithEventStore_(store)
         event.setTitle_(title.strip())
         event.setCalendar_(calendar)
@@ -235,7 +240,10 @@ class MacCalendar:
         if not saved:
             reason = str(error.localizedDescription()) if error is not None else "Calendar did not save the event."
             raise CalendarError(reason)
-        return Added(str(event.eventIdentifier() or ""), self._label(calendar), repeat is not None)
+        identifier = str(event.eventIdentifier() or "")
+        if not identifier:
+            raise CalendarError("Calendar did not verify this event. Check your calendar before trying again.")
+        return Added(identifier, self._label(calendar), repeat is not None)
 
     def remove(self, added: Added, stop: Stop = None) -> None:
         self.request_access(stop)

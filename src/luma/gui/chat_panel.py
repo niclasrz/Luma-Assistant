@@ -129,6 +129,7 @@ class LocalChatWorker(QThread):
                         if intent in (Intent.INDEX_FILES, Intent.AGENDA, Intent.ADD_EVENT, Intent.ANSWER_EVENT) else None,
                         stop_requested=self.isInterruptionRequested,
                         on_card=self._set_result_card, on_outcome=outcomes.append, on_source=self._set_citation,
+                        allow_direct_calendar=intent is Intent.ADD_EVENT,
                     )
                 except AmbiguousFiles as choice:
                     # Several plausible files: choose in the same picker that voice requests use.

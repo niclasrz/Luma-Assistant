@@ -11,7 +11,7 @@ The 0.1.0 release candidate uses the existing bundle version and the exact Git c
 
 ## Source and binary licensing
 
-MIT is a candidate for Luma-owned code once the [imported source and asset rights](SOURCE_BASELINE.md) are confirmed. Verify the provenance of the orb and icon assets and the rights of any third-party contributors. Publish applicable notices with each platform's exact binary inventory.
+The [MIT License](../LICENSE) covers the Luma-owned source, including the approved baseline import. The [third-party notices](../scripts/release/THIRD_PARTY_NOTICES.md) cover the bundled libraries, corresponding source and library replacement. [Source and artwork provenance](SOURCE_BASELINE.md)
 
 - The standard community PySide6 wheels include LGPL and GPL components. Both packaging paths exclude the unused Qt Virtual Keyboard. Confirm the remaining modules and plugins against the exact binary inventories, supply the required notices and corresponding source, and verify how a recipient can replace the LGPL libraries in a signed installation. Qt PDF is available under LGPLv3 or GPLv2 alongside commercial licensing and includes PDFium. [Qt licensing](https://doc.qt.io/qt-6/licensing.html) · [Qt PDF licensing](https://doc.qt.io/qt-6/qtpdf-index.html#licenses-and-attributions)
 - PyInstaller permits distributing its generated executables under the application's chosen terms, subject to the bundled dependencies. [PyInstaller licence and exception](https://pyinstaller.org/en/stable/license.html)

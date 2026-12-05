@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from luma.agenda.sources import CONNECTED_KEY, SOURCE_KEY
+from luma.agenda.sources import CONNECTED_KEY, DIRECT_CREATION_KEY, SOURCE_KEY
 from luma.integrations import google_oauth, ical, mac_calendar
 from luma.integrations.credentials import CredentialError
 from luma.integrations.google_calendar import (
@@ -292,6 +292,10 @@ class CalendarPanel(QWidget):
         layout.addLayout(account_row)
         self.edit_scope = QCheckBox("Allow edits to owned calendars")
         layout.addWidget(self.edit_scope)
+        self.create_directly = QCheckBox("Add clear Calendar requests without asking again")
+        self.create_directly.setChecked(self.settings.value(DIRECT_CREATION_KEY, True, type=bool) is True)
+        self.create_directly.toggled.connect(lambda checked: self.settings.setValue(DIRECT_CREATION_KEY, checked))
+        layout.addWidget(self.create_directly)
 
         self.agenda_view = QWidget()
         agenda_layout = QVBoxLayout(self.agenda_view)
@@ -379,6 +383,7 @@ class CalendarPanel(QWidget):
         self.connect_button.setEnabled(signing_in and not self.busy)
         self.edit_scope.setVisible(signing_in)
         self.edit_scope.setEnabled(self.connect_button.isEnabled())
+        self.create_directly.setVisible(self.connected)
         self.disconnect_button.setVisible(self.connected)
         self.disconnect_button.setEnabled(self.connected and not self.busy)
         self.agenda_view.setVisible(self.connected)

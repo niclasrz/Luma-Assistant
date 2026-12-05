@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag of the published private release, such as v1.2.3"
+        description: "Tag of the published release, such as v1.2.3"
         type: string
         required: true
       manifest_sha256:
@@ -34,7 +34,7 @@ jobs:
       APPROVAL: ${{ inputs.manifest_sha256 }}
 
     steps:
-      - name: Fetch and verify the approved private release
+      - name: Fetch and verify the approved release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

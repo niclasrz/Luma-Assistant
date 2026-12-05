@@ -6,6 +6,7 @@ Luma never captures the screen to choose colors.
 """
 
 import re
+from collections.abc import Callable
 from math import ceil, cos, pi, sin
 
 from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, QUrl, Signal
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QSizePolicy,
+    QSpacerItem,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -32,7 +34,6 @@ from PySide6.QtWidgets import (
 
 from luma.gui.display_options import system_display_options
 from luma.gui.panel_position import anchored_panel
-from luma.gui.typography import RESULT_PT
 from luma.knowledge import Citation, openable_source
 
 # A complete weather report or a short paragraph fits; longer answers continue in Details.
@@ -173,9 +174,12 @@ class OrbReply(QWidget):
         self.setAccessibleName("Latest Luma response")
 
         layout = self.content_layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 8, 14, 8)
+        layout.setContentsMargins(6, 3, 6, 3)
         layout.setSpacing(4)
         row = self._text_row = QHBoxLayout()
+        row.setSpacing(4)
+        self._balance = QSpacerItem(0, 0)
+        row.addItem(self._balance)
         self.text = QLabel()
         self.text.setTextFormat(Qt.TextFormat.PlainText)
         self.text.setWordWrap(True)
@@ -198,11 +202,15 @@ class OrbReply(QWidget):
         self.source = _TextButton()
         self.source.clicked.connect(self._open_source)
         actions.addWidget(self.source)
+        self.action = _TextButton()
+        self.action.clicked.connect(self._run_action)
+        actions.addWidget(self.action)
         actions.addStretch()
         layout.addLayout(actions)
         self._source: Citation | None = None
         self._full_text = ""
         self._recoverable = False
+        self._action: Callable[[], None] | None = None
 
     def paintEvent(self, event: QPaintEvent) -> None:
         # Clear only: the response has no surface of its own.
@@ -217,35 +225,37 @@ class OrbReply(QWidget):
         if self._source is not None:
             QDesktopServices.openUrl(QUrl(self._source.url))
 
+    def _run_action(self) -> None:
+        if self._action is not None:
+            self._action()
+
     def present(
         self, message: str, *, mode: str, high_contrast: bool,
         recoverable: bool = False, citation: Citation | None = None,
+        action: tuple[str, Callable[[], None]] | None = None,
     ) -> None:
         options = system_display_options()
         look = {"dark": is_dark(mode), "high_contrast": high_contrast or options.high_contrast,
                 "reduce_transparency": options.reduce_transparency}
         style_floating_text(self.text, **look)
-        for button in (self.dismiss, self.details, self.source):
+        for button in (self.dismiss, self.details, self.source, self.action):
             button.apply(**look)
-        number = display_number(message)
         font = QApplication.font()
-        if number is not None:
-            font.setPointSize(max(RESULT_PT, font.pointSize()))
-            font.setBold(True)
-        else:
-            # Thin strokes lose contrast without a background; a medium weight keeps Geist legible.
-            font.setWeight(font.Weight.Medium)
+        font.setWeight(font.Weight.Medium)
         self.text.setFont(font)
-        self._full_text = number or message.strip()
+        self._full_text = display_number(message) or message.strip()
         self._recoverable = recoverable
+        label, self._action = action if action is not None else ("", None)
+        self.action.setText(label)
+        self.action.setVisible(self._action is not None)
         self._source = citation if citation is not None and openable_source(citation) else None
         # A short source names itself, so attribution stays visible without a line of its own.
         title = self._source.title if self._source is not None else ""
         self.source.setText(title if 0 < len(title) <= 28 else "Source")
         self.source.setToolTip(title)
         self.source.setVisible(self._source is not None)
-        self.show()
         self.reposition()
+        self.show()
         self.raise_()
 
     def reposition(self) -> None:
@@ -253,11 +263,23 @@ class OrbReply(QWidget):
         screen = QGuiApplication.screenAt(orb.center()) or self.screen()
         if screen is None:
             return
-        width = min(382, screen.availableGeometry().width())
-        margins = self.content_layout.contentsMargins()
-        text_width = max(12, width - margins.left() - margins.right() - self._text_row.minimumSize().width())
+        available = screen.availableGeometry()
+        width = min(382, available.width())
         text = self._full_text
         metrics = self.text.fontMetrics()
+        close_space = self.dismiss.sizeHint().width() + self._text_row.spacing()
+        natural_width = metrics.horizontalAdvance(text) + 12 + 2 * close_space
+        compact = (not self._recoverable and self._source is None and self._action is None
+                   and "\n" not in text and len(text) <= MAX_CHARACTERS and natural_width <= width)
+        inset = 6 if compact else 10
+        self.content_layout.setContentsMargins(inset, 3, inset, 3)
+        self._balance.changeSize(close_space if compact else 0, 0)
+        self._text_row.invalidate()
+        self.text.setWordWrap(not compact)
+        align = Qt.AlignmentFlag.AlignHCenter if compact else Qt.AlignmentFlag.AlignLeft
+        self.text.setAlignment(align | Qt.AlignmentFlag.AlignVCenter)
+        width = natural_width if compact else width
+        text_width = max(12, width - 2 * inset - close_space * (2 if compact else 1))
         max_height = MAX_LINES * metrics.lineSpacing()
 
         def fit_tokens(preview: str) -> str:
@@ -271,14 +293,16 @@ class OrbReply(QWidget):
             self.text.setText(preview)
             return self.text.heightForWidth(text_width) <= max_height
 
-        shown = fit_tokens(text)
+        shown = text if compact else fit_tokens(text)
         if len(text) > MAX_CHARACTERS or not fits(shown):
             shown = self._truncate(fit_tokens(text[:MAX_CHARACTERS]), fits)
         self.text.setText(shown)
         self.details.setVisible(self._recoverable or shown != text)
         self.content_layout.activate()
-        height = min(max_height + 56, self.content_layout.heightForWidth(width))
-        placement = anchored_panel(orb, screen.availableGeometry(), QSize(width, max(40, height)))
+        height = self.content_layout.heightForWidth(width)
+        if height < 0:
+            height = self.content_layout.sizeHint().height()
+        placement = anchored_panel(orb, available, QSize(width, min(max_height + 56, height)))
         self.setGeometry(placement)
 
     @staticmethod

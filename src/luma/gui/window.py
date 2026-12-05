@@ -570,7 +570,12 @@ class LumaWindow(QMainWindow):
             self._organize_desktop()
             return
         if tool.startswith("calendar-add:"):
-            self._propose_event(tool.removeprefix("calendar-add:"), spoken=self.sender() is self.manager)
+            sender = self.sender()
+            from_voice = sender is self.manager
+            worker = self.manager.voice_worker if from_voice else None
+            spoken = from_voice and (worker is None or worker.audio is None)
+            trusted = spoken or (self._command_center is not None and sender is self._command_center)
+            self._propose_event(tool.removeprefix("calendar-add:"), spoken=spoken, trusted=trusted)
             return
         if tool.startswith("calendar-answer:"):
             self._answer_event(tool.removeprefix("calendar-answer:"))
@@ -836,12 +841,11 @@ class LumaWindow(QMainWindow):
             writer.expired.connect(self._event_expired)
         return self._agenda
 
-    def _propose_event(self, payload: str, *, spoken: bool = False) -> None:
-        """Show a new event for approval. Nothing is saved until the user chooses Add or says yes."""
+    def _propose_event(self, payload: str, *, spoken: bool = False, trusted: bool = False) -> None:
         import json
 
         from luma.agenda import compose
-        from luma.agenda.sources import new_event_page
+        from luma.agenda.sources import DIRECT_CREATION_KEY, new_event_page
         from luma.gui.agenda_writer import proposal_from
 
         if self._closing:
@@ -860,8 +864,16 @@ class LumaWindow(QMainWindow):
         if writer.busy:
             self._display_result("Luma is still saving the last calendar change. Try again in a moment.")
             return
-        writer.propose(proposal)
+        if not writer.propose(proposal):
+            return
         self._withdraw_question()
+        if (trusted and proposal.direct and proposal.request_id and proposal.draft.repeat is None
+                and self.window_settings.settings.value(DIRECT_CREATION_KEY, True, type=bool) is True):
+            self._asked_at = monotonic()
+            self._display_result("Kalendereintrag wird erstellt…" if proposal.draft.german
+                                 else "Adding the event to Calendar…")
+            self._event_action("Add")
+            return
         rows = compose.draft_rows(proposal.draft, proposal.target.name)
         german = proposal.draft.german
         title = "In den Kalender eintragen?" if german else "Add to Calendar?"
@@ -885,15 +897,17 @@ class LumaWindow(QMainWindow):
         if writer is None or writer.pending is not proposal or self._closing:
             return
         dialog = QMessageBox(self)
-        dialog.setWindowTitle("Add to Calendar")
+        german = proposal.draft.german
+        dialog.setWindowTitle("In den Kalender eintragen" if german else "Add to Calendar")
         dialog.setTextFormat(Qt.TextFormat.PlainText)
         title, when, calendar = compose.draft_rows(proposal.draft, proposal.target.name)
         dialog.setText(f"{title}\n{when}\n{calendar}")
-        add = dialog.addButton("Add", QMessageBox.ButtonRole.AcceptRole)
-        dialog.addButton(QMessageBox.StandardButton.Cancel)
+        add = dialog.addButton("Eintragen" if german else "Add", QMessageBox.ButtonRole.AcceptRole)
+        dialog.addButton("Abbrechen" if german else "Cancel", QMessageBox.ButtonRole.RejectRole)
         dialog.setDefaultButton(add)
         dialog.exec()
-        self._event_action("Add" if dialog.clickedButton() is add else "Cancel")
+        if writer.pending is proposal:
+            self._event_action("Add" if dialog.clickedButton() is add else "Cancel")
 
     def _answer_event(self, choice: str) -> None:
         """Carry out “yes”, “no” or “undo”, spoken or typed, as if its island button was chosen."""
@@ -938,17 +952,19 @@ class LumaWindow(QMainWindow):
         if self._ask(heading, (title, when, saved.calendar), actions, timeout_ms=10_000, owner="event"):
             self._event_question = "undo"
             agenda_answer.ask("undo", title, german=german)
-            if german:
-                self._display_result(f"Eingetragen: „{title}“, {when}, in {saved.calendar}. "
-                                     "Zum Entfernen „rückgängig“ sagen oder Rückgängig wählen.")
-            else:
-                self._display_result(f"Added “{title}” on {when} to {saved.calendar}. "
-                                     "Say “undo” or choose Undo in the island to remove it.")
         else:
             self._finish_notch("calendar", Status.DONE, card=ResultCard(heading, (title, when)))
-            self._display_result(f"Eingetragen: „{title}“, {when}, in {saved.calendar}." if german
-                                 else f"Added “{title}” on {when} to {saved.calendar}.")
+        message = (f"Eingetragen: „{title}“, {when}, in {saved.calendar}." if german
+                   else f"Added “{title}” on {when} to {saved.calendar}.")
+        self._display_result(message, action=(actions[0], lambda: self._undo_added_event(saved)))
         self.feedback.play(Cue.TASK)
+
+    def _undo_added_event(self, saved: Saved) -> None:
+        writer = self._agenda
+        if writer is not None and writer.last is not None and writer.last[1] == saved and not writer.busy:
+            if self._event_question == "undo":
+                self._withdraw_question()
+            self._event_action("Undo")
 
     @Slot(object)
     def _event_removed(self, proposal: EventProposal) -> None:
@@ -1353,7 +1369,8 @@ class LumaWindow(QMainWindow):
     def _on_result_ready(self, result: str) -> None:
         from_voice = self.sender() is self.manager
         source = self.manager.result_citation if from_voice else None
-        self._display_result(result, citation=source)
+        if not from_voice or result not in ("Adding the event to Calendar…", "Kalendereintrag wird erstellt…"):
+            self._display_result(result, citation=source)
         offline = "voice" in self._web_offline
         self._web_offline.discard("voice")
         if offline:
@@ -1376,7 +1393,8 @@ class LumaWindow(QMainWindow):
         elif self._command_center is not None and self._command_center.isVisible():
             self._command_center.show_status("Voice cancelled.")
 
-    def _display_result(self, result: str, *, citation: Citation | None = None) -> None:
+    def _display_result(self, result: str, *, citation: Citation | None = None,
+                        action: tuple[str, Callable[[], None]] | None = None) -> None:
         self.feedback.capture_active(False)
         self._last_response = result
         self._last_citation = citation
@@ -1390,12 +1408,12 @@ class LumaWindow(QMainWindow):
             center = self._command_center
             if center is not None and center.isVisible():
                 preview = display_number(result) or " ".join(result[:180].split())
-                center.show_status(preview + ("…" if len(result) > 180 else ""))
+                center.show_status(preview + ("…" if len(result) > 180 else ""), action=action)
             else:
                 self.reply.present(
                     result, mode=str(self.window_settings.settings.value("command_center_theme", "System")),
                     high_contrast=system_display_options().high_contrast, recoverable=self._file_recovery is not None,
-                    citation=citation,
+                    citation=citation, action=action,
                 )
         self._restart_response_timer()
 

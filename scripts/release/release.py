@@ -83,6 +83,7 @@ def dmg(local=False):
         (staging / "Applications").symlink_to("/Applications")
         run("cp", "-R", ROOT / "scripts/release/licenses", staging / "licenses")
         run("cp", ROOT / "scripts/release/THIRD_PARTY_NOTICES.md", staging / "THIRD_PARTY_NOTICES.md")
+        run("cp", ROOT / "LICENSE", staging / "LICENSE")
         run("hdiutil", "create", "-volname", "Luma Assistant", "-srcfolder", staging,
             "-format", "UDZO", "-ov", DMG)
     if not local:

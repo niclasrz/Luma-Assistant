@@ -32,6 +32,7 @@ Kind = Literal["google", "ical", "mac"]
 CONNECTED_KEY = "integrations/google_calendar/connected"
 # "google" for browser sign-in, "ical" for the calendar's private address, "mac" for this Mac's Calendar.
 SOURCE_KEY = "integrations/google_calendar/source"
+DIRECT_CREATION_KEY = "integrations/calendar/create_directly"
 _GOOGLE_NEW_EVENT = "https://calendar.google.com/calendar/render"
 # Google returns at most this many calendars for one answer; more would slow every question down.
 _MAX_CALENDARS = 12
@@ -91,10 +92,12 @@ def read(start: datetime, end: datetime, stop: Stop = None, *, kind: Kind | None
 
 @dataclass(frozen=True, slots=True)
 class Target:
-    """Where an approved event goes: a writable calendar, or Google Calendar's page in the browser."""
+    """The calendar selected for the request, or Google Calendar's browser form."""
 
     kind: Literal["google", "mac", "browser"]
     name: str
+    calendar_id: str = ""
+    account_id: str = ""
 
 
 def _primary(google: GoogleCalendar, stop: Stop) -> Calendar:
@@ -110,11 +113,13 @@ def target(stop: Stop = None, *, kind: Kind | None = None) -> Target:
     if kind is None:
         raise _not_connected()
     if kind == "mac":
-        return Target("mac", mac_calendar.MacCalendar().writable_name(stop))
+        calendar_id, name = mac_calendar.MacCalendar().writable_target(stop)
+        return Target("mac", name, calendar_id)
     if kind == "google":
         google = _google()
         if google.can_write:
-            return Target("google", _primary(google, stop).name)
+            primary = _primary(google, stop)
+            return Target("google", primary.name, primary.id, google.account_id)
     return Target("browser", "Google Calendar")
 
 
@@ -128,27 +133,37 @@ class Saved:
     calendar_id: str = ""
     etag: str = ""
     repeating: bool = False
+    account_id: str = ""
 
 
-def add(draft: EventDraft, stop: Stop = None, *, kind: Kind | None = None) -> Saved:
-    """Save an approved event in the connected calendar."""
+def add(draft: EventDraft, stop: Stop = None, *, kind: Kind | None = None,
+        target: Target | None = None, request_id: str = "") -> Saved:
+    """Save an authorized event and keep its provider identifier for Undo."""
     kind = kind or connected()
+    if target is not None and target.calendar_id and (kind != target.kind or connected() != kind):
+        raise CalendarError("Your calendar connection changed. Ask again to add this event.")
     begin, finish = draft.moments()
     if kind == "mac":
         added = mac_calendar.MacCalendar().add(
             draft.title, begin, finish, all_day=draft.all_day, repeat=draft.repeat, stop=stop,
+            calendar_id=target.calendar_id if target is not None else "",
         )
         return Saved("mac", added.calendar, added.identifier, repeating=added.repeating)
     if kind != "google":
         raise CalendarError("This calendar connection is read-only.")
     google = _google()
     calendar = _primary(google, stop)
+    if target is not None and target.calendar_id and (
+        calendar.id != target.calendar_id or google.account_id != target.account_id
+    ):
+        raise CalendarError("The default Google calendar changed. Ask again to add this event.")
     times = EventDays(draft.day, draft.day + timedelta(days=1)) if draft.all_day else EventTimes(begin, finish, calendar.timezone)
-    change = EventChange.new(google.account_id, calendar, draft.title, times, draft.repeat)
+    change = EventChange.new(google.account_id, calendar, draft.title, times, draft.repeat, request_id=request_id)
     created = google.apply(change, approved=True, stop=stop)
-    etag = created.get("etag") if isinstance(created, dict) else None
-    return Saved("google", calendar.name, change.idempotency_id, calendar.id, etag if isinstance(etag, str) else "",
-                 draft.repeat is not None)
+    identifier, etag = created.get("id"), created.get("etag")
+    if not isinstance(identifier, str) or identifier != change.idempotency_id or not isinstance(etag, str) or not etag:
+        raise CalendarError("Google did not verify this event. Check your calendar before trying again.")
+    return Saved("google", calendar.name, identifier, calendar.id, etag, draft.repeat is not None, google.account_id)
 
 
 def undo(saved: Saved, title: str, stop: Stop = None) -> None:
@@ -158,7 +173,7 @@ def undo(saved: Saved, title: str, stop: Stop = None) -> None:
         return
     google = _google()
     calendar = next((item for item in google.calendars(stop) if item.id == saved.calendar_id), None)
-    if calendar is None or not saved.etag:
+    if calendar is None or not saved.etag or (saved.account_id and google.account_id != saved.account_id):
         raise CalendarError("That event can no longer be removed from here. Remove it in Google Calendar.")
     now = datetime.now().astimezone()
     event = Event(saved.identifier, calendar.id, title, now, now, saved.etag, False, True)

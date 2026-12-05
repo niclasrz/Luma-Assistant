@@ -10,4 +10,4 @@ The source and relevant application assets were copied into the independent `Lum
 
 Generated runtime databases, models, logs, personal documents, and a large test PDF from the original repository are intentionally not included.
 
-Some existing dependencies, samples and assets have third-party terms. Before publishing this repository, verify rights to redistribute all included content and provide the required licence and attribution notices. The intended permissive licence is not yet finalized.
+The owner has confirmed the redistribution rights for the imported Luma code and the existing orb and app icons. The Luma-owned source is available under the [MIT License](../LICENSE). The bundled third-party components and separately downloaded models are subject to their respective terms. See the [third-party notices](../scripts/release/THIRD_PARTY_NOTICES.md) for the redistributed libraries.

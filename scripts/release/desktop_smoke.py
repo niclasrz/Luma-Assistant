@@ -10,6 +10,58 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
+def calendar_creation(window, center) -> dict[str, bool]:
+    """Exercise typed and spoken creation and Undo against an isolated provider."""
+    from unittest.mock import patch
+
+    import numpy as np
+    from PySide6.QtTest import QTest
+
+    from luma.agenda import sources
+    from luma.core import controller
+    from luma.gui import voice_worker
+
+    def wait_for(condition) -> bool:
+        deadline = time.monotonic() + 5
+        while not condition() and time.monotonic() < deadline:
+            QTest.qWait(25)
+        return bool(condition())
+
+    changes: list[tuple[str, str, str]] = []
+
+    def add(draft, stop, *, kind, target, request_id):
+        changes.append(("add", draft.title, request_id))
+        return sources.Saved("google", "Isolated smoke calendar", request_id)
+
+    def undo(saved, title, stop):
+        changes.append(("undo", title, saved.identifier))
+
+    writer = window._agenda_writer()
+    target = sources.Target("google", "Isolated smoke calendar")
+    with patch.object(controller, "calendar_target", return_value=target), \
+         patch.object(writer, "_add", add), patch.object(writer, "_undo", undo):
+        center.present()
+        center.select(center.chat)
+        center.chat.question.setText("Add dentist tomorrow at 15:00")
+        center.chat._send()
+        typed = wait_for(lambda: len(changes) == 1 and center.status_action.isVisible() and not center.chat.busy)
+        typed = typed and changes[0][:2] == ("add", "Dentist") and center.status_action.text() == "Undo"
+        center.status_action.click()
+        removed = wait_for(lambda: len(changes) == 2 and not writer.busy)
+        removed = removed and changes[1] == ("undo", "Dentist", changes[0][2])
+        with patch.object(voice_worker, "record_audio", return_value=np.zeros(32, dtype=np.float32)), \
+             patch.object(voice_worker, "transcribe_audio", return_value="Trag morgen um 15 Uhr einen Zahnarzttermin ein"):
+            window.manager._start(voice_worker.VoiceWorker())
+            spoken = wait_for(lambda: len(changes) == 3 and center.status_action.text() == "Rückgängig"
+                              and window.manager.voice_worker is None)
+        spoken = spoken and changes[2][:2] == ("add", "Zahnarzttermin")
+        center.status_action.click()
+        voice_undo = wait_for(lambda: len(changes) == 4 and not writer.busy)
+        voice_undo = voice_undo and changes[3] == ("undo", "Zahnarzttermin", changes[2][2])
+    return {"calendar_created_from_typed_input": typed, "calendar_typed_undo": removed,
+            "calendar_created_from_spoken_input": spoken, "calendar_spoken_undo": voice_undo}
+
+
 def desktop_smoke(output: str) -> None:
     from datetime import datetime, timedelta
     from unittest.mock import patch
@@ -19,7 +71,7 @@ def desktop_smoke(output: str) -> None:
     from PySide6.QtCore import QPoint, QSettings, Qt, QTimer, QUrl
     from PySide6.QtGui import QColor, QFontInfo, QImage, QPainter, QPalette
     from PySide6.QtMultimedia import QMediaDevices, QSoundEffect
-    from PySide6.QtWidgets import QApplication, QMessageBox, QSlider, QWidget
+    from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QSlider, QWidget
     from smoke_pdf import SAMPLE_PAGES, write_searchable_pdf
 
     from luma import paths
@@ -77,7 +129,7 @@ def desktop_smoke(output: str) -> None:
             island_only(output, window, center)
             return
 
-        def capture(name: str) -> bool | None:
+        def capture(name: str, background: tuple[str] | tuple[str, str] = ("#d4dce8",)) -> bool | None:
             target = os.environ.get("LUMA_SMOKE_SCREENSHOTS")
             if not target:
                 return None
@@ -87,7 +139,12 @@ def desktop_smoke(output: str) -> None:
             visible_panel = window.reply if window.reply.isVisible() else center
             bounds = window.frameGeometry().united(visible_panel.frameGeometry()).adjusted(-12, -12, 12, 12)
             canvas = QImage(bounds.size(), QImage.Format.Format_RGB32)
-            canvas.fill(QColor("#d4dce8"))
+            canvas.fill(QColor(background[0]))
+            if len(background) > 1:
+                fill = QPainter(canvas)
+                fill.fillRect(canvas.width() // 2, 0, canvas.width(), canvas.height(), QColor(background[1]))
+                fill.end()
+            fixture = canvas.copy()
             painter = QPainter(canvas)
             try:
                 painter.drawPixmap(window.mapToGlobal(QPoint()) - bounds.topLeft(), window.grab())
@@ -96,6 +153,34 @@ def desktop_smoke(output: str) -> None:
                 painter.end()
             if not canvas.save(str(folder / f"{name}.png")):
                 raise RuntimeError("Could not save the desktop screenshot")
+            if name.startswith("orb-") and app.platformName() == "cocoa":
+                from PySide6.QtGui import QPixmap
+
+                screen = window.screen()
+                if not screen.geometry().contains(bounds):
+                    return None
+                backdrop = QLabel(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
+                backdrop.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+                backdrop.setPixmap(QPixmap.fromImage(fixture))
+                backdrop.setGeometry(bounds)
+                try:
+                    backdrop.show()
+                    backdrop.raise_()
+                    window.raise_()
+                    window.reply.raise_()
+                    app.processEvents()
+                    time.sleep(0.12)
+                    origin = bounds.topLeft() - screen.geometry().topLeft()
+                    screenshot = screen.grabWindow(0, origin.x(), origin.y(), bounds.width(), bounds.height())
+                    image = screenshot.toImage()
+                    if not image.isNull() and image.pixelColor(2, 2) == QColor(background[0]) and image.pixelColor(
+                        image.width() - 3, image.height() - 3,
+                    ) == QColor(background[-1]) and image.pixelColor(image.width() // 2, image.height() // 4) != QColor(
+                        background[-1],
+                    ):
+                        screenshot.save(str(folder / f"{name}-native.png"))
+                finally:
+                    backdrop.close()
             if visible_panel is not center or app.platformName() != "windows" or os.environ.get("GITHUB_ACTIONS") != "true":
                 return None
             screen = center.screen()
@@ -313,6 +398,21 @@ def desktop_smoke(output: str) -> None:
             and window.reply.frameGeometry().top() > window.orb.mapToGlobal(window.orb.rect().bottomLeft()).y()
         )
         window._dismiss_response()
+        if os.environ.get("LUMA_SMOKE_ORB_BACKDROPS") == "1":
+            from luma.core.controller import process_command
+
+            scenarios = {
+                "40": process_command("20 + 20"), "600": process_command("300 + 300"),
+                "negative": process_command("20 - 270"), "decimal": process_command("25 / 8"),
+                "large": process_command("1250000 + 5000000"), "ordinary": "Opened Converter.",
+                "weather": "Zurich · Tomorrow\nCloudy, 4 to 8 °C\n30% chance of rain · wind up to 12 km/h",
+            }
+            for label, background in (("bright", ("#f5f7fb",)), ("dark", ("#181e2a",)),
+                                      ("mixed", ("#eef1f7", "#222938"))):
+                for kind, message in scenarios.items():
+                    window._on_result_ready(message)
+                    capture(f"orb-{label}-{kind}", background)
+            window._dismiss_response()
         paragraph = (
             "A lunar eclipse happens when Earth passes between the Sun and the Moon. "
             "A reddish colour is possible during a total eclipse because the atmosphere scatters shorter wavelengths. "
@@ -707,6 +807,7 @@ def desktop_smoke(output: str) -> None:
             or center._display_options.high_contrast or center._display_options.reduce_transparency
             or model_material == "NSGlassEffectView",
         }
+        results.update(calendar_creation(window, center))
         QTimer.singleShot(0, window._quit_luma)
         QTimer.singleShot(10000, lambda: app.exit(2))
         code = app.exec()

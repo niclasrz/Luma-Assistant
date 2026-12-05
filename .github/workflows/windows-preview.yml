@@ -144,6 +144,7 @@ jobs:
             throw "Unexpected multimedia component: $($excluded.Name -join ', ')"
           }
           Copy-Item -LiteralPath 'scripts/release/THIRD_PARTY_NOTICES.md' -Destination $root
+          Copy-Item -LiteralPath 'LICENSE' -Destination $root
           Copy-Item -LiteralPath 'scripts/release/licenses' -Destination (Join-Path $root 'licenses') -Recurse
           $pythonRoot = python -c 'import sys; print(sys.base_prefix)'
           $pythonLicense = Join-Path $pythonRoot 'LICENSE.txt'
@@ -263,10 +264,10 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Encrypt the verified Windows preview for maintainer review
-        if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.preview_recipient != '' }}
+        if: ${{ github.repository == 'niclasrz/Luma-Assistant' && github.ref == 'refs/heads/main' && (inputs.preview_recipient || vars.LUMA_WINDOWS_PREVIEW_RECIPIENT) != '' }}
         shell: pwsh
         env:
-          PREVIEW_RECIPIENT: ${{ inputs.preview_recipient }}
+          PREVIEW_RECIPIENT: ${{ inputs.preview_recipient || vars.LUMA_WINDOWS_PREVIEW_RECIPIENT }}
         run: |
           $cert = Join-Path $env:RUNNER_TEMP 'luma-preview-recipient.pem'
           [IO.File]::WriteAllBytes($cert, [Convert]::FromBase64String($env:PREVIEW_RECIPIENT))
@@ -278,7 +279,7 @@ jobs:
           & $openssl cms -encrypt -aes-256-gcm -stream -binary -in $archive -outform DER -out "$archive.cms" -recip $cert -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload encrypted Windows review archive
-        if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.preview_recipient != '' }}
+        if: ${{ github.repository == 'niclasrz/Luma-Assistant' && github.ref == 'refs/heads/main' && (inputs.preview_recipient || vars.LUMA_WINDOWS_PREVIEW_RECIPIENT) != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: LumaAssistant-Windows-review

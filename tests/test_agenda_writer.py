@@ -31,7 +31,7 @@ def calls():
 
 @pytest.fixture
 def writer(app, calls):
-    def add(draft, stop, *, kind):
+    def add(draft, stop, *, kind, target, request_id):
         calls.append(("add", draft.title, kind))
         return SAVED
 
@@ -128,3 +128,16 @@ def test_proposals_from_the_controller_are_validated():
 
 def test_proposals_expire_after_five_minutes():
     assert agenda_writer.PROPOSAL_MS == 300_000
+
+
+def test_direct_delivery_and_repeated_command_create_only_one_event(writer, calls):
+    target = sources.Target("mac", "Work")
+    proposal = Proposal(DRAFT, target, "a" * 32, True)
+    assert writer.propose(proposal) and writer.approve()
+    wait(writer)
+    assert not writer.propose(proposal)
+    assert not writer.propose(Proposal(DRAFT, target, "b" * 32, True))
+    assert calls == [("add", "Dentist", "mac")]
+    assert writer.undo()
+    wait(writer)
+    assert writer.propose(Proposal(DRAFT, target, "c" * 32, True))

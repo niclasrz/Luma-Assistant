@@ -349,7 +349,7 @@ def _calendar(window, monkeypatch):
     calls = []
     writer = window._agenda_writer()
 
-    def add(draft, stop, *, kind):
+    def add(draft, stop, *, kind, target, request_id):
         calls.append(("add", draft.title, kind))
         return sources.Saved("mac", "Work", "event-1")
 
@@ -382,7 +382,7 @@ def test_saying_yes_adds_the_event_and_undo_removes_it(make_window, monkeypatch,
     assert _say(window, "Yes.") == "Adding “Dentist” to your calendar."
     assert _wait_for(lambda: window._event_question == "undo")
     assert calls == [("add", "Dentist", "mac")]
-    assert "Say “undo”" in (window._last_response or "")
+    assert (window._last_response or "").startswith("Added “Dentist”")
     assert _say(window, "undo") == "Removing “Dentist” from your calendar."
     assert _wait_for(lambda: len(calls) == 2)
     assert calls[1] == ("undo", "event-1", "Dentist") and window._event_question == ""
@@ -411,6 +411,52 @@ def test_a_typed_request_does_not_open_the_microphone(make_window, monkeypatch, 
     controller.process_command("add dentist tomorrow at 3pm", on_tool_opened=tools.append)
     window._on_tool_requested(tools[0])
     assert window._event_question == "add" and listened == []
+
+
+def test_a_clear_typed_request_adds_and_undo_removes_the_provider_event(make_window, monkeypatch, quiet):
+    window = make_window()
+    calls = _calendar(window, monkeypatch)
+    center = window._ensure_command_center()
+    assert center is not None
+    center.present()
+    center.chat.question.setText("Trag morgen um 15 Uhr einen Zahnarzttermin ein")
+    center.chat._send()
+    assert _wait_for(lambda: center.status_action.isVisible())
+    assert calls == [("add", "Zahnarzttermin", "mac")]
+    assert window._event_question == "undo" and center.status_action.text() == "Rückgängig"
+    center.status_action.click()
+    assert _wait_for(lambda: len(calls) == 2)
+    assert calls[-1] == ("undo", "event-1", "Zahnarzttermin")
+
+
+def test_explicit_spoken_creation_skips_confirmation_when_enabled(make_window, monkeypatch, quiet):
+    import numpy as np
+
+    from luma.gui import voice_worker
+
+    window = make_window()
+    calls = _calendar(window, monkeypatch)
+    monkeypatch.setattr(voice_worker, "record_audio", lambda **kwargs: np.zeros(32, dtype=np.float32))
+    monkeypatch.setattr(voice_worker, "transcribe_audio", lambda audio, **kwargs: "Add gym tomorrow at 18:00")
+    window.manager._start(voice_worker.VoiceWorker())
+    assert _wait_for(lambda: window._event_question == "undo")
+    assert calls == [("add", "Gym", "mac")]
+    assert (window._last_response or "").startswith("Added “Gym”")
+
+
+def test_passive_wake_recording_can_only_propose_an_event(make_window, monkeypatch, quiet):
+    import numpy as np
+
+    from luma.gui import voice_worker
+
+    window = make_window()
+    calls = _calendar(window, monkeypatch)
+    listened = []
+    monkeypatch.setattr(window.manager, "listen_for_answer", listened.append)
+    monkeypatch.setattr(voice_worker, "transcribe_audio", lambda audio, **kwargs: "Luma, add gym tomorrow at 18:00")
+    window.manager._start(voice_worker.VoiceWorker(audio=np.zeros(32, dtype=np.float32)))
+    assert _wait_for(lambda: window._event_question == "add")
+    assert calls == [] and listened == []
 
 
 def test_clicking_in_the_island_closes_the_question_and_stops_listening(make_window, monkeypatch, quiet):

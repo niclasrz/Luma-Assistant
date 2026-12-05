@@ -26,6 +26,7 @@ RESPONSES = {
 @pytest.fixture
 def reply(app):
     host = QWidget()
+    host.move(240, 100)
     anchor = QWidget(host)
     anchor.resize(60, 60)
     host.show()
@@ -85,6 +86,35 @@ def test_a_complete_weather_report_is_shown_beneath_the_orb(reply):
     reply.present(WEATHER, mode="Light", high_contrast=False)
     assert reply.text.text() == WEATHER
     assert not reply.details.isVisible()
+    assert reply.text.alignment() & Qt.AlignmentFlag.AlignLeft
+
+
+@pytest.mark.parametrize(("calculation", "expected"), [
+    ("20 + 20", "40"), ("300 + 300", "600"), ("20 - 270", "-250"),
+    ("25 / 8", "3.125"), ("1250000 + 5000000", "6,250,000"),
+])
+def test_calculator_uses_the_same_text_style_and_is_centred(app, reply, calculation, expected):
+    from luma.core.controller import process_command
+    from luma.gui.typography import install_typography
+
+    original_font = app.font()
+    try:
+        assert install_typography(app)
+        reply.present("Opened Converter.", mode="Light", high_contrast=False)
+        font, style, line_height = reply.text.font(), reply.text.styleSheet(), reply.text.fontMetrics().lineSpacing()
+        status_width = reply.width()
+        reply.present(process_command(calculation), mode="Light", high_contrast=False)
+        app.processEvents()
+        assert reply.text.text() == expected
+        assert reply.text.font() == font and reply.text.styleSheet() == style
+        assert reply.text.fontMetrics().lineSpacing() == line_height
+        assert reply.width() < status_width < 382
+        assert reply.text.alignment() & Qt.AlignmentFlag.AlignHCenter
+        text_middle = reply.text.mapToGlobal(reply.text.rect().center())
+        orb_middle = reply.anchor.mapToGlobal(reply.anchor.rect().center())
+        assert abs(text_middle.x() - orb_middle.x()) <= 2
+    finally:
+        app.setFont(original_font)
 
 
 def test_long_answers_keep_as_many_whole_lines_as_fit(reply):

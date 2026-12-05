@@ -10,7 +10,7 @@ class Intent(Enum):
     OPEN_CALENDAR = "open_calendar"
     # Questions about the calendar, answered in the reply.
     AGENDA = "agenda"
-    # A new event, saved only after the user approves it.
+    # A request to create a calendar event.
     ADD_EVENT = "add_event"
     # “Yes”, “no” or “undo” for the calendar question the island is showing.
     ANSWER_EVENT = "answer_event"

@@ -9,6 +9,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from datetime import time as day_time
 from pathlib import Path
+from uuid import uuid4
 
 from luma.actions.files import open_file_error
 from luma.actions.math_requests import answer_calculation
@@ -281,7 +282,8 @@ def _agenda(request: ActionRequest, on_tool_opened: Callable[[str], None] | None
     return ActionResult(answer.text, True, card=answer.card)
 
 
-def _add_event(request: ActionRequest, on_tool_opened: Callable[[str], None] | None) -> ActionResult:
+def _add_event(request: ActionRequest, on_tool_opened: Callable[[str], None] | None,
+               *, allow_direct_calendar: bool = False) -> ActionResult:
     now = datetime.now().astimezone()
     text = request.input_text or ""
     if request.command.target == "follow-up" and (missing := agenda_request.awaiting()) is not None:
@@ -307,12 +309,23 @@ def _add_event(request: ActionRequest, on_tool_opened: Callable[[str], None] | N
         failure = _calendar_failure(error, on_tool_opened)
         return replace(failure, log=False)
     request.check_cancel()
-    proposal = {"draft": json.loads(draft.to_json()), "target": {"kind": target.kind, "name": target.name}}
+    direct = (
+        allow_direct_calendar and target.kind != "browser" and request.command.target != "follow-up"
+        and application_settings().value(agenda_sources.DIRECT_CREATION_KEY, True, type=bool) is True
+        and agenda_request.parse_draft(text, now, direct=True) == draft
+    )
+    destination = {"kind": target.kind, "name": target.name}
+    if target.calendar_id:
+        destination.update(calendar_id=target.calendar_id, account_id=target.account_id)
+    proposal = {"draft": json.loads(draft.to_json()), "target": destination, "request_id": uuid4().hex, "direct": direct}
     on_tool_opened("calendar-add:" + json.dumps(proposal, ensure_ascii=False))
     if target.kind == "browser":
         return ActionResult(
             f"Opening Google Calendar with “{draft.title}” filled in. Select Save there to add it.", True, log=False,
         )
+    if direct:
+        return ActionResult("Kalendereintrag wird erstellt…" if draft.german else "Adding the event to Calendar…",
+                            True, log=False)
     return ActionResult(agenda_compose.draft_sentence(draft, target.name), True, log=False)
 
 
@@ -346,6 +359,8 @@ def _open_tool(tool: str, title: str, on_tool_opened: Callable[[str], None] | No
 def _command_registry(
     on_file_opened: Callable[[FileSearch, Path], None] | None,
     on_tool_opened: Callable[[str], None] | None,
+    *,
+    allow_direct_calendar: bool = False,
 ) -> ActionRegistry:
     # A per-call registry keeps GUI callbacks isolated between requests.
     registry = ActionRegistry()
@@ -356,8 +371,8 @@ def _command_registry(
     registry.register(Capability(Intent.CALCULATE, "Calculate"), _calculate)
     registry.register(Capability(Intent.AGENDA, "Answer calendar questions"),
                       lambda item: _agenda(item, on_tool_opened))
-    registry.register(Capability(Intent.ADD_EVENT, "Propose a calendar event for approval"),
-                      lambda item: _add_event(item, on_tool_opened))
+    registry.register(Capability(Intent.ADD_EVENT, "Handle an explicit calendar creation request"),
+                      lambda item: _add_event(item, on_tool_opened, allow_direct_calendar=allow_direct_calendar))
     registry.register(Capability(Intent.ANSWER_EVENT, "Answer the calendar question in the island"),
                       lambda item: _answer_event(item, on_tool_opened))
     registry.register(Capability(Intent.WEATHER, "Weather"), _weather)
@@ -483,6 +498,7 @@ def process_command(
     on_card: Callable[[ResultCard], None] | None = None,
     on_source: Callable[[Citation], None] | None = None,
     confirm_schedule: Confirm | None = None,
+    allow_direct_calendar: bool = False,
 ) -> str:
     """Preserve the CLI and orb response text, disambiguation, and logging."""
     if input_text is None or not input_text.strip():
@@ -517,7 +533,7 @@ def process_command(
             logging.getLogger(__name__).debug("AI fallback failed", exc_info=True)
             ai_error = f"{type(error).__name__}: {error}"
 
-    registry = _command_registry(on_file_opened, on_tool_opened)
+    registry = _command_registry(on_file_opened, on_tool_opened, allow_direct_calendar=allow_direct_calendar and not ai_used)
     result = registry.dispatch(
         ActionRequest(command=command, input_text=input_text, source=source, stop_requested=stop_requested),
     )

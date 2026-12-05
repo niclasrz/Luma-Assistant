@@ -567,8 +567,8 @@ def _plan_query(lowered: str) -> bool:
     ) is not None
 
 
-def parse_draft(text: str, now: datetime | None = None) -> EventDraft | MissingTime | None:
-    """A new event from “add …”, “schedule …” or “trag … ein”; None for other requests."""
+def parse_draft(text: str, now: datetime | None = None, *, direct: bool = False) -> EventDraft | MissingTime | None:
+    """Parse a draft, or require determinate details suitable for saving immediately."""
     original = text.strip().replace("’", "'").replace("‘", "'")
     lowered = original.lower()
     if len(lowered) != len(original):
@@ -585,6 +585,8 @@ def parse_draft(text: str, now: datetime | None = None) -> EventDraft | MissingT
     current = _today(now)
     german = is_german(lowered)
     when, remaining = _read_when(lowered, current.date(), reading=False)
+    if direct and not _can_save_directly(lowered, remaining, when, current.date()):
+        return None
     calendar_phrase = _CALENDAR_PHRASE.search(remaining)
     if calendar_phrase:
         remaining = _blank(remaining, calendar_phrase)
@@ -625,7 +627,9 @@ def parse_draft(text: str, now: datetime | None = None) -> EventDraft | MissingT
     if start is not None and when.flexible and _EVENING_TITLE.search(title.lower()):
         start = time(start.hour + 12, start.minute)
     if start is None and when.part:
-        start, end = time(PARTS[when.part][0]), time(PARTS[when.part][1])
+        start = time(PARTS[when.part][0])
+        if when.minutes is None:
+            end = time(PARTS[when.part][1])
     if start is not None and end is None:
         length = when.minutes or 60
         finish = datetime.combine(date.min + timedelta(days=1), start) + timedelta(minutes=length)
@@ -635,7 +639,36 @@ def parse_draft(text: str, now: datetime | None = None) -> EventDraft | MissingT
         day = current.date()
         if start is not None and datetime.combine(day, start).astimezone() <= current:
             day += timedelta(days=1)
-    return EventDraft(title, day, start, end, when.repeat, german)
+    draft = EventDraft(title, day, start, end, when.repeat, german)
+    if direct and start is not None:
+        first = datetime.combine(day, start)
+        last = datetime.combine(day + timedelta(days=int(end is not None and end < start)), end or start)
+        if end == start or first.astimezone() <= current.astimezone() or any(
+            wall.astimezone().replace(tzinfo=None) != wall
+            or wall.astimezone().utcoffset() != wall.replace(fold=1).astimezone().utcoffset()
+            for wall in (first, last)
+        ):
+            return None
+    return draft
+
+
+def _can_save_directly(text: str, remaining: str, when: _When, today: date) -> bool:
+    if when.day is None or when.repeat is not None or re.search(
+        r"\b(?:or|oder|around|about|approximately|roughly|gegen|ungefähr|circa|maybe|vielleicht|"
+        r"invite|invitation(?:s)?|guests?|attendees?|einladen|einladung(?:en)?|gäste|teilnehmer|lade|"
+        r"every|each|recurring|repeat|jeden|wiederholen|existing\s+event|reschedule|verschieben)\b",
+        text,
+    ):
+        return False
+    extra, _ = _read_when(remaining, today, reading=False)
+    if extra.spans or any(pattern.search(remaining) for pattern, _ in _DAY_PATTERNS):
+        return False
+    if when.start is not None:
+        return True
+    if when.part and when.minutes is not None:
+        start, end = PARTS[when.part]
+        return when.minutes <= (end - start) * 60
+    return False
 
 
 def complete(missing: MissingTime, text: str, now: datetime | None = None) -> EventDraft | None:

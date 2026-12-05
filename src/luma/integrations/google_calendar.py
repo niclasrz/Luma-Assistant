@@ -100,10 +100,10 @@ class EventChange:
     @classmethod
     def new(
         cls, account_id: str, calendar: Calendar, title: str, times: EventTimes | EventDays,
-        recurrence: Literal["DAILY", "WEEKLY"] | None = None,
+        recurrence: Literal["DAILY", "WEEKLY"] | None = None, *, request_id: str = "",
     ) -> "EventChange":
         return cls("create", account_id, calendar, title, times,
-                   recurrence=recurrence, idempotency_id=uuid.uuid4().hex)
+                   recurrence=recurrence, idempotency_id=request_id or uuid.uuid4().hex)
 
 
 class GoogleCalendar:

@@ -10,6 +10,28 @@ NOW = datetime(2026, 12, 3, 10, 0).astimezone()
 THURSDAY, FRIDAY, MONDAY = date(2026, 12, 3), date(2026, 12, 4), date(2026, 12, 7)
 
 
+@pytest.mark.parametrize(("text", "title", "start", "end"), [
+    ("Add dentist tomorrow at 15:00", "Dentist", time(15), time(16)),
+    ("Create a meeting with Alex on Friday at 10 for one hour", "Meeting with Alex", time(10), time(11)),
+    ("Add gym tomorrow at 18:00", "Gym", time(18), time(19)),
+    ("Block two hours tomorrow morning for studying", "Studying", time(9), time(11)),
+    ("Trag morgen um 15 Uhr einen Zahnarzttermin ein", "Zahnarzttermin", time(15), time(16)),
+])
+def test_complete_bilingual_creation_drafts(text, title, start, end):
+    draft = parse_draft(text, NOW, direct=True)
+    assert isinstance(draft, EventDraft)
+    assert (draft.title, draft.day, draft.start, draft.end) == (title, FRIDAY, start, end)
+
+
+@pytest.mark.parametrize("text", [
+    "Add lunch tomorrow around 12:00", "Add lunch tomorrow or Friday at 12:00",
+    "Add lunch tomorrow at 12:00 or 13:00", "Add standup every Friday at 10:00",
+    "Add a meeting tomorrow at 10:00 and invite Alex", "Add dentist tomorrow", "Add dentist at 15:00",
+])
+def test_uncertain_or_consequential_requests_need_review(text):
+    assert parse_draft(text, NOW, direct=True) is None
+
+
 def question(text: str) -> request.AgendaQuery:
     query = parse_query(text, NOW)
     assert query is not None

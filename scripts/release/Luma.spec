@@ -11,6 +11,7 @@ datas = [
     (str(root / "src/luma/assets/geist"), "luma/assets/geist"),
     (str(root / "src/luma/audio/keywords.txt"), "luma/audio"),
     (str(root / "scripts/release/THIRD_PARTY_NOTICES.md"), "."),
+    (str(root / "LICENSE"), "."),
     (str(root / "scripts/release/licenses"), "licenses"),
     (str(Path(get_path("stdlib")) / "LICENSE.txt"), "licenses"),
 ]

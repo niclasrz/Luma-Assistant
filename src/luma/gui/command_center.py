@@ -211,7 +211,14 @@ class CommandCenter(QMainWindow):
         self.voice_status.setWordWrap(True)
         self.voice_status.setObjectName("voiceStatus")
         self.voice_status.hide()
-        outer.addWidget(self.voice_status)
+        status_row = QHBoxLayout()
+        status_row.addWidget(self.voice_status, 1)
+        self.status_action = QToolButton()
+        self.status_action.hide()
+        self.status_action.clicked.connect(self._run_status_action)
+        self._status_callback: Callable[[], None] | None = None
+        status_row.addWidget(self.status_action)
+        outer.addLayout(status_row)
 
         self.pages = QStackedWidget()
         self.pages.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
@@ -413,9 +420,16 @@ class CommandCenter(QMainWindow):
             grip.move(self.width() - grip.width() - 3, self.height() - grip.height() - 3)
             grip.raise_()
 
-    def show_status(self, message: str) -> None:
+    def _run_status_action(self) -> None:
+        if self._status_callback is not None:
+            self._status_callback()
+
+    def show_status(self, message: str, *, action: tuple[str, Callable[[], None]] | None = None) -> None:
         self.voice_status.setText(message)
         self.voice_status.setVisible(bool(message))
+        label, self._status_callback = action if action is not None else ("", None)
+        self.status_action.setText(label)
+        self.status_action.setVisible(self._status_callback is not None)
 
     def show_result(self, response: str, *, recoverable: bool, citation: Citation | None = None) -> None:
         self.select(self.chat)
