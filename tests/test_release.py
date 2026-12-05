@@ -81,8 +81,8 @@ def test_release_verifier_rejects_dependency_above_bundle_minimum(tmp_path, monk
     executable.write_bytes(bytes.fromhex("cffaedfe"))
     (contents / "Info.plist").write_bytes(plistlib.dumps({
         "CFBundleIdentifier": "com.niclasrz.lumaassistant",
-        "CFBundleShortVersionString": "0.1.0",
-        "CFBundleVersion": "1",
+        "CFBundleShortVersionString": "0.1.1",
+        "CFBundleVersion": "2",
         "LSMinimumSystemVersion": "14.0",
     }))
 
@@ -333,21 +333,22 @@ def test_release_metadata_and_entitlements():
         ).read_bytes()
     )
 
-    # The microphone for voice, and calendars for questions about the day and approved new events.
     assert entitlements == {
         "com.apple.security.device.audio-input": True,
         "com.apple.security.personal-information.calendars": True,
+        "com.apple.security.automation.apple-events": True,
     }
 
     source = (
         root / "scripts/release/Luma.spec"
     ).read_text()
 
-    assert '"CFBundleShortVersionString": "0.1.0"' in source
-    assert '"CFBundleVersion": "1"' in source
+    assert '"CFBundleShortVersionString": "0.1.1"' in source
+    assert '"CFBundleVersion": "2"' in source
     assert 'bundle_identifier="com.niclasrz.lumaassistant"' in source
     assert 'console=False' in source
     assert '"NSCalendarsFullAccessUsageDescription"' in source and '"EventKit"' in source
+    assert '"NSAppleEventsUsageDescription"' in source
     assert 'target_arch="arm64"' in source
 
 
@@ -403,8 +404,8 @@ def test_release_verifier_rejects_unused_qt_virtual_keyboard(tmp_path, monkeypat
     contents.mkdir(parents=True)
     (contents / "Info.plist").write_bytes(plistlib.dumps({
         "CFBundleIdentifier": "com.niclasrz.lumaassistant",
-        "CFBundleShortVersionString": "0.1.0",
-        "CFBundleVersion": "1",
+        "CFBundleShortVersionString": "0.1.1",
+        "CFBundleVersion": "2",
         "LSMinimumSystemVersion": "26.2",
     }))
     (contents / "QtVirtualKeyboard.framework").mkdir()

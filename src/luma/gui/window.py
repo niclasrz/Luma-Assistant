@@ -45,6 +45,8 @@ from luma.gui.feedback import Cue, InteractionFeedback
 from luma.gui.file_selection import FileSelectionDialog
 from luma.gui.index_manager import IndexManager
 from luma.gui.model_setup import ModelSetupDialog
+from luma.gui.now_playing import CONTROLS, TASKS, NowPlaying
+from luma.gui.now_playing import enabled as preference_enabled
 from luma.gui.orb import OrbState, OrbWidget
 from luma.gui.orb_reply import OrbReply, display_number, is_dark, style_floating_text
 from luma.gui.response_view import ResponseDialog
@@ -68,6 +70,7 @@ from luma.paths import (
     database_path,
     resource_path,
 )
+from luma.playback import NEXT, PAUSE, PLAY, PREVIOUS, Playback
 from luma.search.catalog import needs_setup
 from luma.search.matcher import FileSearch
 from luma.selection import SHORTCUT_KEY
@@ -153,6 +156,7 @@ class LumaWindow(QMainWindow):
         self._web_offline: set[str] = set()
         self._power: KeepAwake | None = None
         self._notch: StatusPill | None = None
+        self._now_playing: NowPlaying | None = None
         self._windows: WindowManager | None = None
         self._selection_shortcut: Shortcut | None = None
         self._panel_shortcut: Shortcut | None = None
@@ -227,7 +231,7 @@ class LumaWindow(QMainWindow):
         about = menu.addAction("About Luma")
         about.setMenuRole(QAction.MenuRole.AboutRole)
         about.triggered.connect(
-            lambda: QMessageBox.about(self, "About Luma", "Luma Assistant 0.1.0 (development)\nLocal voice-controlled desktop assistant")
+            lambda: QMessageBox.about(self, "About Luma", "Luma Assistant 0.1.1 (development)\nLocal voice-controlled desktop assistant")
         )
         command_center = menu.addAction("Open Luma Panel…")
         command_center.setShortcut(QKeySequence("Ctrl+Shift+Space"))
@@ -258,6 +262,14 @@ class LumaWindow(QMainWindow):
         dismiss.setShortcut(QKeySequence("Esc"))
         dismiss.triggered.connect(self._dismiss_response)
         self.addAction(dismiss)
+        playback = menu.addMenu("Now Playing")
+        playback.menuAction().setVisible(False)
+        self._playback_menu = playback
+        self._playback_actions = {}
+        for label in (PLAY, PAUSE, PREVIOUS, NEXT):
+            action = playback.addAction(label)
+            action.triggered.connect(lambda _checked=False, selected=label: self._playback_from_menu(selected))
+            self._playback_actions[label] = action
         quit_action = menu.addAction("Quit Luma")
         quit_action.setMenuRole(QAction.MenuRole.QuitRole)
         quit_action.setShortcut(QKeySequence.StandardKey.Quit)
@@ -422,14 +434,46 @@ class LumaWindow(QMainWindow):
                 return
             self._notch = StatusPill(renderer, self)
             self._notch.action_chosen.connect(self._island_action)
-        else:
-            self._refresh_notch()
+            if self._now_playing is None:
+                self._now_playing = NowPlaying(self.window_settings.settings, platform, self)
+                self._now_playing.changed.connect(self._update_playback_menu)
+            media = self._now_playing
+            media.changed.connect(self._notch.playback)
+            self._notch.playback_action.connect(media.send)
+            if hasattr(renderer, "on_suspend"):
+                renderer.on_suspend = media.suspend  # type: ignore[attr-defined]
+            media.suspend(False)
+        settings = self.window_settings.settings
+        self._notch.set_prefs(tasks=preference_enabled(settings, TASKS), controls=preference_enabled(settings, CONTROLS))
+        if self._now_playing is not None:
+            self._now_playing.configure()
+            self._update_playback_menu(self._now_playing.current)
+        self._refresh_notch()
 
     def _refresh_notch(self) -> None:
         if self._notch is not None:
             self._notch.refresh(public_results=self._public_notch_results())
 
+    def _update_playback_menu(self, media: Playback | None) -> None:
+        controls = preference_enabled(self.window_settings.settings, CONTROLS)
+        available = media.actions if media is not None and controls else ()
+        if hasattr(self, "_playback_menu"):
+            self._playback_menu.menuAction().setVisible(bool(available))
+            for name, action in self._playback_actions.items():
+                action.setVisible(name in available)
+
+    def _playback_from_menu(self, action: str) -> None:
+        monitor = self._now_playing
+        if monitor is not None and monitor.current is not None:
+            monitor.send(monitor.current.key, action, None)
+
     def _close_notch(self) -> None:
+        if self._now_playing is not None:
+            if self._notch is not None:
+                self._now_playing.changed.disconnect(self._notch.playback)
+            self._now_playing.suspend(True)
+            if self._closing:
+                self._now_playing.close()
         if self._notch is not None:
             self._notch.close()
             self._notch.deleteLater()
@@ -1629,7 +1673,7 @@ def main() -> None:
     app = QApplication(sys.argv)
     install_typography(app)
     app.setApplicationName(APPLICATION_NAME)
-    app.setApplicationVersion("0.1.0")
+    app.setApplicationVersion("0.1.1")
     icon_path = resource_path("assets", "luma_icon.png")
     app.setWindowIcon(QIcon(str(icon_path)))
     window = LumaWindow(exit_process=exit_process)

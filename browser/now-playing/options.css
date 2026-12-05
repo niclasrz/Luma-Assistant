@@ -1,0 +1,8 @@
+:root { color-scheme: light dark; font: 16px system-ui, sans-serif; }
+body { margin: 2rem; }
+main { max-width: 35rem; margin-inline: auto; }
+h1 { font-size: 1.6rem; }
+p { line-height: 1.5; }
+label, input { display: block; }
+input { width: min(95%, 23rem); margin: .4rem 0 .9rem; font: inherit; padding: .45rem; }
+button { font: inherit; }

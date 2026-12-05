@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLayout,
     QMainWindow,
+    QPushButton,
     QScrollArea,
     QSizeGrip,
     QSizePolicy,
@@ -57,6 +58,16 @@ from luma.gui.feedback import Cue, InteractionFeedback
 from luma.gui.files_panel import FilesPanel
 from luma.gui.media_converter import MediaConverterPanel
 from luma.gui.model_setup import ModelSetupDialog
+from luma.gui.now_playing import (
+    BROWSER,
+    CONTROLS,
+    MEDIA,
+    PAUSE_OPTIONS,
+    PAUSE_SECONDS,
+    SPOTIFY,
+    TASKS,
+    pairing_code,
+)
 from luma.gui.panel_position import anchored_panel
 from luma.gui.panel_style import PANEL_CORNER_RADIUS, PanelColors, PanelSurface
 from luma.gui.pdf_converter import PdfConverterPanel
@@ -641,11 +652,17 @@ class CommandCenter(QMainWindow):
         overlay.toggled.connect(lambda value: self._save_overlay_option(PILL_ENABLED, value))
         form.addRow(overlay)
         options = []
-        if mac:
-            fallback = QCheckBox("Also on displays without a notch")
-            fallback.setChecked(island_without_notch(self.settings))
-            fallback.toggled.connect(lambda value: self._save_overlay_option(PILL_WITHOUT_NOTCH, value))
-            options.append(fallback)
+        activity = QCheckBox("Show Luma task activity")
+        activity.setChecked(self.settings.value(TASKS, True, type=bool) is True)
+        activity.toggled.connect(lambda value: self._save_overlay_option(TASKS, value))
+        media = QCheckBox("Show Now Playing")
+        media.setChecked(self.settings.value(MEDIA, True, type=bool) is True)
+        media.toggled.connect(lambda value: self._save_overlay_option(MEDIA, value))
+        options.extend((activity, media))
+        fallback = QCheckBox("Also on displays without a notch" if mac else "Follow Luma to external displays")
+        fallback.setChecked(island_without_notch(self.settings))
+        fallback.toggled.connect(lambda value: self._save_overlay_option(PILL_WITHOUT_NOTCH, value))
+        options.append(fallback)
         previews = QCheckBox("Show answers in the island")
         previews.setToolTip("Up to three lines of each answer. The island stays visible over other apps and "
                             "during screen sharing.")
@@ -656,8 +673,45 @@ class CommandCenter(QMainWindow):
             option.setEnabled(enabled)
             overlay.toggled.connect(option.setEnabled)
             form.addRow(option)
-        note = QLabel("Approvals, such as organizing your Desktop, appear in the island with Approve and Review "
-                      "buttons. Quiet mode only mutes sounds.")
+        controls = QCheckBox("Show playback controls")
+        controls.setChecked(self.settings.value(CONTROLS, True, type=bool) is True)
+        controls.toggled.connect(lambda value: self._save_overlay_option(CONTROLS, value))
+        form.addRow(controls)
+        pause = QComboBox()
+        for duration in PAUSE_OPTIONS:
+            pause.addItem(f"{duration} seconds" if duration else "Hide immediately", duration)
+        pause.setCurrentIndex(max(0, pause.findData(self.settings.value(PAUSE_SECONDS, 10, type=int))))
+        pause.currentIndexChanged.connect(lambda _index: self._save_overlay_option(PAUSE_SECONDS, pause.currentData()))
+        form.addRow("When paused", pause)
+        playback_options = [controls, pause]
+        if mac:
+            spotify = QCheckBox("Connect Spotify desktop")
+            spotify.setChecked(self.settings.value(SPOTIFY, False, type=bool) is True)
+            spotify.setToolTip("macOS asks for Automation access so Luma can read and control Spotify playback.")
+            spotify.toggled.connect(lambda value: self._save_overlay_option(SPOTIFY, value))
+            form.addRow(spotify)
+            playback_options.append(spotify)
+        browser = QCheckBox("Connect browser playback")
+        browser.setChecked(self.settings.value(BROWSER, False, type=bool) is True)
+        browser.setToolTip("Pair the optional browser extension to show playback from supported sites on this device.")
+        browser.toggled.connect(lambda value: self._save_overlay_option(BROWSER, value))
+        form.addRow(browser)
+        playback_options.append(browser)
+        copy = QPushButton("Copy browser pairing code")
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(pairing_code(self.settings)))
+        form.addRow(copy)
+
+        def update_playback_settings() -> None:
+            availability = overlay.isChecked() and media.isChecked()
+            for option in playback_options:
+                option.setEnabled(availability)
+            copy.setEnabled(availability and browser.isChecked())
+            previews.setEnabled(overlay.isChecked() and activity.isChecked())
+
+        for option in (overlay, media, browser, activity):
+            option.toggled.connect(update_playback_settings)
+        update_playback_settings()
+        note = QLabel("Playback stays on this device. Expand the island to see a track or to use the available controls.")
         note.setWordWrap(True)
         form.addRow(note)
         return page
@@ -667,8 +721,8 @@ class CommandCenter(QMainWindow):
             self.panel_shortcut.setCurrentIndex(max(0, self.panel_shortcut.findData(key)))
             self.panel_shortcut_status.setVisible(failed)
 
-    def _save_overlay_option(self, key: str, enabled: bool) -> None:
-        self.settings.setValue(key, enabled)
+    def _save_overlay_option(self, key: str, value: bool | int) -> None:
+        self.settings.setValue(key, value)
         self.appearance_changed.emit()
 
     def _transcription_settings(self) -> QWidget:

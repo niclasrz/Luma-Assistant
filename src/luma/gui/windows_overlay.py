@@ -1,11 +1,13 @@
-"""Passive Windows rendering for the same optional Luma status overlay."""
+"""Windows renderer for Luma activity and media."""
 
+from collections.abc import Callable
 from ctypes import byref, c_int
 from importlib import import_module
 from math import ceil
 
 from PySide6.QtCore import (
     QEasingCurve,
+    QEvent,
     QPoint,
     QPropertyAnimation,
     QRect,
@@ -13,12 +15,22 @@ from PySide6.QtCore import (
     Qt,
     QTimer,
 )
-from PySide6.QtGui import QColor, QFontMetrics, QGuiApplication, QPalette
-from PySide6.QtWidgets import QLabel, QLayout, QVBoxLayout, QWidget
+from PySide6.QtGui import QColor, QFontMetrics, QGuiApplication, QPalette, QPixmap
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QLayout,
+    QProgressBar,
+    QSlider,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from luma.gui.display_options import system_display_options
 from luma.gui.panel_style import PanelColors, PanelSurface
-from luma.gui.status_pill import Indication
+from luma.gui.status_pill import Indication, island_without_notch
+from luma.playback import COLLAPSE, EXPAND, NEXT, PAUSE, PLAY, PREVIOUS
 
 
 def notifications_allowed() -> bool:
@@ -45,6 +57,13 @@ class WindowsOverlay(PanelSurface):
         self.title = QLabel()
         self.detail = QLabel()
         self.detail.setWordWrap(True)
+        self.on_playback_action: Callable[[str], None] | None = None
+        self.on_seek: Callable[[float], None] | None = None
+        self._interactive = False
+        self._collapse = QTimer(self)
+        self._collapse.setSingleShot(True)
+        self._collapse.setInterval(1000)
+        self._collapse.timeout.connect(self._collapse_if_outside)
         layout = QVBoxLayout(self)
         layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         layout.setContentsMargins(16, 7, 16, 8)
@@ -52,6 +71,55 @@ class WindowsOverlay(PanelSurface):
         for label in (self.title, self.detail):
             label.setTextFormat(Qt.TextFormat.PlainText)
             layout.addWidget(label)
+        self.media = QWidget()
+        self.media.hide()
+        self.media_layout = QVBoxLayout(self.media)
+        self.media_layout.setContentsMargins(0, 0, 0, 0)
+        self.media_layout.setSpacing(3)
+        header = QHBoxLayout()
+        self.cover = QLabel()
+        self.cover.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        header.addWidget(self.cover)
+        self.media_title = QLabel()
+        self.media_detail = QLabel()
+        text = QVBoxLayout()
+        text.setSpacing(1)
+        for item in (self.media_title, self.media_detail):
+            item.setTextFormat(Qt.TextFormat.PlainText)
+            text.addWidget(item)
+        header.addLayout(text, 1)
+        self.toggle = QToolButton()
+        self.toggle.clicked.connect(lambda: self._press(self.toggle.accessibleName()))
+        header.addWidget(self.toggle)
+        self.media_layout.addLayout(header)
+        playback_line = QHBoxLayout()
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 1000)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(4)
+        self.seek = QSlider(Qt.Orientation.Horizontal)
+        self.seek.setRange(0, 1000)
+        self.seek.setAccessibleName("Playback position")
+        self.seek.sliderReleased.connect(lambda: self.on_seek and self.on_seek(self.seek.value() / 1000))
+        self.time = QLabel()
+        for item in (self.progress, self.seek, self.time):
+            playback_line.addWidget(item, 0 if item is self.time else 1)
+        self.media_layout.addLayout(playback_line)
+        controls = QHBoxLayout()
+        controls.addStretch()
+        self.buttons = {}
+        for action, icon in ((PREVIOUS, "⏮"), (PLAY, "▶"), (PAUSE, "⏸"), (NEXT, "⏭")):
+            button = QToolButton()
+            button.setText(icon)
+            button.setAccessibleName(action)
+            button.setToolTip(action)
+            button.clicked.connect(lambda _checked=False, action=action: self._press(action))
+            controls.addWidget(button)
+            self.buttons[action] = button
+        controls.addStretch()
+        self.media_layout.addLayout(controls)
+        layout.addWidget(self.media)
+        self._artwork: tuple[bytes, int] | None = None
         strong = self.title.font()
         strong.setBold(True)
         self.title.setFont(strong)
@@ -68,7 +136,76 @@ class WindowsOverlay(PanelSurface):
             self._refresh()
 
     def _display(self):
-        return QGuiApplication.screenAt(self.anchor.frameGeometry().center()) or QGuiApplication.primaryScreen()
+        if island_without_notch(self.settings):
+            screen = QGuiApplication.screenAt(self.anchor.frameGeometry().center())
+            if screen is not None:
+                return screen
+        return QGuiApplication.primaryScreen()
+
+    def _press(self, action: str) -> None:
+        if self.on_playback_action is not None:
+            self.on_playback_action(action)
+
+    def leaveEvent(self, event: QEvent) -> None:
+        super().leaveEvent(event)
+        if self._interactive and self.toggle.accessibleName() == COLLAPSE:
+            self._collapse.start()
+
+    def _collapse_if_outside(self) -> None:
+        if self._interactive and not self.underMouse():
+            self._press(COLLAPSE)
+
+    def _input(self, interactive: bool) -> None:
+        if self._interactive != interactive:
+            self._interactive = interactive
+            self._collapse.stop()
+            self.setWindowFlag(Qt.WindowType.WindowTransparentForInput, not interactive)
+
+    def _layout_playback(self, indication: Indication, limit: int) -> tuple[int, int]:
+        media = indication.playback
+        assert media is not None
+        mode = indication.expanded and limit >= 210
+        self.title.hide()
+        self.detail.hide()
+        self.media.show()
+        self._input(True)
+        caption = media.title if mode else f"{media.state} · {media.source}"
+        metrics = self.media_title.fontMetrics()
+        side = 40 if mode else 19
+        width = min(limit, max(248 if mode else 158, min(360, metrics.horizontalAdvance(caption) + side + 68)))
+        text_width = max(8, width - side - 64)
+        for label, text_value in ((self.media_title, caption), (self.media_detail,
+                " · ".join(value for value in (media.artist, media.source, media.state) if value))):
+            label.setText(label.fontMetrics().elidedText(text_value, Qt.TextElideMode.ElideRight, text_width))
+            label.setToolTip(text_value)
+        self.media_detail.setVisible(mode)
+        self.cover.setFixedSize(side, side)
+        art = media.artwork, side
+        if art != self._artwork:
+            pixmap = QPixmap()
+            if media.artwork and pixmap.loadFromData(media.artwork):
+                self.cover.setPixmap(pixmap.scaled(side, side, Qt.AspectRatioMode.KeepAspectRatio,
+                                                  Qt.TransformationMode.SmoothTransformation))
+            else:
+                self.cover.setText("♪")
+            self._artwork = art
+        toggle = COLLAPSE if mode else EXPAND
+        self.toggle.setText("⌃" if mode else "⌄")
+        self.toggle.setAccessibleName(toggle)
+        self.toggle.setToolTip(toggle)
+        value = media.progress if mode else None
+        self.progress.setVisible(value is not None and not media.seek)
+        self.seek.setVisible(value is not None and media.seek)
+        self.time.setVisible(value is not None)
+        self.time.setText(media.timing)
+        if value is not None:
+            self.progress.setValue(round(value * 1000))
+            if not self.seek.isSliderDown():
+                self.seek.setValue(round(value * 1000))
+        for action, button in self.buttons.items():
+            button.setVisible(mode and action in indication.actions)
+        self.setAccessibleName(f"{media.state}: {media.title}")
+        return width, max(34, self.media_layout.sizeHint().height() + 15)
 
     def present(self, indication: Indication) -> bool:
         screen = self._display()
@@ -90,6 +227,12 @@ class WindowsOverlay(PanelSurface):
         palette = self.palette()
         palette.setColor(QPalette.ColorRole.WindowText, QColor(self.colors.text))
         self.setPalette(palette)
+        if indication.playback is not None:
+            width, height = self._layout_playback(indication, available.width() - 32)
+            return self._place(available, width, height, options.reduce_motion)
+        self._input(False)
+        self.media.hide()
+        self.title.show()
         title, detail = indication.title, indication.detail
         title_metrics, body_metrics = QFontMetrics(self.title.font()), QFontMetrics(self.detail.font())
         natural = max((body_metrics.horizontalAdvance(line) for line in detail.splitlines()), default=0)
@@ -111,9 +254,12 @@ class WindowsOverlay(PanelSurface):
         self.detail.setFixedHeight(min(wrapped.height(), line_limit) if detail else 0)
         self.setAccessibleName(" · ".join(part for part in (title, detail) if part))
         height = 16 + title_metrics.height() + (3 + self.detail.height() if detail else 0)
+        return self._place(available, width, height, options.reduce_motion)
+
+    def _place(self, available: QRect, width: int, height: int, reduce_motion: bool) -> bool:
         target = QRect(QPoint(available.center().x() - width // 2, available.top() + 12), QSize(width, height))
         self._animation.stop()
-        if self.isVisible() and not options.reduce_motion and self.geometry() != target:
+        if self.isVisible() and not reduce_motion and self.geometry() != target:
             self._animation.setStartValue(self.geometry())
             self._animation.setEndValue(target)
             self._animation.start()
@@ -127,6 +273,7 @@ class WindowsOverlay(PanelSurface):
 
     def hide(self) -> None:
         self._check.stop()
+        self._collapse.stop()
         self._animation.stop()
         super().hide()
 

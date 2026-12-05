@@ -61,9 +61,10 @@ app = BUNDLE(
     bundle_identifier="com.niclasrz.lumaassistant",
     info_plist={
         "CFBundleName": "LumaAssistant", "CFBundleDisplayName": "Luma Assistant",
-        "CFBundleShortVersionString": "0.1.0", "CFBundleVersion": "1",
+        "CFBundleShortVersionString": "0.1.1", "CFBundleVersion": "2",
         "LSMinimumSystemVersion": "26.2", "NSHighResolutionCapable": True,
         "NSMicrophoneUsageDescription": "Luma records your voice when you use voice commands or enable wake-word listening.",
+        "NSAppleEventsUsageDescription": "With Spotify connected, Luma can show and control your Spotify playback from the Dynamic Island.",
         "NSLocationUsageDescription": "Luma uses your approximate location to provide local weather when requested.",
         "NSLocationWhenInUseUsageDescription": "Luma uses your approximate location for local weather when requested.",
         "NSScreenCaptureUsageDescription": "Luma reads a single image of the window or screen you select for OCR or visual analysis.",

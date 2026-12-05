@@ -16,6 +16,8 @@ Qt PDF includes code copyrighted by the PDFium and Chromium authors. The upstrea
 
 The packaged Python distributions keep their license files under the `.dist-info` directories in `_internal` on Windows or `Contents/Resources` in the macOS application. The Geist font license is beside the fonts in `luma/assets/geist/OFL.txt`. Windows uses the standard x64 PortAudio build for microphone input. See `licenses/PortAudio.txt` and `licenses/zlib.txt` for the bundled PortAudio and zlib license terms. Windows speech recognition uses faster-whisper 1.2.1. Its MIT license is included with that package. The release build changes its PyAV imports to run only when asking faster-whisper to open an audio file. Luma sends microphone samples directly and packages no PyAV wheel.
 
+The Windows media integration includes Python/WinRT 3.2.1 under the MIT License. See `licenses/Python-WinRT.txt`.
+
 ## Using modified libraries
 
 **Windows.** Exit Luma and create a separate copy of its extracted portable folder. Build the modified library from the corresponding source using the same architecture (x64), compiler ABI and Qt/PySide version. Replace the matching DLL or plugin in `_internal/PySide6`, or the matching Shiboken runtime in `_internal/shiboken6`. Keep the relative path and filename. Replace coupled components together if their interface changes. Launch `LumaAssistant.exe` from your copy. The app loads these files at runtime.

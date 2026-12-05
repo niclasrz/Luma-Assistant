@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "Luma Assistant Now Playing",
+  "version": "0.1.1",
+  "description": "Share the active playback session from YouTube or Spotify with Luma Assistant on this device.",
+  "incognito": "not_allowed",
+  "permissions": ["storage"],
+  "host_permissions": ["http://127.0.0.1:45891/*"],
+  "background": {"service_worker": "bridge.js"},
+  "options_page": "options.html",
+  "action": {"default_title": "Pair with Luma Assistant"},
+  "content_scripts": [
+    {
+      "matches": ["https://www.youtube.com/*", "https://music.youtube.com/*", "https://open.spotify.com/*"],
+      "js": ["playback.js"]
+    }
+  ]
+}

@@ -739,7 +739,19 @@ def desktop_smoke(output: str) -> None:
                 "status_overlay_optional": initially_shown and released and center.navigation.count() == 4,
             }
             if app.platformName() == "windows":
+                import asyncio
+
                 from luma.gui.windows_overlay import WindowsOverlay
+                from luma.playback.windows import WindowsMedia
+
+                async def native_media_available():
+                    media = WindowsMedia(lambda: None)
+                    try:
+                        return isinstance(await media.read(), tuple)
+                    finally:
+                        media.close()
+
+                notch_checks["windows_native_media_api"] = asyncio.run(native_media_available())
 
                 overlay = window._notch.renderer if window._notch is not None else None
                 notch_checks["windows_overlay_passive"] = bool(

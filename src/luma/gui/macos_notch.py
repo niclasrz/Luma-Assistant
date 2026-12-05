@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from luma.gui.continuous_corners import continuous_rect
 from luma.gui.display_options import system_display_options, watch_display_options
+from luma.gui.macos_playback import PlaybackView
 from luma.gui.notch_geometry import Placement, Rect, place_island
 from luma.gui.status_pill import (
     ERROR_STATES,
@@ -24,6 +25,7 @@ from luma.gui.status_pill import (
     island_without_notch,
 )
 from luma.paths import resource_path
+from luma.playback import COLLAPSE
 
 AppKit = import_module("AppKit")
 objc = import_module("objc")
@@ -87,13 +89,15 @@ def _window_covers_screen(screen) -> bool:
 
 
 @cache
+@cache
 def _caption_font():
     name = "Geist-SemiBold"
     try:
         core_text = import_module("CoreText")
-        path = resource_path("assets", "geist", "Geist-SemiBold.ttf")
-        url = AppKit.NSURL.fileURLWithPath_(str(path))
-        core_text.CTFontManagerRegisterFontsForURL(url, core_text.kCTFontManagerScopeProcess, None)
+        for style in ("Regular", "SemiBold"):
+            path = resource_path("assets", "geist", f"Geist-{style}.ttf")
+            url = AppKit.NSURL.fileURLWithPath_(str(path))
+            core_text.CTFontManagerRegisterFontsForURL(url, core_text.kCTFontManagerScopeProcess, None)
     except (ImportError, AttributeError, RuntimeError):
         pass
     return AppKit.NSFont.fontWithName_size_(name, _FONT_SIZE) or AppKit.NSFont.systemFontOfSize_weight_(
@@ -222,7 +226,16 @@ class MacNotch:
         self._button_titles: tuple[str, ...] = ()
         # Set by StatusPill; receives the title of the button the user pressed.
         self.on_action: Callable[[str], None] | None = None
+        self.on_seek: Callable[[float], None] | None = None
+        self.on_suspend: Callable[[bool], None] | None = None
         self._action_target = _ActionTarget.alloc().initWithCallback_(self._pressed)
+        self._playback: PlaybackView | None = None
+        self._playback_body = 0.
+        self._playback_expanded = False
+        self._away_ticks = 0
+        self._pointer = QTimer(anchor)
+        self._pointer.setInterval(120)
+        self._pointer.timeout.connect(self._media_mouse)
         self._style: tuple[bool, bool, bool] | None = None
         self._cover_check = QTimer(anchor)
         self._cover_check.setInterval(500)
@@ -256,6 +269,23 @@ class MacNotch:
         if self.on_action is not None:
             self.on_action(title)
 
+    def _seek(self, value: float) -> None:
+        if self.on_seek is not None:
+            self.on_seek(value)
+
+    def _media_mouse(self) -> None:
+        panel = self._panel
+        if panel is not None and self._playback_body:
+            point = panel.mouseLocationOutsideOfEventStream()
+            frame = panel.frame()
+            body = min(self._playback_body, frame.size.height)
+            ignored = not (0 <= point.y < body and 0 <= point.x < frame.size.width)
+            if bool(panel.ignoresMouseEvents()) != ignored:
+                panel.setIgnoresMouseEvents_(ignored)
+            self._away_ticks = self._away_ticks + 1 if ignored and self._playback_expanded else 0
+            if self._away_ticks == 10:
+                self._pressed(COLLAPSE)
+
     def _observe(self, center, name, callback: Callable[[], None]) -> None:
         observer = center.addObserverForName_object_queue_usingBlock_(
             name, None, AppKit.NSOperationQueue.mainQueue(), lambda _event: callback(),
@@ -270,10 +300,14 @@ class MacNotch:
 
     def _set_screens_awake(self, awake: bool) -> None:
         self._screens_awake = awake
+        if self.on_suspend is not None:
+            self.on_suspend(not (awake and self._session_active))
         self._refresh()
 
     def _set_session_active(self, active: bool) -> None:
         self._session_active = active
+        if self.on_suspend is not None:
+            self.on_suspend(not (active and self._screens_awake))
         self._refresh()
 
     def _report_failure(self, stage: str, error: Exception) -> None:
@@ -317,6 +351,13 @@ class MacNotch:
         }
         frame, visible = _rect(screen.frame()), _rect(screen.visibleFrame())
         left, right = _rect(screen.auxiliaryTopLeftArea()), _rect(screen.auxiliaryTopRightArea())
+        if indication.playback is not None:
+            media = indication.playback
+            width = min(356, max(248, caption_width(media.title) + 112)) if indication.expanded else max(
+                154, caption_width(f"{media.state} · {media.source}") + 88,
+            )
+            return place_island(frame, visible, insets.top, left, right, content_width=width,
+                                content_height=108 if indication.expanded else 32, **options)
         detail = indication.detail
         width = caption_width(indication.title) + _CHROME + _TEXT_INSET
         if detail:
@@ -394,6 +435,31 @@ class MacNotch:
     def _layout(self, indication: Indication, placement: Placement) -> None:
         assert self._label is not None and self._detail is not None and self._dot is not None
         body, width = placement.body_height, placement.frame.width
+        if indication.playback is not None:
+            for view in (self._label, self._detail, self._dot):
+                view.setHidden_(True)
+            self._layout_actions((), width)
+            if self._playback is None:
+                self._playback = PlaybackView(self._label.superview(), LumaIslandButton, _caption_font(),
+                                              self._pressed, self._seek)
+            self._playback.layout(indication, width, body, placement.notched)
+            if self._panel is not None:
+                self._panel.setAccessibilityLabel_(f"{indication.playback.state}: {indication.playback.title}")
+                self._playback_body = body
+                if self._playback_expanded != indication.expanded:
+                    self._away_ticks = 0
+                self._playback_expanded = indication.expanded
+                self._media_mouse()
+                if not self._pointer.isActive():
+                    self._pointer.start()
+            return
+        self._playback_body = 0
+        self._playback_expanded = False
+        self._pointer.stop()
+        if self._playback is not None:
+            self._playback.root.setHidden_(True)
+        self._label.setHidden_(False)
+        self._dot.setHidden_(False)
         expanded = indication.presentation is not Presentation.COMPACT and body >= 48
         baseline = body - 22 if expanded else body / 2
         self._label.setStringValue_(indication.title)
@@ -447,6 +513,7 @@ class MacNotch:
     def _hide_now(self) -> None:
         """Hide without a fade, for fullscreen apps, Space changes and missing screens."""
         self._cover_check.stop()
+        self._pointer.stop()
         self._transition += 1
         self._target = None
         self._target_screen = None
@@ -591,12 +658,14 @@ class MacNotch:
         content.addSubview_(dot)
         panel.setContentView_(material)
         self._material, self._label, self._detail, self._dot = material, label, detail, dot
+        self._playback = None
         self._style = (dark, opaque, notched)
         # Buttons belonged to the previous content view.
         self._buttons, self._button_titles = [], ()
 
     def hide(self) -> None:
         self._cover_check.stop()
+        self._pointer.stop()
         panel = self._panel
         if panel is None:
             return
@@ -618,6 +687,8 @@ class MacNotch:
     def close(self) -> None:
         self._cover_check.stop()
         self._cover_check.deleteLater()
+        self._pointer.stop()
+        self._pointer.deleteLater()
         for center, token in self._observers:
             center.removeObserver_(token)
         self._observers.clear()
@@ -637,4 +708,6 @@ class MacNotch:
             self._panel = self._material = self._label = self._detail = self._dot = None
         self._buttons, self._button_titles = [], ()
         self.on_action = None
+        self.on_seek = self.on_suspend = None
+        self._playback = None
         self._style = None

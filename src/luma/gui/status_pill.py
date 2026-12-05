@@ -12,6 +12,7 @@ from typing import Literal, Protocol
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from luma.core.presentation import ResultCard
+from luma.playback import COLLAPSE, EXPAND, Playback
 
 PILL_ENABLED = "notch_status_enabled"
 PILL_WITHOUT_NOTCH = "notch_status_without_notch"
@@ -34,6 +35,7 @@ Source = Literal[
 
 
 class Status(Enum):
+    PLAYBACK = auto()
     WAKE = auto()
     LISTENING = auto()
     LISTENING_AFTER_WAKE = auto()
@@ -74,6 +76,7 @@ class Status(Enum):
 
 
 _LABELS = {
+    Status.PLAYBACK: "Now Playing",
     Status.WAKE: "Wake word detected",
     Status.LISTENING: "Listening",
     Status.LISTENING_AFTER_WAKE: "Listening · wake word",
@@ -152,6 +155,7 @@ class Presentation(Enum):
     OPERATION = auto()
     TEXT = auto()
     STRUCTURED = auto()
+    PLAYBACK = auto()
 
 
 _OPERATION_DETAILS = {
@@ -174,9 +178,13 @@ class Indication:
     card: ResultCard | None = None
     # Buttons the island offers, such as Approve and Review. Only interactive renderers show them.
     actions: tuple[str, ...] = ()
+    playback: Playback | None = None
+    expanded: bool = False
 
     @property
     def presentation(self) -> Presentation:
+        if self.playback is not None:
+            return Presentation.PLAYBACK
         if self.card is not None:
             return Presentation.STRUCTURED
         if self.text:
@@ -197,6 +205,8 @@ class Indication:
 
     @property
     def title(self) -> str:
+        if self.playback is not None:
+            return self.playback.title if self.expanded else self.playback.state
         return self.card.title if self.card is not None else self.label
 
     @property
@@ -240,6 +250,7 @@ class StatusPill(QObject):
 
     # The source that asked and the button the user chose.
     action_chosen = Signal(str, str)
+    playback_action = Signal(str, str, object)
 
     def __init__(self, renderer: Renderer, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -248,6 +259,14 @@ class StatusPill(QObject):
         self.interactive = hasattr(renderer, "on_action")
         if self.interactive:
             renderer.on_action = self._chosen  # type: ignore[attr-defined]
+        if hasattr(renderer, "on_playback_action"):
+            renderer.on_playback_action = self._chosen  # type: ignore[attr-defined]
+        if hasattr(renderer, "on_seek"):
+            renderer.on_seek = self._seek  # type: ignore[attr-defined]
+        self._media: Playback | None = None
+        self._expanded = False
+        self._tasks = True
+        self._controls = True
         self._active: dict[Source, Indication] = {}
         self._brief: tuple[Source, Indication] | None = None
         self._visible: Indication | None = None
@@ -265,6 +284,8 @@ class StatusPill(QObject):
         self._retry.timeout.connect(self._render)
 
     def begin(self, source: Source, status: Status, done: int = 0, total: int = 0, value: str = "") -> None:
+        if not self._tasks:
+            return
         if source == "voice" and status is Status.LISTENING and self._brief == (source, Indication(Status.WAKE)):
             status = Status.LISTENING_AFTER_WAKE
         indication = Indication(status, done, total, value)
@@ -288,6 +309,8 @@ class StatusPill(QObject):
         self, source: Source, status: Status | None = None, *, only_active: bool = False, done: int = 0,
         total: int = 0, value: str = "", text: str = "", card: ResultCard | None = None,
     ) -> None:
+        if not self._tasks and status is not None:
+            return
         previous = self._active.pop(source, None)
         if only_active and previous is None:
             return
@@ -311,7 +334,7 @@ class StatusPill(QObject):
 
     def ask(self, source: Source, card: ResultCard, actions: tuple[str, ...]) -> bool:
         """Show a question with buttons until the source finishes it; False when it can't be shown."""
-        if not self.interactive or not actions:
+        if not self._tasks or not self.interactive or not actions:
             return False
         self._active[source] = Indication(Status.CONFIRMATION, card=card, actions=actions)
         self._brief = None
@@ -323,9 +346,36 @@ class StatusPill(QObject):
         return False
 
     def _chosen(self, action: str) -> None:
+        visible = self._visible
+        if visible is not None and visible.playback is not None:
+            if action in (EXPAND, COLLAPSE):
+                self._expanded = action == EXPAND
+                self._render()
+            elif action in visible.actions:
+                self.playback_action.emit(visible.playback.key, action, None)
+            return
         source = next((name for name, item in self._active.items() if action in item.actions), None)
         if source is not None:
             self.action_chosen.emit(source, action)
+
+    def _seek(self, fraction: float) -> None:
+        visible = self._visible
+        if visible is not None and visible.expanded and visible.playback is not None and visible.playback.seek:
+            self.playback_action.emit(visible.playback.key, "Seek", fraction)
+
+    def set_prefs(self, *, tasks: bool, controls: bool) -> None:
+        if self._tasks and not tasks:
+            self._active = {source: item for source, item in self._active.items() if item.actions}
+            self._brief = None
+            self._expiry.stop()
+        self._tasks, self._controls = tasks, controls
+        self._render()
+
+    def playback(self, media: Playback | None) -> None:
+        if media is None or self._media is None or self._media.key != media.key:
+            self._expanded = False
+        self._media = media
+        self._render()
 
     def refresh(self, *, public_results: bool = True) -> None:
         if not public_results and self._brief is not None and self._brief[1].text:
@@ -335,6 +385,8 @@ class StatusPill(QObject):
 
     def clear(self) -> None:
         self._active.clear()
+        self._media = None
+        self._expanded = False
         self._brief = None
         self._visible = None
         self._expiry.stop()
@@ -358,6 +410,14 @@ class StatusPill(QObject):
             chosen = next((self._active[source] for source in reversed(self._active) if source in ("voice", "chat")), None)
         if chosen is None:
             chosen = self._brief[1] if self._brief is not None else next(reversed(self._active.values()), None)
+        if chosen is None and self._media is not None:
+            media = self._media
+            if not self._controls:
+                media = replace(media, actions=(), seek=False)
+            if not self._expanded:
+                media = replace(media, position=None)
+            actions = (*media.actions, COLLAPSE) if self._expanded else (EXPAND,)
+            chosen = Indication(Status.PLAYBACK, actions=actions, playback=media, expanded=self._expanded)
         if chosen is None:
             if self._visible is not None:
                 self.renderer.hide()

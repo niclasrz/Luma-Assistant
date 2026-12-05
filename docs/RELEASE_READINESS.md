@@ -1,6 +1,6 @@
 # Private preview and release checks
 
-The 0.1.0 release candidate uses the existing bundle version and the exact Git commit as its build identifier. macOS packages target Apple Silicon on macOS 26.2 or later. The Windows workflow targets a portable x64 preview with an executable and its companion libraries. Keep the folder together on upgrades. Removing the portable folder leaves the app data directory in place. Review the source revision, native smoke reports and Windows CI artifacts together. The [development guide](DEVELOPMENT.md) describes how to reproduce the builds.
+The 0.1.1 release candidate uses the existing bundle version and the exact Git commit as its build identifier. macOS packages target Apple Silicon on macOS 26.2 or later. The Windows workflow targets a portable x64 preview with an executable and its companion libraries. Keep the folder together on upgrades. Removing the portable folder leaves the app data directory in place. Review the source revision, native smoke reports and Windows CI artifacts together. The [development guide](DEVELOPMENT.md) describes how to reproduce the builds.
 
 ## Distribution prerequisites
 

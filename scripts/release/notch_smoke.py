@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 from PySide6.QtCore import QTimer
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -304,6 +305,7 @@ def macos_notch_smoke(window: "LumaWindow", center: "CommandCenter") -> dict[str
     results["notch_stays_in_quiet_mode"] = window._notch is pill
     window.feedback.settings.setValue("feedback/quiet", False)
     window.feedback.settings_changed()
+    results.update(macos_playback_smoke(window, center))
     center._save_overlay_option(PILL_ENABLED, False)
     results["notch_disable_releases_window"] = window._notch is None
     center._save_overlay_option(PILL_ENABLED, True)
@@ -313,6 +315,95 @@ def macos_notch_smoke(window: "LumaWindow", center: "CommandCenter") -> dict[str
         from island_requests_smoke import exercise_requests
 
         results.update(exercise_requests(window, center, folder))
+    return results
+
+
+def macos_playback_smoke(window: "LumaWindow", center: "CommandCenter") -> dict[str, bool]:
+    import json
+    from dataclasses import replace
+
+    import psutil
+
+    from luma.gui.macos_notch import MacNotch
+    from luma.gui.now_playing import MEDIA
+    from luma.playback import EXPAND, PAUSE, Playback
+
+    pill, monitor = window._notch, window._now_playing
+    assert pill is not None and isinstance(pill.renderer, MacNotch) and monitor is not None
+    renderer = pill.renderer
+    target = os.environ.get("LUMA_SMOKE_SCREENSHOTS")
+    folder = Path(target).resolve() if target else None
+    measurements = {}
+    results = {}
+
+    def record(name):
+        wall, cpu = time.monotonic(), time.process_time()
+        QTest.qWait(2500)
+        measurements[name] = {
+            "cpu_percent_of_one_core": round(100 * (time.process_time() - cpu) / (time.monotonic() - wall), 2),
+            "rss_mib": round(psutil.Process().memory_info().rss / (1024 * 1024), 1),
+        }
+
+    def capture(name):
+        panel = renderer._panel
+        return bool(_onscreen_window(panel) and (folder is None or _save_native_view(panel, folder / f"now-playing-{name}.png")))
+
+    pill.clear()
+    if folder is not None:
+        record("idle")
+    media = Playback("smoke", "YouTube", "Field recordings · morning light", "Public playback sample",
+                     True, 41, 176, (PAUSE,), seek=True)
+    monitor._sessions.accept(media, time.monotonic())
+    monitor._refresh()
+    QTest.qWait(350)
+    view = renderer._playback
+    assert view is not None and renderer._label is not None and renderer._panel is not None
+    results["media_compact"] = capture("compact") and view.track.stringValue() == "Playing · YouTube"
+    if folder is not None:
+        record("compact_media")
+    view.buttons[EXPAND].performClick_(None)
+    QTest.qWait(320)
+    results["media_expanded"] = (
+        capture("expanded") and view.track.stringValue() == media.title
+        and view.time.stringValue().endswith(" / 2:56") and not view.seek.isHidden() and view.cover.image() is not None
+    )
+    monitor._sessions.accept(replace(media, title="A long media title " * 12), time.monotonic())
+    monitor._refresh()
+    results["media_long_title_stays_on_one_line"] = view.track.maximumNumberOfLines() == 1
+    pill.begin("voice", Status.LISTENING)
+    QTest.qWait(320)
+    results["media_yields_to_task"] = (
+        capture("task") and renderer._label.stringValue() == "Listening"
+        and view.root.isHidden() and renderer._panel.ignoresMouseEvents()
+    )
+    pill.finish("voice", Status.READY)
+    QTest.qWait(320)
+    results["media_yields_to_result"] = renderer._label.stringValue() == "Answer ready"
+    QTest.qWait(3000)
+    results["media_returns_after_result"] = not view.root.isHidden()
+    screens = QGuiApplication.screens()
+    if len(screens) > 1:
+        original = window.pos()
+        checks = []
+        try:
+            for screen in screens:
+                window.move(screen.availableGeometry().center() - window.rect().center())
+                window._refresh_notch()
+                QTest.qWait(360)
+                native = renderer._panel.screen()
+                checks.append(bool(native is not None and native.localizedName() == screen.name()
+                                   and _onscreen_window(renderer._panel)))
+        finally:
+            window.move(original)
+            window._refresh_notch()
+        results["media_follows_orb_between_physical_displays"] = all(checks)
+    center._save_overlay_option(MEDIA, False)
+    QTest.qWait(360)
+    results["media_disable_releases_panel"] = not _onscreen_window(renderer._panel)
+    center._save_overlay_option(MEDIA, True)
+    pill.clear()
+    if folder is not None:
+        (folder / "now-playing-performance.json").write_text(json.dumps(measurements, indent=2) + "\n")
     return results
 
 

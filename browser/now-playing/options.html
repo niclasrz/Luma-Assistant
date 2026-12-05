@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Luma Assistant Now Playing</title>
+  <link rel="stylesheet" href="options.css">
+  <script src="options.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>Connect to Luma Assistant</h1>
+    <p>In Luma, open Settings → Dynamic Island (or Status overlay), turn on Browser playback, and copy the pairing code.</p>
+    <form>
+      <label for="token">Pairing code</label>
+      <input id="token" type="password" autocomplete="off" required>
+      <div><button type="submit">Pair</button> <button type="button" id="disconnect">Disconnect</button></div>
+    </form>
+    <p id="status" role="status"></p>
+  </main>
+</body>
+</html>
