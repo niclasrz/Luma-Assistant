@@ -81,6 +81,8 @@ def dmg(local=False):
         # APFS can clone the verified bundle's data blocks during DMG staging.
         run("cp", "-cpR", APP, staging / "LumaAssistant.app")
         (staging / "Applications").symlink_to("/Applications")
+        run("cp", "-R", ROOT / "scripts/release/licenses", staging / "licenses")
+        run("cp", ROOT / "scripts/release/THIRD_PARTY_NOTICES.md", staging / "THIRD_PARTY_NOTICES.md")
         run("hdiutil", "create", "-volname", "Luma Assistant", "-srcfolder", staging,
             "-format", "UDZO", "-ov", DMG)
     if not local:

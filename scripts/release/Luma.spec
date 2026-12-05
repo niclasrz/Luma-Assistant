@@ -9,6 +9,8 @@ datas = [
     (str(root / "src/luma/assets/luma_icon.png"), "luma/assets"),
     (str(root / "src/luma/assets/geist"), "luma/assets/geist"),
     (str(root / "src/luma/audio/keywords.txt"), "luma/audio"),
+    (str(root / "scripts/release/THIRD_PARTY_NOTICES.md"), "."),
+    (str(root / "scripts/release/licenses"), "licenses"),
 ]
 # An optional Google Desktop OAuth client, kept out of the repository, lets Connect open Google sign-in directly.
 google_client = root / "src/luma/config/google_oauth_client.json"
@@ -25,7 +27,7 @@ for package in ("mlx_lm.models", "mlx_lm.tokenizer_utils", "mlx_lm.tool_parsers"
 hiddenimports += collect_submodules(
     "scipy._external.array_api_compat.numpy", filter=lambda name: ".tests" not in name,
 )
-for package in ("mlx", "mlx-lm", "mlx-whisper", "transformers", "huggingface-hub", "tiktoken", "tokenizers", "safetensors", "numpy", "regex", "tqdm", "requests", "packaging", "pyyaml", "PySide6", "PySide6_Essentials", "PySide6_Addons", "sounddevice", "sherpa-onnx-core", "sherpa-onnx", "pyobjc-core", "pyobjc-framework-Cocoa", "pyobjc-framework-CoreLocation", "pyobjc-framework-EventKit", "scipy", "numba", "llvmlite", "rapidfuzz"):
+for package in ("mlx", "mlx-lm", "mlx-whisper", "transformers", "huggingface-hub", "tiktoken", "tokenizers", "safetensors", "numpy", "regex", "tqdm", "requests", "packaging", "pyyaml", "PySide6", "PySide6_Essentials", "PySide6_Addons", "shiboken6", "sounddevice", "sherpa-onnx-core", "sherpa-onnx", "pyobjc-core", "pyobjc-framework-Cocoa", "pyobjc-framework-CoreLocation", "pyobjc-framework-EventKit", "scipy", "numba", "llvmlite", "rapidfuzz"):
     datas += copy_metadata(package)
 a = Analysis(
     [str(root / "scripts/release/entry.py")], pathex=[str(root / "src")],

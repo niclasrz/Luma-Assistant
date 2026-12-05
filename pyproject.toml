@@ -13,7 +13,7 @@ dependencies = [
     "numpy",
     "sounddevice",
     "mlx-whisper; sys_platform == 'darwin'",
-    "faster-whisper>=1.1; sys_platform == 'win32'",
+    "faster-whisper==1.2.1; sys_platform == 'win32'",
     "PySide6==6.11.2",
     "sherpa-onnx>=1.13.8",
     "mlx-lm; sys_platform == 'darwin'",
