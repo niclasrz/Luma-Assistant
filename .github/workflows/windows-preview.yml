@@ -127,10 +127,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Luma uses Windows input methods. The optional Qt keyboard plugin has separate licensing.
           Get-ChildItem -LiteralPath 'dist/LumaAssistant' -File -Recurse |
-            Where-Object { $_.Name -match 'qtvirtualkeyboard' } |
+            Where-Object { $_.Name -match 'qt6?virtualkeyboard' } |
             Remove-Item -ErrorAction Stop
           $excluded = Get-ChildItem -LiteralPath 'dist/LumaAssistant' -Recurse |
-            Where-Object { $_.Name -match '^(av(\.libs|[.-].*\.dist-info)?|.*x26[45].*)$' }
+            Where-Object { $_.Name -match '^(av(\.libs|[.-].*\.dist-info)?|.*(?:x26[45]|qt6?virtualkeyboard).*)$' }
           if ($excluded) {
             throw "Unexpected bundled PyAV or x264/x265 component: $($excluded.Name -join ', ')"
           }
