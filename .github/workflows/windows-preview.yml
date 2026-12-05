@@ -114,6 +114,7 @@ jobs:
             --copy-metadata PySide6-Essentials `
             --copy-metadata PySide6-Addons `
             --copy-metadata shiboken6 `
+            --copy-metadata certifi `
             --copy-metadata Pillow `
             --copy-metadata sounddevice `
             --copy-metadata tzdata `
@@ -126,16 +127,34 @@ jobs:
             scripts/release/entry.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Luma uses Windows input methods. The optional Qt keyboard plugin has separate licensing.
-          Get-ChildItem -LiteralPath 'dist/LumaAssistant' -File -Recurse |
+          $root = 'dist/LumaAssistant'
+          $portAudio = Join-Path $root '_internal/_sounddevice_data/portaudio-binaries'
+          if (-not (Test-Path -LiteralPath (Join-Path $portAudio 'libportaudio64bit.dll'))) {
+            throw 'The standard x64 PortAudio library is missing.'
+          }
+          Get-ChildItem -LiteralPath $portAudio -Filter '*.dll' -File |
+            Where-Object { $_.Name -ne 'libportaudio64bit.dll' } |
+            Remove-Item -ErrorAction Stop
+          Get-ChildItem -LiteralPath $root -File -Recurse |
             Where-Object { $_.Name -match 'qt6?virtualkeyboard' } |
             Remove-Item -ErrorAction Stop
-          $excluded = Get-ChildItem -LiteralPath 'dist/LumaAssistant' -Recurse |
-            Where-Object { $_.Name -match '^(av(\.libs|[.-].*\.dist-info)?|.*(?:x26[45]|qt6?virtualkeyboard).*)$' }
+          $excluded = Get-ChildItem -LiteralPath $root -Recurse |
+            Where-Object { $_.Name -match '^(av(\.libs|[.-].*\.dist-info)?|.*(?:x26[45]|qt6?virtualkeyboard|portaudio.*-asio).*)$' }
           if ($excluded) {
-            throw "Unexpected bundled PyAV or x264/x265 component: $($excluded.Name -join ', ')"
+            throw "Unexpected multimedia component: $($excluded.Name -join ', ')"
           }
-          Copy-Item -LiteralPath 'scripts/release/THIRD_PARTY_NOTICES.md' -Destination 'dist/LumaAssistant'
-          Copy-Item -LiteralPath 'scripts/release/licenses' -Destination 'dist/LumaAssistant/licenses' -Recurse
+          Copy-Item -LiteralPath 'scripts/release/THIRD_PARTY_NOTICES.md' -Destination $root
+          Copy-Item -LiteralPath 'scripts/release/licenses' -Destination (Join-Path $root 'licenses') -Recurse
+          $pythonRoot = python -c 'import sys; print(sys.base_prefix)'
+          $pythonLicense = Join-Path $pythonRoot 'LICENSE.txt'
+          $bundledLicense = Join-Path $root 'licenses/CPython.txt'
+          if (Test-Path -LiteralPath $pythonLicense) {
+            Copy-Item -LiteralPath $pythonLicense -Destination $bundledLicense -ErrorAction Stop
+          } else {
+            $pythonVersion = python -c 'import platform; print(platform.python_version())'
+            if ($pythonVersion -notmatch '^3\.12\.[0-9]+$') { throw 'Unexpected CPython release.' }
+            Invoke-WebRequest "https://raw.githubusercontent.com/python/cpython/v$pythonVersion/LICENSE" -OutFile $bundledLicense
+          }
       - name: Package and extract the portable ZIP
         shell: pwsh
         run: |
@@ -189,6 +208,8 @@ jobs:
           }
       - name: Verify extracted local chat and speech
         shell: powershell
+        env:
+          SD_ENABLE_ASIO: '1'
         run: |
           $working = Join-Path $env:RUNNER_TEMP "LumaAssistant-inference"
           New-Item -ItemType Directory -Path $working | Out-Null

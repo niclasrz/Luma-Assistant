@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from sysconfig import get_path
 
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules, copy_metadata
 
@@ -11,6 +12,7 @@ datas = [
     (str(root / "src/luma/audio/keywords.txt"), "luma/audio"),
     (str(root / "scripts/release/THIRD_PARTY_NOTICES.md"), "."),
     (str(root / "scripts/release/licenses"), "licenses"),
+    (str(Path(get_path("stdlib")) / "LICENSE.txt"), "licenses"),
 ]
 # An optional Google Desktop OAuth client, kept out of the repository, lets Connect open Google sign-in directly.
 google_client = root / "src/luma/config/google_oauth_client.json"

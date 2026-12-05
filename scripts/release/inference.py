@@ -23,6 +23,11 @@ def windows_inference(output: str) -> None:
     report = Path(output)
     results = {}
     try:
+        import sounddevice
+
+        host_apis = [str(api["name"]) for api in sounddevice.query_hostapis()]
+        results["portaudio_hosts"] = host_apis
+        results["standard_portaudio"] = bool(host_apis) and not any("asio" in name.casefold() for name in host_apis)
         with TemporaryDirectory(prefix="luma-windows-inference-") as temporary:
             paths.QStandardPaths.writableLocation = lambda _location: temporary
             QSettings.setDefaultFormat(QSettings.Format.IniFormat)
@@ -47,7 +52,7 @@ def windows_inference(output: str) -> None:
     except Exception:  # noqa: BLE001 - report unexpected failures from the windowed executable.
         results["error"] = traceback.format_exc(limit=12)
     report.write_text(json.dumps(results, indent=2), encoding="utf-8")
-    if not all(results.get(key) for key in ("qwen_answer_matches", "speech_answer_matches")):
+    if not all(results.get(key) for key in ("standard_portaudio", "qwen_answer_matches", "speech_answer_matches")):
         raise SystemExit(1)
 
 

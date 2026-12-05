@@ -4,6 +4,9 @@ import platform
 import sys
 
 if __name__ == "__main__":
+    if platform.system() == "Windows" and getattr(sys, "frozen", False):
+        # The portable build ships the standard x64 PortAudio library.
+        os.environ.pop("SD_ENABLE_ASIO", None)
     # Windowed Windows builds provide no console, but native model dependencies write to it.
     if sys.stdout is None:
         sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115 - standard stream lives until process exit.

@@ -14,7 +14,7 @@ These versioned source downloads are available without a fee or account. Luma wi
 
 Qt PDF includes code copyrighted by the PDFium and Chromium authors. The upstream copyright and license texts are in `licenses/PDFium.txt` and `licenses/Chromium.txt`. Qt's full bundled-code attribution records are in the corresponding Qt source archive and are also published in the links above. The FFmpeg license text is in `licenses/LGPL-2.1.txt`.
 
-The packaged Python distributions keep their license files under the `.dist-info` directories in `_internal` on Windows or `Contents/Resources` in the macOS application. The Geist font license is beside the fonts in `luma/assets/geist/OFL.txt`. Windows speech recognition uses faster-whisper 1.2.1. Its MIT license is included with that package. The release build changes its PyAV imports to run only when asking faster-whisper to open an audio file. Luma sends microphone samples directly and packages no PyAV wheel.
+The packaged Python distributions keep their license files under the `.dist-info` directories in `_internal` on Windows or `Contents/Resources` in the macOS application. The Geist font license is beside the fonts in `luma/assets/geist/OFL.txt`. Windows uses the standard x64 PortAudio build for microphone input. See `licenses/PortAudio.txt` and `licenses/zlib.txt` for the bundled PortAudio and zlib license terms. Windows speech recognition uses faster-whisper 1.2.1. Its MIT license is included with that package. The release build changes its PyAV imports to run only when asking faster-whisper to open an audio file. Luma sends microphone samples directly and packages no PyAV wheel.
 
 ## Using modified libraries
 
