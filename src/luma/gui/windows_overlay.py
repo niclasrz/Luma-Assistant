@@ -232,6 +232,7 @@ class WindowsOverlay(PanelSurface):
             return self._place(available, width, height, options.reduce_motion)
         self._input(False)
         self.media.hide()
+        self._clear_artwork()
         self.title.show()
         title, detail = indication.title, indication.detail
         title_metrics, body_metrics = QFontMetrics(self.title.font()), QFontMetrics(self.detail.font())
@@ -271,11 +272,17 @@ class WindowsOverlay(PanelSurface):
             self._check.start()
         return True
 
+    def _clear_artwork(self) -> None:
+        self.cover.clear()
+        self._artwork = None
+
     def hide(self) -> None:
         self._check.stop()
         self._collapse.stop()
         self._animation.stop()
+        self._clear_artwork()
         super().hide()
+        self._input(False)
 
     def close(self) -> bool:
         self.hide()

@@ -15,7 +15,8 @@ class Spotify:
         self._appkit = import_module("AppKit")
         self._foundation = import_module("Foundation")
         self._objc = import_module("objc")
-        self._scripts: dict[str, Any] = {}
+        self._scripts: dict[tuple[str, int], Any] = {}
+        self._authorized = False
         self.denied = False
 
     def _running(self) -> bool:
@@ -23,19 +24,23 @@ class Spotify:
 
     def _send(self, code: str):
         with self._objc.autorelease_pool():
-            script = self._scripts.get(code)
+            # The first request can show the system consent sheet. Keep normal polling bounded.
+            timeout = 2 if self._authorized else 5
+            key = code, timeout
+            script = self._scripts.get(key)
             if script is None:
-                source = f'if application id "{BUNDLE_ID}" is not running then return {{}}\nwith timeout of 2 seconds\ntell application id "{BUNDLE_ID}"\n{code}\nend tell\nend timeout'
+                source = f'if application id "{BUNDLE_ID}" is not running then return {{}}\nwith timeout of {timeout} seconds\ntell application id "{BUNDLE_ID}"\n{code}\nend tell\nend timeout'
                 script = self._foundation.NSAppleScript.alloc().initWithSource_(source)
                 if script is None:
                     return None
-                self._scripts[code] = script
+                self._scripts[key] = script
             result, error = script.executeAndReturnError_(None)
             if error is not None:
                 self.denied = int(error.get("NSAppleScriptErrorNumber", 0)) == -1743
                 return None
             if result is None:
                 return None
+            self._authorized = True
             return tuple(result.descriptorAtIndex_(i).stringValue() for i in range(1, result.numberOfItems() + 1))
 
     def read(self) -> Playback | None:

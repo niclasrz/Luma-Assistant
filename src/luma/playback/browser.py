@@ -4,8 +4,9 @@ import json
 import re
 from collections.abc import Callable
 from hmac import compare_digest
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from queue import Empty, Queue
+from socketserver import TCPServer
 from time import monotonic
 
 from PySide6.QtCore import QThread, Signal
@@ -34,6 +35,11 @@ def parse_update(payload: object) -> tuple[str, Playback | None] | None:
     return session, Playback(session, _SOURCES[source], title, caption(payload.get("artist")), playing,
                              seconds(payload.get("position")), seconds(payload.get("duration")),
                              (PAUSE if playing else PLAY,), seek=payload.get("seek") is True)
+
+
+class _LoopbackServer(TCPServer):
+    # An IPv4 loopback listener has no need to resolve a hostname at startup.
+    allow_reuse_address = True
 
 
 class BrowserBridge(QThread):
@@ -77,7 +83,7 @@ class BrowserBridge(QThread):
 
         handler = _handler(self._authorization, receive)
         try:
-            with HTTPServer(("127.0.0.1", PORT), handler) as server:
+            with _LoopbackServer(("127.0.0.1", PORT), handler) as server:
                 server.timeout = 0.3
                 while not self.isInterruptionRequested():
                     server.handle_request()

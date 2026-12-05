@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from socket import AF_INET, SOCK_STREAM, socket
 from time import monotonic
 from typing import TYPE_CHECKING
 from urllib.error import HTTPError
@@ -28,11 +29,12 @@ from luma.playback import (
     PLAY,
     Playback,
     Sessions,
+    browser,
     caption,
     seconds,
     time_label,
 )
-from luma.playback.browser import PORT, parse_update
+from luma.playback.browser import parse_update
 from luma.playback.windows import source_name
 
 if TYPE_CHECKING:
@@ -135,7 +137,11 @@ def test_media_yields_to_tasks_and_approval_then_returns(app):
     assert renderer.now is None
 
 
-def test_loopback_pairing_state_persists_and_stops_when_disabled(app, tmp_path):
+def test_loopback_pairing_state_persists_and_stops_when_disabled(app, tmp_path, monkeypatch):
+    with socket(AF_INET, SOCK_STREAM) as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        port = reserved.getsockname()[1]
+    monkeypatch.setattr(browser, "PORT", port)
     settings = QSettings(str(tmp_path / "playback.ini"), QSettings.Format.IniFormat)
     assert enabled(settings, MEDIA) and not enabled(settings, BROWSER, False)
     settings.setValue(BROWSER, True)
@@ -154,7 +160,7 @@ def test_loopback_pairing_state_persists_and_stops_when_disabled(app, tmp_path):
     body["session"] = "isolated-tab-19042"
 
     def post(token):
-        req = Request(f"http://127.0.0.1:{PORT}/playback", data=json.dumps(body).encode(),
+        req = Request(f"http://127.0.0.1:{port}/playback", data=json.dumps(body).encode(),
                       headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
         with urlopen(req, timeout=1) as response:
             return json.load(response)

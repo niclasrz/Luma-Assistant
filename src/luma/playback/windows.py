@@ -61,6 +61,7 @@ class WindowsMedia:
             except (OSError, RuntimeError):
                 continue
         self._listeners.clear()
+        self._artwork.clear()
 
     async def read(self) -> tuple[Playback, ...]:
         if self._manager is None:
@@ -99,10 +100,12 @@ class WindowsMedia:
         info = session.get_playback_info()
         states = self._control.GlobalSystemMediaTransportControlsSessionPlaybackStatus
         if info is None or info.playback_status not in (states.PLAYING, states.PAUSED):
+            self._artwork.pop(key, None)
             return None
         playing = info.playback_status == states.PLAYING
         props = await _bounded(session.try_get_media_properties_async())
         if props is None or not caption(props.title):
+            self._artwork.pop(key, None)
             return None
         app_id = session.source_app_user_model_id
         controls = info.controls
