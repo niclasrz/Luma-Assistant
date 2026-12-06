@@ -60,6 +60,9 @@ jobs:
           status=0
           dist/LumaAssistant.app/Contents/MacOS/LumaAssistant --desktop-smoke "$report" || status=$?
           if [[ -f "$report" ]]; then cat "$report"; fi
+          v2_report=build/release/v2-smoke.json
+          dist/LumaAssistant.app/Contents/MacOS/LumaAssistant --v2-smoke "$v2_report" || status=$?
+          if [[ -f "$v2_report" ]]; then cat "$v2_report"; fi
           exit "$status"
       - name: Upload macOS smoke evidence
         if: github.event.repository.private
@@ -69,6 +72,7 @@ jobs:
           path: |
             build/release/commit.txt
             build/release/desktop-smoke.json
+            build/release/v2-smoke.json
             build/desktop-captures/
           if-no-files-found: error
           retention-days: 14

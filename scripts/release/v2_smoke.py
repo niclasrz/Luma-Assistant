@@ -2,7 +2,7 @@
 
 import json
 import os
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from time import monotonic, sleep
 from unittest.mock import patch
@@ -13,7 +13,14 @@ def v2_checks(window, center) -> dict[str, bool | None]:
     from PySide6.QtCore import Qt
     from PySide6.QtMultimedia import QMediaDevices
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QComboBox, QPushButton, QSlider
+    from PySide6.QtWidgets import (
+        QApplication,
+        QComboBox,
+        QDialogButtonBox,
+        QPushButton,
+        QSlider,
+        QTimeEdit,
+    )
 
     from luma.agenda import sources
     from luma.ai.custom_models import (
@@ -23,11 +30,13 @@ def v2_checks(window, center) -> dict[str, bool | None]:
         write_profiles,
     )
     from luma.core import controller
-    from luma.gui import voice_worker
+    from luma.gui import update_settings, voice_worker
     from luma.gui.feedback import CUE_LABELS, Cue
     from luma.gui.model_setup import ModelSetupDialog
     from luma.gui.status_pill import PILL_ENABLED
-    from luma.paths import application_settings, resource_path
+    from luma.integrations.luma_updates import Release
+    from luma.paths import application_settings, data_directory, resource_path
+    from luma.search.matcher import FileMatch, FileSearch
     from luma.version import RELEASE_VERSION
 
     def wait(condition, seconds=4) -> bool:
@@ -102,13 +111,47 @@ def v2_checks(window, center) -> dict[str, bool | None]:
 
     send("Convert this file")
     result["conversion_format_click"] = click("PNG") and wait(
-        lambda: center.converters.pages.currentWidget() is center.converter
-        and center.pages.currentWidget() is center.converters
+        lambda: center.is_selected(center.converter) and center.converter.format.currentText() == "PNG"
     )
+
+    fixtures = tuple(data_directory() / name for name in ("Invoice Alpha.txt", "Invoice Beta.txt"))
+    for path in fixtures:
+        path.write_text("Packaged file-selection fixture.")
+    files = FileSearch(tuple(FileMatch(path, datetime.now().astimezone(), 90, False) for path in fixtures),
+                       label="invoice")
+    opened = []
+    with patch.object(controller, "search_files", return_value=files), \
+         patch.object(controller, "can_open_indexed", return_value=True), \
+         patch.object(controller, "open_file_error", side_effect=lambda path: opened.append(path)):
+        send("Find my invoice")
+        result["multiple_file_selection"] = click("2") and opened == [fixtures[1]]
+
+    send("Add a time picker appointment tomorrow")
+    if click("Choose time") and window._time_picker is not None:
+        picker = window._time_picker
+        clock = picker.findChild(QTimeEdit)
+        assert clock is not None
+        clock.setTime(clock.time().addSecs(15 * 60 * 60))
+        controls = picker.findChild(QDialogButtonBox)
+        assert controls is not None
+        ok = controls.button(QDialogButtonBox.StandardButton.Ok)
+        assert ok is not None
+        QTest.mouseClick(ok, Qt.MouseButton.LeftButton)
+        result["choose_time_editor"] = wait(lambda: "How long" in center.question_prompt.text())
+    else:
+        result["choose_time_editor"] = False
+    send("Cancel")
+
 
     center.select(center.settings_group)
     center.settings_group.navigation.setCurrentText("Appearance")
     wait(lambda: center.settings_group.isVisible())
+    fake = Release("1.0.0", "stable", "Controlled update metadata for the packaged smoke test.",
+                   "LumaAssistant-1.0.0-macOS-arm64.zip", 100_000_000, "1" * 64, "macos")
+    window.updates.enable("notify", False)
+    with patch.object(update_settings, "lookup", return_value=fake):
+        window.updates.check()
+        result["update_detected_from_fixture"] = wait(lambda: window.updates.worker is None) and window.updates.available
     save(center.grab(), "updates")
     result["updates_settings_visible"] = any(
         button.text() == "Check for updates" and button.isVisible() for button in center.findChildren(QPushButton)
@@ -149,7 +192,10 @@ def v2_checks(window, center) -> dict[str, bool | None]:
         window._notch._visible.actions == ("All day", "Choose time", "Cancel")
     )
     if native:
-        save(window.screen().grabWindow(0), "island")
+        screen = window.screen()
+        size = screen.size()
+        width = min(size.width(), 520)
+        save(screen.grabWindow(0, (size.width() - width) // 2, 0, width, 148), "island")
     result["native_island_clarification"] = native if os.environ.get("LUMA_SMOKE_V2_ISLAND") == "1" else None
     send("Cancel")
 

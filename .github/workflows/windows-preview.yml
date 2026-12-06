@@ -214,6 +214,16 @@ jobs:
               Stop-Process -Id $process.Id -Force
             }
           }
+          $v2 = Start-Process -FilePath $exe -WorkingDirectory $working -ArgumentList @("--v2-smoke", "v2-smoke.json") -PassThru
+          try {
+            if (-not $v2.WaitForExit(35000)) { throw "Packaged V2 smoke test timed out." }
+            $v2Report = Join-Path $working "v2-smoke.json"
+            if (Test-Path $v2Report) { Get-Content $v2Report }
+            if ($v2.ExitCode -ne 0 -or -not (Test-Path $v2Report)) { throw "Packaged V2 smoke test failed." }
+          } finally {
+            $v2.Refresh()
+            if (-not $v2.HasExited) { Stop-Process -Id $v2.Id -Force }
+          }
       - name: Verify extracted local chat and speech
         shell: powershell
         env:
