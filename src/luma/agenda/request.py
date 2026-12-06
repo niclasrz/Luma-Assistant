@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import re
 import time as clock
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, time, timedelta
 from typing import Literal
 
@@ -525,6 +525,13 @@ class MissingTime:
 
     title: str
     german: bool = False
+    day: date | None = None
+    start: time | None = None
+    end: time | None = None
+    minutes: int | None = None
+    repeat: Repeat | None = None
+    all_day: bool = False
+    automatic: bool = False
 
 
 _ADD_VERB = re.compile(
@@ -567,7 +574,7 @@ def _plan_query(lowered: str) -> bool:
     ) is not None
 
 
-def parse_draft(text: str, now: datetime | None = None, *, direct: bool = False) -> EventDraft | MissingTime | None:
+def parse_draft(text: str, now: datetime | None = None, *, direct: bool = False, clarify: bool = False) -> EventDraft | MissingTime | None:
     """Parse a draft, or require determinate details suitable for saving immediately."""
     original = text.strip().replace("’", "'").replace("‘", "'")
     lowered = original.lower()
@@ -584,8 +591,11 @@ def parse_draft(text: str, now: datetime | None = None, *, direct: bool = False)
         return None
     current = _today(now)
     german = is_german(lowered)
-    when, remaining = _read_when(lowered, current.date(), reading=False)
-    if direct and not _can_save_directly(lowered, remaining, when, current.date()):
+    all_day = re.search(r"\b(?:all[ -]day(?: event)?|ganztägig)\b", lowered)
+    timing_text = _blank(lowered, all_day) if all_day else lowered
+    when, remaining = _read_when(timing_text, current.date(), reading=False)
+    automatic = _can_save_directly(lowered, remaining, when, current.date(), all_day=bool(all_day))
+    if direct and not automatic:
         return None
     calendar_phrase = _CALENDAR_PHRASE.search(remaining)
     if calendar_phrase:
@@ -618,6 +628,14 @@ def parse_draft(text: str, now: datetime | None = None, *, direct: bool = False)
     if len(title) > 160:
         title = title[:160].rstrip()
     title = title[0].upper() + title[1:]
+    explicit = has_details or noun or calendar_phrase or re.match(
+        r"^(?:schedule|book|trag|trage|erstelle|termin|neuer)\b", lowered,
+    )
+    if clarify and explicit and (when.day is None or when.start is None and not when.part and not all_day):
+        return MissingTime(
+            title, german, when.day, when.start, when.end, when.minutes, when.repeat, bool(all_day),
+            when.repeat is None and _safe_event_terms(lowered),
+        )
     if not has_details:
         # “Add milk” is a shopping note, not an event; only an event word or the calendar makes it one.
         if noun or calendar_phrase or re.match(r"^(?:schedule|book|trag|trage|erstelle|termin|neuer)\b", lowered):
@@ -640,30 +658,40 @@ def parse_draft(text: str, now: datetime | None = None, *, direct: bool = False)
         if start is not None and datetime.combine(day, start).astimezone() <= current:
             day += timedelta(days=1)
     draft = EventDraft(title, day, start, end, when.repeat, german)
-    if direct and start is not None:
-        first = datetime.combine(day, start)
-        last = datetime.combine(day + timedelta(days=int(end is not None and end < start)), end or start)
-        if end == start or first.astimezone() <= current.astimezone() or any(
-            wall.astimezone().replace(tzinfo=None) != wall
-            or wall.astimezone().utcoffset() != wall.replace(fold=1).astimezone().utcoffset()
-            for wall in (first, last)
-        ):
-            return None
+    if direct and (not valid_wall_times(draft, current) or all_day and start is not None):
+        return None
     return draft
 
 
-def _can_save_directly(text: str, remaining: str, when: _When, today: date) -> bool:
-    if when.day is None or when.repeat is not None or re.search(
+def valid_wall_times(draft: EventDraft, current: datetime) -> bool:
+    if draft.start is None:
+        return draft.day >= current.date()
+    first = datetime.combine(draft.day, draft.start)
+    end = draft.end or draft.start
+    last = datetime.combine(draft.day + timedelta(days=int(end < draft.start)), end)
+    return first != last and first.astimezone() > current.astimezone() and all(
+        wall.astimezone().replace(tzinfo=None) == wall
+        and wall.astimezone().utcoffset() == wall.replace(fold=1).astimezone().utcoffset()
+        for wall in (first, last)
+    )
+
+
+def _safe_event_terms(text: str) -> bool:
+    return re.search(
         r"\b(?:or|oder|around|about|approximately|roughly|gegen|ungefähr|circa|maybe|vielleicht|"
         r"invite|invitation(?:s)?|guests?|attendees?|einladen|einladung(?:en)?|gäste|teilnehmer|lade|"
         r"every|each|recurring|repeat|jeden|wiederholen|existing\s+event|reschedule|verschieben)\b",
         text,
-    ):
+    ) is None
+
+
+def _can_save_directly(text: str, remaining: str, when: _When, today: date, *, all_day: bool = False) -> bool:
+    if when.day is None or when.repeat is not None or not _safe_event_terms(text):
         return False
     extra, _ = _read_when(remaining, today, reading=False)
     if extra.spans or any(pattern.search(remaining) for pattern, _ in _DAY_PATTERNS):
         return False
-    if when.start is not None:
+    if when.start is not None or all_day:
         return True
     if when.part and when.minutes is not None:
         start, end = PARTS[when.part]
@@ -684,6 +712,40 @@ def complete(missing: MissingTime, text: str, now: datetime | None = None) -> Ev
         return None
     draft = parse_draft(f"add {missing.title} {lowered}", now)
     return draft if isinstance(draft, EventDraft) else None
+
+
+_SPOKEN_HOURS = {
+    word: str(hour) for hour, word in enumerate(
+        ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
+    )
+}
+
+
+def update_timing(draft: MissingTime, text: str, now: datetime) -> MissingTime | None:
+    lowered = _normalize(text)
+    lowered = re.sub(r"^(?:actually[, ]+|make (?:it|that) |change (?:it|that|the date|the time) to |stattdessen )", "", lowered)
+    lowered = re.sub(r"(?<=at )([a-z]+)\b", lambda m: _SPOKEN_HOURS.get(m[1], m[1]), lowered)
+    all_day = re.search(r"\b(?:all[ -]day|ganztägig)\b", lowered)
+    when, remaining = _read_when(_blank(lowered, all_day) if all_day else lowered, now.date(), reading=False)
+    if not _WHEN_ONLY.fullmatch(" ".join(remaining.split())):
+        return None
+    if not (all_day or when.day is not None or when.start is not None or when.minutes or when.part):
+        return None
+    if all_day and (when.start is not None or when.minutes or when.part):
+        return None
+    start = when.start
+    end = when.end
+    if start is None and when.part:
+        start, end = (time(hour) for hour in PARTS[when.part])
+    if start is None:
+        start, end = draft.start, draft.end
+    if all_day:
+        start = end = None
+    minutes = when.minutes or draft.minutes
+    if start is not None and minutes is not None:
+        end = (datetime.combine(now.date(), start) + timedelta(minutes=minutes)).time()
+    return replace(draft, day=when.day or draft.day, start=start, end=end, minutes=minutes,
+                   all_day=bool(all_day) or (draft.all_day and when.start is None and not when.part))
 
 
 # A title waiting for its time, for at most two minutes.

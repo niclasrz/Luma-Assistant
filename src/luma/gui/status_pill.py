@@ -30,7 +30,7 @@ def island_without_notch(settings) -> bool:
 
 Source = Literal[
     "voice", "chat", "image", "pdf", "media", "power", "automation", "calendar", "files", "screen", "selection",
-    "desktop", "confirm", "approval",
+    "desktop", "confirm", "approval", "clarification", "update",
 ]
 
 
@@ -283,6 +283,14 @@ class StatusPill(QObject):
         self._retry.setInterval(400)
         self._retry.timeout.connect(self._render)
 
+    @property
+    def has_active_task(self) -> bool:
+        return bool(self._active)
+
+    def choices_visible(self, source: Source) -> bool:
+        item = self._active.get(source)
+        return item is not None and item == self._visible and bool(item.actions)
+
     def begin(self, source: Source, status: Status, done: int = 0, total: int = 0, value: str = "") -> None:
         if not self._tasks:
             return
@@ -318,7 +326,7 @@ class StatusPill(QObject):
             if previous is not None:
                 self._render()
             return
-        if any(owner in self._active for owner in ("approval", "confirm", "voice", "chat")):
+        if any(owner in self._active for owner in ("approval", "clarification", "confirm", "voice", "chat")):
             self._render()
             return
         # Cap raw content before native measurement. The full answer stays in Luma.
@@ -354,7 +362,9 @@ class StatusPill(QObject):
             elif action in visible.actions:
                 self.playback_action.emit(visible.playback.key, action, None)
             return
-        source = next((name for name, item in self._active.items() if action in item.actions), None)
+        source = next(
+            (name for name, item in self._active.items() if item == visible and action in item.actions), None,
+        )
         if source is not None:
             self.action_chosen.emit(source, action)
 
@@ -405,7 +415,7 @@ class StatusPill(QObject):
     def _render(self, *, force: bool = False) -> bool:
         self._progress.stop()
         self._retry.stop()
-        chosen = self._active.get("approval") or self._active.get("confirm")
+        chosen = self._active.get("approval") or self._active.get("clarification") or self._active.get("confirm")
         if chosen is None:
             chosen = next((self._active[source] for source in reversed(self._active) if source in ("voice", "chat")), None)
         if chosen is None:

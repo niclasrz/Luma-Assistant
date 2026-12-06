@@ -1,6 +1,5 @@
 from array import array
 from enum import Enum
-from pathlib import Path
 from types import SimpleNamespace
 from wave import open as read_wave
 
@@ -8,7 +7,8 @@ from PySide6.QtCore import QSettings, QUrl
 from PySide6.QtTest import QSignalSpy
 
 from luma.gui import feedback
-from luma.gui.feedback import Cue, InteractionFeedback, write_tone
+from luma.gui.feedback import Cue, InteractionFeedback
+from luma.paths import resource_path
 
 
 class Player:
@@ -55,16 +55,15 @@ class Player:
 def test_original_tones_are_short_distinct_and_fade_out(tmp_path):
     contents = set()
     for cue in Cue:
-        path = tmp_path / f"{cue.value}.wav"
-        write_tone(path, cue)
+        path = resource_path("assets", "sounds", f"{cue.value}.wav")
         with read_wave(str(path), "rb") as clip:
-            assert (clip.getnchannels(), clip.getsampwidth(), clip.getframerate()) == (1, 2, 24_000)
+            assert (clip.getnchannels(), clip.getsampwidth(), clip.getframerate()) == (2, 2, 48_000)
             frames = clip.getnframes()
-            assert 0.04 <= frames / clip.getframerate() <= 0.25
+            assert 0.04 <= frames / clip.getframerate() <= 0.60
             data = clip.readframes(frames)
         samples = array("h", data)
         assert samples[0] == samples[-1] == 0
-        assert 500 < max(abs(sample) for sample in samples) <= 3600
+        assert 500 < max(abs(sample) for sample in samples) <= 10_486
         contents.add(data)
     assert len(contents) == len(Cue)
 
@@ -79,13 +78,14 @@ def test_feedback_deduplicates_and_skips_capture_and_quiet_mode(app, tmp_path, m
     assert not controller.play(Cue.WAKE)
     settings.setValue("feedback/mic_cues", True)
     controller.capture_active(True)
-    assert controller.play(Cue.WAKE)
+    assert not controller.play(Cue.WAKE)
     assert not controller.play(Cue.LISTENING)
     assert not controller.play(Cue.TASK)
+    controller.capture_active(False)
+    assert controller.play(Cue.WAKE)
     player.state = player.Status.Ready
     controller._play_pending()
     assert player.plays == 1 and player.volume == 0.25
-    controller.capture_active(False)
     controller.stop()
     clock.now += 1
     assert not player.isPlaying()
@@ -97,7 +97,7 @@ def test_feedback_deduplicates_and_skips_capture_and_quiet_mode(app, tmp_path, m
     assert player.plays == 1 and not controller.play(Cue.TASK)
 
 
-def test_feedback_shutdown_releases_its_temporary_audio(app, tmp_path, monkeypatch):
+def test_feedback_shutdown_releases_player(app, tmp_path, monkeypatch):
     settings = QSettings(str(tmp_path / "audio.ini"), QSettings.Format.IniFormat)
     controller = InteractionFeedback(settings)
     player = Player()
@@ -105,19 +105,12 @@ def test_feedback_shutdown_releases_its_temporary_audio(app, tmp_path, monkeypat
     finished = QSignalSpy(controller.shutdown_finished)
 
     controller.begin_shutdown()
-    wave_path = Path(player.source().toLocalFile())
-    assert controller.shutting_down and wave_path.is_file()
+    assert controller.shutting_down
+    player.state = player.Status.Ready
+    controller._play_pending()
+    assert player.plays == 1
     assert finished.wait(1000)
-    assert not controller.shutting_down and not wave_path.exists()
-    assert player.source().isEmpty()
-
-
-def test_good_news_rises_and_errors_fall():
-    for cue in (Cue.RESPONSE, Cue.TASK, Cue.STARTUP):
-        pitches = [pitch for pitch, _, _ in feedback._NOTES[cue]]
-        assert pitches == sorted(pitches) and len(set(pitches)) == len(pitches), cue
-    errors = [pitch for pitch, _, _ in feedback._NOTES[Cue.ERROR]]
-    assert errors == sorted(errors, reverse=True)
+    assert not controller.shutting_down and controller._sound is None
 
 
 def test_each_event_has_its_own_haptic_rhythm(app, tmp_path, monkeypatch):

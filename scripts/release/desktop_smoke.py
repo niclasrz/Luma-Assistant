@@ -86,7 +86,7 @@ def desktop_smoke(output: str) -> None:
     from luma.gui import clipboard_history, selected_text
     from luma.gui import window as desktop
     from luma.gui.display_options import DisplayOptions
-    from luma.gui.feedback import Cue, write_tone
+    from luma.gui.feedback import Cue
     from luma.gui.model_setup import ModelSetupDialog
     from luma.gui.pdf_converter import PdfOperation
     from luma.gui.typography import install_typography
@@ -241,8 +241,7 @@ def desktop_smoke(output: str) -> None:
                 for widget in widgets
             )
 
-        tone = root / "smoke-tone.wav"
-        write_tone(tone, Cue.RESPONSE)
+        tone = paths.resource_path("assets", "sounds", f"{Cue.RESPONSE.value}.wav")
         audio_output = not QMediaDevices.defaultAudioOutput().isNull()
         audio_preview = None
         if audio_output:

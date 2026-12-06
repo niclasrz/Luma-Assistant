@@ -159,14 +159,20 @@ def create_directory(scope: Scope, name: str) -> DirectoryId:
         return directory_id(scope, path)
 
 
-def move_handle(scope: Scope, source: Relative, target: Relative, expected: Identity, dirs: dict[str, DirectoryId]) -> None:
-    paths, targets = tuple(components(scope, source)), tuple(components(scope, target))
+def move_handle(
+    scope: Scope, source: Relative, target: Relative, expected: Identity, dirs: dict[str, DirectoryId],
+    *, target_scope: Scope | None = None,
+) -> None:
+    destination = target_scope or scope
+    paths, targets = tuple(components(scope, source)), tuple(components(destination, target))
     with ExitStack() as handles:
         _pin(scope, handles)
+        if destination != scope:
+            _pin(destination, handles)
         if len(paths) == 2:
             handles.enter_context(_directory(scope, paths[0], dirs[source[0]]))
         if len(targets) == 2:
-            handles.enter_context(_directory(scope, targets[0], dirs[target[0]]))
+            handles.enter_context(_directory(destination, targets[0], dirs[target[0]]))
         if cloud_item(paths[-1]):
             raise MaintenanceError("The selected file is cloud-backed.")
         handle, _ = handles.enter_context(_source(paths[-1], expected, _DELETE))

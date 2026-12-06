@@ -11,8 +11,10 @@ import numpy as np
 from PySide6.QtCore import QObject, QThread, Signal
 
 from luma.ai.chat import local_chat_reply
+from luma.ai.custom_models import active
 from luma.audio.microphone import record_audio
 from luma.audio.speech_to_text import transcribe_audio
+from luma.core.clarification import clarifications
 from luma.core.command import Intent
 from luma.core.controller import process_command
 from luma.core.presentation import ResultCard
@@ -74,7 +76,7 @@ class VoiceWorker(QThread):
         self, microphone_name: str | None = None, *,
         selection_context: object | None = None, audio: np.ndarray | None = None,
         push_to_talk: bool = False, language: str | None = None,
-        answer: Callable[[str], bool] | None = None,
+        answer: Callable[[str], bool] | None = None, clarification_token: str | None = None,
     ) -> None:
         super().__init__()
         self.microphone_name = microphone_name
@@ -83,6 +85,7 @@ class VoiceWorker(QThread):
         self.language = language
         # Only a reply this accepts is carried out, such as “yes” to the island's question.
         self.answer = answer
+        self.clarification_token = clarification_token
         self.answered = False
         self.citation: Citation | None = None
         self.result_card: ResultCard | None = None
@@ -124,8 +127,9 @@ class VoiceWorker(QThread):
                 return
             transcript = _strip_wake_prefix(self._transcribe(audio))
             # The question may have closed while Luma transcribed; the router then sees no answer.
+            required = Intent.CLARIFY if self.clarification_token is not None else Intent.ANSWER_EVENT
             if (self.isInterruptionRequested() or not accept(transcript)
-                    or route_command(transcript).intent is not Intent.ANSWER_EVENT):
+                    or route_command(transcript).intent is not required):
                 if not self.isInterruptionRequested():
                     self.answer_ended.emit()
                 return
@@ -135,6 +139,7 @@ class VoiceWorker(QThread):
             response = process_command(
                 transcript, source="voice", on_tool_opened=self.tool_requested.emit,
                 stop_requested=self.isInterruptionRequested, on_outcome=outcome.append,
+                clarification_token=self.clarification_token, allow_direct_calendar=self.clarification_token is not None,
             )
             if not self.isInterruptionRequested():
                 (self.error_occurred if outcome == [False] else self.result_ready).emit(response)
@@ -203,7 +208,8 @@ class VoiceWorker(QThread):
                 return
             self.transcript_ready.emit(transcript)
             outcome: list[bool] = []
-            online = application_settings().value("online_knowledge_enabled", False, type=bool) is True
+            settings = application_settings()
+            online = settings.value("online_knowledge_enabled", False, type=bool) is True and active(settings) is None
             intent = route_command(transcript).intent
             plan = plan_lookup(transcript)
             public = plan.need not in (Need.LOCAL, Need.SECRET)
@@ -218,6 +224,8 @@ class VoiceWorker(QThread):
             elif intent in (Intent.AGENDA, Intent.ADD_EVENT):
                 self.progress.emit("calendar", 0)
             if intent is Intent.UNKNOWN and public:
+                if discarded := clarifications.clear():
+                    self.tool_requested.emit(f"clarification-clear:{discarded}")
                 lookup = current_answer(
                     transcript, enabled=online, stop_requested=self.isInterruptionRequested,
                     on_lookup=lambda: self.progress.emit("searching", 0),
@@ -232,7 +240,7 @@ class VoiceWorker(QThread):
                 transcript, source="voice", on_file_opened=self.file_opened.emit,
                 on_tool_opened=self.tool_requested.emit, stop_requested=self.isInterruptionRequested,
                 on_outcome=outcome.append, on_card=self._set_result_card, on_source=self._remember_source,
-                allow_direct_calendar=self.audio is None and intent is Intent.ADD_EVENT,
+                allow_direct_calendar=self.audio is None and intent in (Intent.ADD_EVENT, Intent.CLARIFY),
             )
             if outcome == [False] and response == "Unknown command." and (
                 _worth_answering(transcript) or plan.online or refers_back(transcript)

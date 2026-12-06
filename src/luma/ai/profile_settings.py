@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from luma.ai.config import AIConfig
+from luma.ai.custom_models import active
 from luma.ai.model_catalog import (
     BALANCED,
     PROFILES,
@@ -57,4 +58,12 @@ def selected_model() -> ModelSelection:
     requested = saved or BALANCED
     stored_context = str(settings.value(CONTEXT_KEY, requested.default_context))
     context = next((size for size in CONTEXT_OPTIONS if str(size) == stored_context), requested.default_context)
-    return resolve_profile(requested, context, installed, first_use=saved is None)
+    builtin = resolve_profile(requested, context, installed, first_use=saved is None)
+    custom = active(settings)
+    if custom is not None:
+        from pathlib import Path
+
+        if Path(custom.path).exists():
+            return ModelSelection(custom.config)
+        return ModelSelection(builtin.config, "The custom model is unavailable. Using the previous built-in profile.")
+    return builtin

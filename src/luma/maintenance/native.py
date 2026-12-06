@@ -96,15 +96,22 @@ def prepare_directory(scope: Scope, name: str, expected: DirectoryId | None) -> 
         os.close(root)
 
 
-def move(scope: Scope, source: Relative, target: Relative, expected: Identity, dirs: dict[str, DirectoryId]) -> None:
+def move(
+    scope: Scope, source: Relative, target: Relative, expected: Identity, dirs: dict[str, DirectoryId],
+    *, target_scope: Scope | None = None,
+) -> None:
     scope.check()
+    destination = target_scope or scope
+    destination.check()
+    if destination.device != scope.device:
+        raise MaintenanceError("Choose a destination on the same local volume.")
     if file_id(scope, source) != expected:
         raise MaintenanceError("The selected file changed after the preview.")
     platform = sys.platform
     if platform == "win32":
         from luma.maintenance.windows import move_handle
 
-        move_handle(scope, source, target, expected, dirs)
+        move_handle(scope, source, target, expected, dirs, target_scope=destination)
         return
     if platform != "darwin":
         raise MaintenanceError("Safe moves are available on macOS and Windows.")
@@ -113,20 +120,26 @@ def move(scope: Scope, source: Relative, target: Relative, expected: Identity, d
     directory_flags = os.O_RDONLY | posix.O_DIRECTORY | posix.O_NOFOLLOW
     source_flags = os.O_RDONLY | posix.O_NOFOLLOW | posix.O_NONBLOCK
 
-    def parent(parts: Relative, root: int, handles: ExitStack) -> int:
-        paths = tuple(components(scope, parts))
+    def parent(anchor: Scope, parts: Relative, root: int, handles: ExitStack) -> int:
+        paths = tuple(components(anchor, parts))
         if len(parts) == 1:
             return root
         fd = os.open(parts[0], directory_flags, dir_fd=root)
         handles.callback(os.close, fd)
-        _verify_directory(scope, paths[0], os.fstat(fd), dirs[parts[0]])
+        _verify_directory(anchor, paths[0], os.fstat(fd), dirs[parts[0]])
         return fd
 
     with ExitStack() as handles:
         root = os.open(scope.path, directory_flags)
         handles.callback(os.close, root)
         _verify_directory(scope, scope.path, os.fstat(root), scope.identity)
-        begin, end = parent(source, root, handles), parent(target, root, handles)
+        target_root = root
+        if destination != scope:
+            target_root = os.open(destination.path, directory_flags)
+            handles.callback(os.close, target_root)
+            _verify_directory(destination, destination.path, os.fstat(target_root), destination.identity)
+        begin = parent(scope, source, root, handles)
+        end = parent(destination, target, target_root, handles)
         descriptor = os.open(source[-1], source_flags, dir_fd=begin)
         handles.callback(os.close, descriptor)
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)

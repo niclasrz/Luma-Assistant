@@ -7,7 +7,9 @@ from luma.actions.math_requests import is_calculation_request
 from luma.actions.schedules import parse_schedule
 from luma.agenda import answer as agenda_answer
 from luma.agenda import request as agenda_request
+from luma.core.clarification import clarifications
 from luma.core.command import Command, Intent
+from luma.core.questions import ambiguous_price, incomplete_conversion, incomplete_move
 from luma.diagnostics import parse as diagnostic_request
 from luma.maintenance import mode_for
 from luma.markets import request as market_request
@@ -69,6 +71,8 @@ def route_command(text: str) -> Command:
         if tool_request.startswith(invocation):
             tool_request = tool_request[len(invocation):].lstrip()
             break
+    if clarifications.matches(tool_request):
+        return Command(Intent.CLARIFY, "reply")
     # “Yes” or “undo” answers the calendar question the island is showing, when it is the next request.
     if (answer := agenda_answer.read(cleaned)) is not None:
         return Command(Intent.ANSWER_EVENT, answer.choice)
@@ -116,6 +120,12 @@ def route_command(text: str) -> Command:
         return calendar
     if (conversion := everyday.conversion(tool_request)) is not None:
         return conversion
+    if (conversion_source := incomplete_conversion(tool_request)) is not None:
+        return Command(Intent.CLARIFY, f"convert:{conversion_source}")
+    if incomplete_move(tool_request):
+        return Command(Intent.CLARIFY, "move")
+    if ambiguous_price(tool_request):
+        return Command(Intent.CLARIFY, "price")
     if (quote := market_request.parse(cleaned)) is not None:
         return Command(Intent.MARKET_QUOTE, quote.spelled)
     if (index := everyday.index_request(tool_request)) is not None:

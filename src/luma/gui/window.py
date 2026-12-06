@@ -27,18 +27,23 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QLabel,
     QMainWindow,
     QMenuBar,
     QMessageBox,
+    QTimeEdit,
     QVBoxLayout,
     QWidget,
 )
 
 from luma.agenda import answer as agenda_answer
+from luma.core.clarification import CANCEL, clarifications, normalize
 from luma.core.presentation import ResultCard
 from luma.gui.automations import AutomationManager
+from luma.gui.chat_panel import LocalChatWorker
 from luma.gui.context_menu import LumaContextMenu
 from luma.gui.display_options import system_display_options
 from luma.gui.feedback import Cue, InteractionFeedback
@@ -60,6 +65,7 @@ from luma.gui.status_pill import (
     island_enabled,
 )
 from luma.gui.typography import install_typography
+from luma.gui.update_settings import Updates
 from luma.gui.voice_worker import FileOpenWorker
 from luma.gui.window_settings import RESPONSE_DURATIONS, WindowSettings
 from luma.gui.worker_manager import WorkerManager
@@ -174,6 +180,9 @@ class LumaWindow(QMainWindow):
             application.focusWindowChanged.connect(self._track_confirmation)
 
         self.file_worker: FileOpenWorker | None = None
+        self._clarification_token = ""
+        self._clarification_worker: LocalChatWorker | None = None
+        self._time_picker: QDialog | None = None
         self._file_dialog: FileSelectionDialog | None = None
         self._file_context: object | None = None
         self._file_recovery: FileSearch | None = None
@@ -185,6 +194,12 @@ class LumaWindow(QMainWindow):
         self.index_manager.status.connect(self._on_index_status)
         self.index_manager.stopped.connect(self._on_index_stopped)
         self.window_settings = WindowSettings()
+        self.updates = Updates(self.window_settings.settings, self)
+        self.updates.ready.connect(self._show_update_when_idle)
+        self.updates.finished.connect(self._on_center_job_finished)
+        self._update_notice_timer = QTimer(self)
+        self._update_notice_timer.setSingleShot(True)
+        self._update_notice_timer.timeout.connect(self._show_update_when_idle)
         self.feedback = InteractionFeedback(self.window_settings.settings, self)
         self.feedback.shutdown_finished.connect(self._on_center_job_finished)
         self.feedback.preferences_changed.connect(self._configure_notch)
@@ -199,6 +214,8 @@ class LumaWindow(QMainWindow):
             parent=self,
         )
 
+        self.manager.play_listening_cue = lambda: self.feedback.play(Cue.LISTENING, load_timeout=95)
+        self.manager.enable_wake_cue = lambda: self.feedback.sound_enabled(Cue.WAKE)
         self._configure_window(preferences.always_on_top)
         self._build_ui()
         self._configure_timer()
@@ -304,6 +321,7 @@ class LumaWindow(QMainWindow):
                 self._command_center = CommandCenter(
                     self, anchor=self.orb, automations=self.automations, configure_folders=self._show_setup,
                     feedback=self.feedback,
+                    updates=self.updates,
                 )
             except (OSError, sqlite3.Error):
                 logging.getLogger(__name__).exception("Could not open the command center")
@@ -415,6 +433,8 @@ class LumaWindow(QMainWindow):
         )
         if not enabled:
             self._close_notch()
+            if self._clarification_token and not self._closing:
+                self._present_clarification(self._clarification_token, redisplay=True)
             return
         if self._notch is None:
             from luma.gui.status_pill import Renderer
@@ -449,10 +469,15 @@ class LumaWindow(QMainWindow):
             self._now_playing.configure()
             self._update_playback_menu(self._now_playing.current)
         self._refresh_notch()
+        if self._clarification_token:
+            self._present_clarification(self._clarification_token, redisplay=True)
 
     def _refresh_notch(self) -> None:
         if self._notch is not None:
             self._notch.refresh(public_results=self._public_notch_results())
+            if (self._clarification_token and not self._notch.choices_visible("clarification")
+                    and (self._command_center is None or not self._command_center.question_banner.isVisible())):
+                self._present_clarification(self._clarification_token, redisplay=True)
 
     def _update_playback_menu(self, media: Playback | None) -> None:
         controls = preference_enabled(self.window_settings.settings, CONTROLS)
@@ -499,6 +524,7 @@ class LumaWindow(QMainWindow):
     @Slot()
     def _notch_chat_started(self) -> None:
         self._web_offline.discard("chat")
+        self.feedback.play(Cue.ACCEPTED)
         self._begin_notch("chat", Status.UNDERSTANDING)
 
     @Slot(bool)
@@ -610,6 +636,18 @@ class LumaWindow(QMainWindow):
                 center.selected_text.status.setText("The shortcut is unavailable. Choose another chord, or paste a passage.")
 
     def _on_tool_requested(self, tool: str) -> None:
+        if self._closing:
+            return
+        if tool.startswith("clarification:"):
+            token = tool.split(":", 1)[1]
+            self._present_clarification(token)
+            worker = self.manager.voice_worker if self.sender() is self.manager else None
+            if worker is not None and worker.selection_context is None and token != worker.clarification_token:
+                QTimer.singleShot(460, self, lambda: self._listen_for_clarification(token))
+            return
+        if tool.startswith("clarification-clear:"):
+            self._clear_clarification(tool.split(":", 1)[1])
+            return
         if tool == "maintenance-desktop":
             self._organize_desktop()
             return
@@ -618,7 +656,9 @@ class LumaWindow(QMainWindow):
             from_voice = sender is self.manager
             worker = self.manager.voice_worker if from_voice else None
             spoken = from_voice and (worker is None or worker.audio is None)
-            trusted = spoken or (self._command_center is not None and sender is self._command_center)
+            trusted = spoken or (
+                self._command_center is not None and sender is self._command_center
+            ) or (self._clarification_worker is not None and sender is self._clarification_worker)
             self._propose_event(tool.removeprefix("calendar-add:"), spoken=spoken, trusted=trusted)
             return
         if tool.startswith("calendar-answer:"):
@@ -651,6 +691,118 @@ class LumaWindow(QMainWindow):
                 center.present(activate=False)
 
     @Slot(str)
+    def _present_clarification(self, token: str, *, redisplay: bool = False) -> None:
+        pending = clarifications.current()
+        if pending is None or pending.token != token:
+            return
+        if self._clarification_token and self._clarification_token != token:
+            self._clear_clarification(self._clarification_token)
+        self._clarification_token = token
+        self._asked_at = monotonic()
+        shown = self._notch is not None and self._notch.ask(
+            "clarification", ResultCard(pending.question, pending.detail), pending.actions,
+        )
+        center = self._command_center if shown else self._ensure_command_center()
+        if center is not None:
+            center.show_clarification(pending, self._choose_clarification)
+            if not shown:
+                center.select(center.chat)
+                center.present(activate=False)
+        if not redisplay:
+            self.feedback.play(Cue.ATTENTION)
+            delay = max(1, round((pending.expires - monotonic()) * 1000) + 1)
+            QTimer.singleShot(delay, self, lambda: self._expire_clarification(token))
+
+    def _listen_for_clarification(self, token: str) -> None:
+        current = clarifications.current()
+        if self._closing or current is None or current.token != token:
+            return
+
+        def accept(transcript: str) -> bool:
+            current = clarifications.current()
+            return bool(current is not None and current.token == token and (
+                normalize(transcript) in CANCEL or current.answer(transcript) is not None
+            ))
+
+        self.manager.listen_for_answer(accept, clarification_token=token)
+
+    def _expire_clarification(self, token: str) -> None:
+        if clarifications.current() is None:
+            self._clear_clarification(token)
+
+    def _clear_clarification(self, token: str) -> None:
+        if token != self._clarification_token:
+            return
+        self._clarification_token = ""
+        self.manager.stop_answer(token)
+        if self._time_picker is not None:
+            self._time_picker.reject()
+        self._finish_notch("clarification")
+        if self._command_center is not None:
+            self._command_center.show_clarification(None, self._choose_clarification)
+
+    def _choose_clarification(self, token: str, action: str) -> None:
+        pending = clarifications.current()
+        if self._closing or pending is None or pending.token != token or self._clarification_worker is not None:
+            return
+        edit = next((choice.editor for choice in pending.choices if choice.label == action), "")
+        if edit in {"file", "folder"}:
+            if edit == "file":
+                selected, _ = QFileDialog.getOpenFileName(self, action)
+            else:
+                selected = QFileDialog.getExistingDirectory(self, action)
+            if selected:
+                self._choose_clarification(token, selected)
+            return
+        if edit == "time":
+            if self._time_picker is not None:
+                self._time_picker.raise_()
+                return
+            editor = QDialog(self)
+            editor.setWindowTitle(action)
+            editor.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            form = QVBoxLayout(editor)
+            clock = QTimeEdit(editor)
+            clock.setAccessibleName(action)
+            clock.setDisplayFormat("HH:mm")
+            form.addWidget(clock)
+            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+            buttons.accepted.connect(editor.accept)
+            buttons.rejected.connect(editor.reject)
+            form.addWidget(buttons)
+
+            def done(result: int) -> None:
+                self._time_picker = None
+                if result == QDialog.DialogCode.Accepted:
+                    self._choose_clarification(token, clock.time().toString("HH:mm"))
+
+            editor.finished.connect(done)
+            self._time_picker = editor
+            editor.open()
+            return
+
+        worker = LocalChatWorker(action, (), self, clarification_token=token)
+        self._clarification_worker = worker
+        worker.tool_requested.connect(self._on_tool_requested)
+        worker.answer_ready.connect(self._clarification_result)
+        worker.failed.connect(self._on_voice_error)
+        worker.finished.connect(self._clarification_finished)
+        worker.start()
+
+    @Slot(str)
+    def _clarification_result(self, result: str) -> None:
+        if not self._closing:
+            self._display_result(result)
+            if result == "Request cancelled.":
+                self.feedback.play(Cue.CANCELLED)
+
+    @Slot()
+    def _clarification_finished(self) -> None:
+        worker, self._clarification_worker = self._clarification_worker, None
+        if worker is not None:
+            worker.deleteLater()
+        self._on_center_job_finished()
+
     def _start_desktop_action(self, tool: str, *, voice: bool = False) -> None:
         from luma.gui.desktop_job import DesktopJob
 
@@ -847,7 +999,12 @@ class LumaWindow(QMainWindow):
 
     @Slot(str, str)
     def _island_action(self, source: str, action: str) -> None:
-        if source != "approval" or self._closing:
+        if self._closing:
+            return
+        if source == "clarification":
+            self._choose_clarification(self._clarification_token, action)
+            return
+        if source != "approval":
             return
         self.feedback.haptic_click()
         if self._question_owner == "event":
@@ -860,6 +1017,7 @@ class LumaWindow(QMainWindow):
             return
         if action == "Approve":
             if organizer.approve():
+                self.feedback.play(Cue.APPROVED)
                 self._begin_notch("desktop", Status.ORGANIZING_FILES)
             else:
                 self._display_result("That plan expired. Ask Luma to organize your Desktop again.")
@@ -871,6 +1029,7 @@ class LumaWindow(QMainWindow):
             if organizer.undo():
                 self._begin_notch("desktop", Status.ORGANIZING_FILES)
         elif action == "Cancel":
+            self.feedback.play(Cue.CANCELLED)
             organizer.discard()
             self._display_result("Okay. Nothing on your Desktop moved.")
 
@@ -969,7 +1128,10 @@ class LumaWindow(QMainWindow):
             return
         if action in ("Add", "Eintragen"):
             german = writer.pending.draft.german if writer.pending is not None else False
+            reviewed = writer.pending is not None and not writer.pending.direct
             if writer.approve():
+                if reviewed:
+                    self.feedback.play(Cue.APPROVED)
                 self._begin_notch("calendar", Status.ADDING_EVENT)
             else:
                 self._display_result("Diese Anfrage ist abgelaufen. Sag es bitte noch einmal." if german
@@ -1091,11 +1253,28 @@ class LumaWindow(QMainWindow):
             self.reply.hide()
             center.show_screen("extract")
 
+    def _show_update_when_idle(self) -> None:
+        if self._closing or not self.updates.setting("notify"):
+            return
+        center_busy = self._command_center is not None and self._command_center.busy
+        if (center_busy or self.manager.voice_worker is not None or self._clarification_token or self._event_question
+                or self._desktop_worker is not None or self.orb.state is not OrbState.IDLE
+                or self._notch is not None and self._notch.has_active_task):
+            self._update_notice_timer.start(4000)
+            return
+        version = self.updates.take_notice()
+        if version:
+            message = f"Luma {version} is available in Settings."
+            self.feedback.play(Cue.UPDATE)
+            self._display_result(message)
+            self._finish_notch("update", Status.READY, card=ResultCard("Luma update available", (version,)))
+
     def _start_services(self):
         if self._closing:
             return
         self._configure_notch()
         self.feedback.play(Cue.STARTUP)
+        self.updates.start()
         if needs_setup(self.index_manager.db_path):
             self._show_setup()
         if not self._closing:
@@ -1359,8 +1538,11 @@ class LumaWindow(QMainWindow):
         self.window_settings.save_always_on_top(enabled)
 
     def _on_wake_detected(self) -> None:
-        self.feedback.stop()
-        self.feedback.play(Cue.WAKE)
+        if self.manager.wake_cue_allowed():
+            self.feedback.stop()
+            self.feedback.play(Cue.WAKE, load_timeout=60)
+        else:
+            self.feedback.haptic(Cue.WAKE)
         self._finish_notch("voice", Status.WAKE)
 
     def _on_listening_started(self) -> None:
@@ -1372,8 +1554,7 @@ class LumaWindow(QMainWindow):
         self._dismiss_response()
         self.orb.set_state(OrbState.LISTENING)
         self._begin_notch("voice", Status.LISTENING)
-        self.feedback.capture_active(True)
-        self.feedback.play(Cue.LISTENING)
+        self.feedback.capture_active(True, keep_wake=self.manager.wake_cue_allowed())
         if self._command_center is not None and self._command_center.isVisible():
             self._command_center.show_status("Listening…")
 
@@ -1399,6 +1580,7 @@ class LumaWindow(QMainWindow):
         self.show_status("Transcribing...")
 
     def _on_transcript_ready(self, _transcript: str) -> None:
+        self.feedback.play(Cue.ACCEPTED)
         self._begin_notch("voice", Status.UNDERSTANDING)
         self.show_status("Processing command...")
 
@@ -1431,6 +1613,7 @@ class LumaWindow(QMainWindow):
             return
         self._return_to_idle()
         self._finish_notch("voice", Status.CANCELLED)
+        self.feedback.play(Cue.CANCELLED)
         if self._file_dialog is not None:
             self._file_dialog.listen.setEnabled(True)
             self._file_dialog.status.setText("Voice cancelled.")
@@ -1439,7 +1622,6 @@ class LumaWindow(QMainWindow):
 
     def _display_result(self, result: str, *, citation: Citation | None = None,
                         action: tuple[str, Callable[[], None]] | None = None) -> None:
-        self.feedback.capture_active(False)
         self._last_response = result
         self._last_citation = citation
         self.context_menu.set_result_available(True)
@@ -1548,7 +1730,7 @@ class LumaWindow(QMainWindow):
     def _stop_model_operations(self) -> bool:
         dialogs = [
             widget for widget in QApplication.allWidgets()
-            if isinstance(widget, ModelSetupDialog) and widget.worker is not None
+            if isinstance(widget, ModelSetupDialog) and widget.busy
         ]
         if not dialogs:
             return True
@@ -1570,6 +1752,13 @@ class LumaWindow(QMainWindow):
         self._shutdown_deadline.start()
         self._shutdown_poll.start()
         self._close_notch()
+        self._update_notice_timer.stop()
+        self.updates.shutdown()
+        clarifications.clear()
+        if self._clarification_token:
+            self._clear_clarification(self._clarification_token)
+        if self._clarification_worker is not None:
+            self._clarification_worker.requestInterruption()
         self._cancel_desktop_action()
         if self._organizer is not None:
             self._organizer.cancel()
@@ -1618,6 +1807,8 @@ class LumaWindow(QMainWindow):
             (self.file_worker is not None, "opening a file"), (self.automations.busy, "scheduled workflow"),
             (self._selection_worker is not None, "selected text"), (self._desktop_worker is not None, "desktop action"),
             (self.feedback.shutting_down, "shutdown sound"),
+            (self.updates.worker is not None, "checking or downloading an update"),
+            (self._clarification_worker is not None, "clarification reply"),
             (self._command_center is not None and self._command_center.busy, "panel task"),
         ):
             if busy:

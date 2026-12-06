@@ -23,9 +23,11 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from luma.ai.custom_models import CustomModelError, activate
 from luma.ai.model_catalog import BALANCED, PROFILES
 from luma.ai.model_storage import change_chat_storage, remove_chat_download
 from luma.ai.profile_settings import CONTEXT_KEY, CONTEXT_OPTIONS, PROFILE_KEY
+from luma.gui.custom_model_settings import CustomModelSettings
 from luma.gui.display_options import system_display_options, watch_display_options
 from luma.gui.orb_reply import is_dark
 from luma.gui.panel_style import PANEL_CORNER_RADIUS, PanelColors
@@ -114,7 +116,7 @@ class ModelSetupDialog(QDialog):
         self.profile_note.setWordWrap(True)
         layout.addWidget(self.profile_note)
         self._refresh_context(reset=False)
-        self.profile.currentTextChanged.connect(self._change_profile)
+        self.profile.textActivated.connect(self._change_profile)
         self.context.currentIndexChanged.connect(self._change_context)
 
         links = QLabel(
@@ -144,6 +146,10 @@ class ModelSetupDialog(QDialog):
         self.remove_button.clicked.connect(self._remove_model)
         storage_row.addWidget(self.remove_button)
         layout.addLayout(storage_row)
+
+        self.custom = CustomModelSettings(self.settings, self)
+        self.custom.busy_changed.connect(self._custom_busy)
+        layout.addWidget(self.custom)
 
         self.status = QLabel()
         self.status.setWordWrap(True)
@@ -226,6 +232,12 @@ class ModelSetupDialog(QDialog):
         self.profile_note.setText("Larger context windows use more memory.")
 
     def _change_profile(self, profile: str) -> None:
+        try:
+            activate(self.settings, None)
+        except CustomModelError as error:
+            self.status.setText(str(error))
+            return
+        self.custom.refresh()
         self.settings.setValue(PROFILE_KEY, profile)
         self._refresh_context(reset=True)
         self._change_context(self.context.currentIndex())
@@ -233,7 +245,18 @@ class ModelSetupDialog(QDialog):
     def _change_context(self, _index: int) -> None:
         self.settings.setValue(CONTEXT_KEY, self.context.currentData())
 
+    @property
+    def busy(self) -> bool:
+        return self.worker is not None or self.custom.worker is not None
+
+    def _custom_busy(self, busy: bool) -> None:
+        self.profile.setEnabled(not busy)
+        self.context.setEnabled(not busy)
+        self.cancel_button.setEnabled(busy)
+        self.refresh()
+
     def cancel_download(self):
+        self.custom.cancel()
         if self.worker is not None:
             self.worker.requestInterruption()
             self.status.setText("Cancelling after the current network operation…")
@@ -241,9 +264,10 @@ class ModelSetupDialog(QDialog):
     def refresh(self) -> None:
         cache = model_cache_directory(chat=True)
         self.storage.setText(f"Chat model storage\n{cache}")
-        self.storage_button.setEnabled(self.worker is None)
-        self.default_storage.setEnabled(self.worker is None and cache != model_cache_directory())
-        self.remove_button.setEnabled(self.worker is None)
+        self.storage_button.setEnabled(not self.busy)
+        self.default_storage.setEnabled(not self.busy and cache != model_cache_directory())
+        self.remove_button.setEnabled(not self.busy)
+        self.custom.lock(self.worker is not None)
         for name, button in self.buttons:
             try:
                 path = (
@@ -259,7 +283,7 @@ class ModelSetupDialog(QDialog):
             except FileNotFoundError:
                 button.setText(f"Install · {self.model_labels[name]}")
                 button.setToolTip("")
-                button.setEnabled(self.worker is None)
+                button.setEnabled(not self.busy)
 
     def _choose_storage(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Choose a parent folder for Luma's chat models")
@@ -348,11 +372,11 @@ class ModelSetupDialog(QDialog):
         self.refresh()
 
     def reject(self) -> None:
-        if self.worker is None:
+        if not self.busy:
             super().reject()
 
     def closeEvent(self, event) -> None:
-        if self.worker is not None:
+        if self.busy:
             event.ignore()
         else:
             super().closeEvent(event)

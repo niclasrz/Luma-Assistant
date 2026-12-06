@@ -29,6 +29,10 @@ if __name__ == "__main__":
             report = {"desktop_smoke_exception": traceback.format_exc()}
             Path(sys.argv[2]).write_text(json.dumps(report, indent=2), encoding="utf-8")
             raise SystemExit(1) from None
+    elif len(sys.argv) == 3 and sys.argv[1] == "--v2-smoke":
+        from v2_smoke import v2_smoke
+
+        v2_smoke(sys.argv[2])
     elif len(sys.argv) == 3 and sys.argv[1] == "--files-smoke":
         from files_smoke import files_smoke
         files_smoke(sys.argv[2])

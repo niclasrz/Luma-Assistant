@@ -4,7 +4,9 @@ from enum import Enum
 
 
 class Intent(Enum):
+    CLARIFY = "clarify"
     OPEN_FILE = "open_file"
+    MOVE_FILE = "move_file"
     OPEN_CONVERTER = "open_converter"
     CONVERT = "convert"
     OPEN_CALENDAR = "open_calendar"

@@ -49,12 +49,13 @@ from PySide6.QtWidgets import (
 from luma.audio.speech_to_text import TRANSCRIPTION_LANGUAGE_KEY
 from luma.converter.detect import CATEGORY_NAMES, Category, UnsupportedFile, detect
 from luma.converter.images import ClipboardImage
+from luma.core.clarification import PendingRequest
 from luma.gui.automations import AutomationManager
 from luma.gui.calendar_panel import CalendarPanel
 from luma.gui.chat_panel import ChatPanel
 from luma.gui.converter import ImageConverterPanel
 from luma.gui.display_options import system_display_options, watch_display_options
-from luma.gui.feedback import Cue, InteractionFeedback
+from luma.gui.feedback import CUE_LABELS, Cue, InteractionFeedback
 from luma.gui.files_panel import FilesPanel
 from luma.gui.media_converter import MediaConverterPanel
 from luma.gui.model_setup import ModelSetupDialog
@@ -79,6 +80,7 @@ from luma.gui.status_pill import (
     island_enabled,
     island_without_notch,
 )
+from luma.gui.update_settings import Updates, add_update_settings
 from luma.knowledge import Citation
 from luma.maintenance import COMMANDS
 from luma.memory.personal import PersonalMemory
@@ -162,6 +164,7 @@ class CommandCenter(QMainWindow):
         self, parent: QWidget | None = None, *, automations: AutomationManager | None = None,
         configure_folders: Callable[[], None] | None = None, anchor: QWidget | None = None,
         feedback: InteractionFeedback | None = None,
+        updates: Updates | None = None,
     ) -> None:
         windows_flags = None
         if QGuiApplication.platformName() == "windows":
@@ -177,6 +180,7 @@ class CommandCenter(QMainWindow):
         self.panel_shortcut: QComboBox | None = None
         self.panel_shortcut_status: QLabel | None = None
         self.feedback = feedback
+        self.updates = updates
         self.anchor = anchor
         self._layout_screen: QScreen | None = None
         self._focus_before: QWidget | None = None
@@ -230,6 +234,19 @@ class CommandCenter(QMainWindow):
         self._status_callback: Callable[[], None] | None = None
         status_row.addWidget(self.status_action)
         outer.addLayout(status_row)
+
+        self.question_banner = QWidget(self.surface)
+        question_layout = QVBoxLayout(self.question_banner)
+        question_layout.setContentsMargins(0, 0, 0, 0)
+        question_layout.setSpacing(4)
+        self.question_prompt = QLabel()
+        self.question_prompt.setTextFormat(Qt.TextFormat.PlainText)
+        self.question_prompt.setWordWrap(True)
+        question_layout.addWidget(self.question_prompt)
+        self.question_buttons = QHBoxLayout()
+        question_layout.addLayout(self.question_buttons)
+        self.question_banner.hide()
+        outer.addWidget(self.question_banner)
 
         self.pages = QStackedWidget()
         self.pages.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
@@ -442,6 +459,32 @@ class CommandCenter(QMainWindow):
         self.status_action.setText(label)
         self.status_action.setVisible(self._status_callback is not None)
 
+    def show_clarification(
+        self, pending: PendingRequest | None, choose: Callable[[str, str], None],
+    ) -> None:
+        while self.question_buttons.count():
+            item = self.question_buttons.takeAt(0)
+            button = item.widget() if item is not None else None
+            if button is not None:
+                button.hide()
+                button.deleteLater()
+        self.question_banner.setVisible(pending is not None)
+        if pending is None:
+            self._refit_clarification()
+            return
+        self.question_prompt.setText("\n".join((pending.question, *pending.detail)))
+        for label in pending.actions:
+            option = QPushButton(label, self.question_banner)
+            option.clicked.connect(lambda _checked=False, action=label, token=pending.token: choose(token, action))
+            self.question_buttons.addWidget(option)
+            option.show()
+        self.question_buttons.addStretch()
+        self._refit_clarification()
+
+    def _refit_clarification(self) -> None:
+        if self.isVisible() and self.pages.currentWidget() is self.chat:
+            self.reposition()
+
     def show_result(self, response: str, *, recoverable: bool, citation: Citation | None = None) -> None:
         self.select(self.chat)
         self.show_status("")
@@ -636,7 +679,14 @@ class CommandCenter(QMainWindow):
             self.panel_shortcut_status.setWordWrap(True)
             self.panel_shortcut_status.hide()
             form.addRow(self.panel_shortcut_status)
-        layout.addLayout(form)
+        if self.updates is not None:
+            updates_form = QFormLayout()
+            add_update_settings(updates_form, self.updates, page)
+            layout.addLayout(form)
+            layout.addSpacing(14)
+            layout.addLayout(updates_form)
+        else:
+            layout.addLayout(form)
         layout.addStretch()
         return page
 
@@ -752,28 +802,82 @@ class CommandCenter(QMainWindow):
             feedback.settings.setValue(f"feedback/{key}", value)
             feedback.settings_changed()
 
+        options = {}
         for key, label, default in (
             ("sounds", "Interaction sounds", True), ("quiet", "Quiet mode (mute sounds)", False),
-            ("mic_cues", "Wake and listening sounds", False), ("haptics", "Trackpad haptics", True),
+            ("haptics", "Trackpad haptics", True),
         ):
             option = QCheckBox(label)
             option.setChecked(feedback.enabled(key, default))
             option.toggled.connect(lambda checked, setting=key: save(setting, checked))
             if key == "haptics":
                 option.setEnabled(QGuiApplication.platformName() == "cocoa")
-                option.setToolTip("Distinct taps for listening, answers, finished tasks and errors, felt on a Force "
-                                  "Touch trackpad. Quiet mode keeps them.")
+            options[key] = (option, default)
             form.addRow(option)
+
         volume = QSlider(Qt.Orientation.Horizontal)
         volume.setAccessibleName("Interaction sound volume")
         volume.setRange(0, 100)
         volume.setValue(feedback.volume)
         volume.valueChanged.connect(lambda level: save("volume", level))
         form.addRow("Sound volume", volume)
-        preview = QToolButton()
-        preview.setText("Preview")
-        preview.clicked.connect(lambda: feedback.play(Cue.RESPONSE))
-        form.addRow(preview)
+
+        events = QComboBox()
+        events.setAccessibleName("Sound event")
+        for cue, label in CUE_LABELS.items():
+            events.addItem(label, cue.value)
+        enabled = QCheckBox("Enabled")
+        preview = QPushButton("Preview")
+        message = QLabel()
+        message.setWordWrap(True)
+        message.setVisible(False)
+
+        def selected() -> Cue:
+            return Cue(events.currentData())
+
+        def show_message(text: str) -> None:
+            message.setText(text)
+            message.setVisible(bool(text))
+
+        def refresh_event() -> None:
+            blocked = enabled.blockSignals(True)
+            enabled.setChecked(feedback.cue_enabled(selected()))
+            enabled.blockSignals(blocked)
+
+        def refresh_preview(cue: Cue | None) -> None:
+            preview.setText("Stop" if cue is selected() else "Preview")
+
+        def change_event(_index: int) -> None:
+            feedback.stop()
+            show_message("")
+            refresh_event()
+
+        def restore() -> None:
+            feedback.restore_sound_defaults()
+            for key, (box, default) in options.items():
+                blocked = box.blockSignals(True)
+                box.setChecked(feedback.enabled(key, default))
+                box.blockSignals(blocked)
+            blocked = volume.blockSignals(True)
+            volume.setValue(feedback.volume)
+            volume.blockSignals(blocked)
+            refresh_event()
+
+        events.currentIndexChanged.connect(change_event)
+        enabled.toggled.connect(lambda checked: save(f"events/{selected().value}", checked))
+        preview.clicked.connect(lambda: (show_message(""), feedback.preview(selected())))
+        feedback.preview_changed.connect(refresh_preview)
+        feedback.preview_message.connect(show_message)
+        actions = QHBoxLayout()
+        actions.addWidget(events, 1)
+        actions.addWidget(enabled)
+        actions.addWidget(preview)
+        form.addRow("Sound event", actions)
+        form.addRow(message)
+        reset = QPushButton("Restore default sounds")
+        reset.clicked.connect(restore)
+        form.addRow(reset)
+        refresh_event()
 
     def _install_shortcuts(self) -> None:
         QShortcut(QKeySequence(QKeySequence.StandardKey.Find), self).activated.connect(
@@ -874,7 +978,7 @@ class CommandCenter(QMainWindow):
         elif tool.startswith("files:"):
             self.select(self.files)
             self.files.search_for(tool.removeprefix("files:"))
-        elif tool in ("index-setup", "index-updated") or tool.startswith(("calendar-add:", "calendar-answer:")):
+        elif tool in ("index-setup", "index-updated") or tool.startswith(("calendar-add:", "calendar-answer:", "clarification:", "clarification-clear:")):
             # The main window owns the island, so approvals and index changes go through it.
             self.index_tool_requested.emit(tool)
         elif tool.startswith("convert:"):

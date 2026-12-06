@@ -199,6 +199,14 @@ def local_chat_reply(
                 f"[{number}] {item.title} · {item.site}" for number, item in enumerate(web, 1)
             )
         return "The previous answer has no verified source attached."
+    if backend is None and config is None:
+        from luma.ai.custom_models import active
+        from luma.paths import application_settings
+
+        if active(application_settings()) is not None:
+            online = False
+    elif config is not None and config.local_path is not None:
+        online = False
     plan = plan_lookup(question)
     if plan.need is Need.SECRET and online:
         return _SECRET[plan.language]

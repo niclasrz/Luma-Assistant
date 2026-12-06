@@ -2,21 +2,19 @@
 
 from __future__ import annotations
 
-import math
-import sys
+import logging
 import time
-import wave
-from array import array
 from enum import StrEnum
 from importlib import import_module
-from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QObject, QSettings, QTemporaryDir, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, QSettings, QTimer, QUrl, Signal
 from PySide6.QtGui import QGuiApplication
 
+from luma.paths import resource_path
+
 if TYPE_CHECKING:
-    from PySide6.QtMultimedia import QSoundEffect
+    from PySide6.QtMultimedia import QMediaDevices, QSoundEffect
 
 
 class Cue(StrEnum):
@@ -30,25 +28,20 @@ class Cue(StrEnum):
     ATTENTION = "attention"
 
 
-# Each cue is a few soft, bell-like notes: (pitch in Hz, start and length in seconds).
-# Good news rises, finished tasks climb a major triad, errors fall gently.
-_NOTES: dict[Cue, tuple[tuple[float, float, float], ...]] = {
-    Cue.STARTUP: ((523.25, 0.0, 0.12), (783.99, 0.07, 0.16)),
-    Cue.SHUTDOWN: ((783.99, 0.0, 0.12), (523.25, 0.07, 0.16)),
-    Cue.WAKE: ((1318.51, 0.0, 0.07),),
-    Cue.LISTENING: ((880.0, 0.0, 0.045),),
-    Cue.RESPONSE: ((1046.5, 0.0, 0.11), (1318.51, 0.06, 0.15)),
-    Cue.TASK: ((1046.5, 0.0, 0.09), (1318.51, 0.05, 0.09), (1567.98, 0.10, 0.14)),
-    Cue.ERROR: ((440.0, 0.0, 0.12), (349.23, 0.08, 0.16)),
-    Cue.ATTENTION: ((987.77, 0.0, 0.08), (987.77, 0.11, 0.10)),
-}
-_PEAK = 3_000
-_ATTACK = 0.004
-_RELEASE = 0.012
+    ACCEPTED = "accepted"
+    APPROVED = "approved"
+    CANCELLED = "cancelled"
+    UPDATE = "update"
 
-# Trackpad patterns as (AppKit pattern, delay in ms). Each event has its own rhythm, so it can
-# be told apart by touch alone: one tap to listen, a light double for an answer, a rising
-# triple when a task is done, two slow taps for an error.
+
+CUE_LABELS = {
+    Cue.STARTUP: "Startup", Cue.SHUTDOWN: "Quit", Cue.WAKE: "Wake word",
+    Cue.LISTENING: "Listening", Cue.ACCEPTED: "Request accepted", Cue.RESPONSE: "Answer ready",
+    Cue.ATTENTION: "Clarification", Cue.TASK: "Task completed", Cue.APPROVED: "Action approved",
+    Cue.CANCELLED: "Cancellation", Cue.ERROR: "Error", Cue.UPDATE: "Update available",
+}
+
+
 _GENERIC, _ALIGNMENT, _LEVEL = "generic", "alignment", "level"
 _HAPTICS: dict[Cue, tuple[tuple[str, int], ...]] = {
     Cue.STARTUP: ((_ALIGNMENT, 0), (_LEVEL, 110)),
@@ -59,52 +52,31 @@ _HAPTICS: dict[Cue, tuple[tuple[str, int], ...]] = {
     Cue.TASK: ((_LEVEL, 0), (_LEVEL, 80), (_ALIGNMENT, 170)),
     Cue.ERROR: ((_GENERIC, 0), (_GENERIC, 240)),
     Cue.ATTENTION: ((_ALIGNMENT, 0), (_ALIGNMENT, 140)),
+    Cue.ACCEPTED: ((_LEVEL, 0), (_LEVEL, 55)),
+    Cue.APPROVED: ((_ALIGNMENT, 0), (_LEVEL, 80)),
+    Cue.CANCELLED: ((_LEVEL, 0), (_GENERIC, 85)),
+    Cue.UPDATE: ((_LEVEL, 0), (_ALIGNMENT, 140), (_LEVEL, 240)),
 }
-
-
-def _note_envelope(position: float, length: float) -> float:
-    """A quick attack, a bell-like decay and a short fade that ends exactly at silence."""
-    if position <= 0 or position >= length:
-        return 0.0
-    attack = min(1.0, position / _ATTACK)
-    release = min(1.0, (length - position) / _RELEASE)
-    return attack * math.exp(-4.0 * position / length) * math.sin(math.pi / 2 * release)
-
-
-def write_tone(path: Path, cue: Cue) -> None:
-    notes = _NOTES[cue]
-    sample_rate = 24_000
-    count = round(max(start + length for _, start, length in notes) * sample_rate) + 1
-    mixed = [0.0] * count
-    for pitch, start, length in notes:
-        first = round(start * sample_rate)
-        for index in range(first, min(count, first + round(length * sample_rate) + 1)):
-            position = (index - first) / sample_rate
-            phase = math.tau * pitch * position
-            mixed[index] += _note_envelope(position, length) * (
-                math.sin(phase) + 0.22 * math.sin(2 * phase) + 0.06 * math.sin(3 * phase))
-    loudest = max(abs(value) for value in mixed) or 1.0
-    samples = array("h", (round(_PEAK * value / loudest) for value in mixed))
-    samples[0] = samples[-1] = 0
-    if sys.byteorder == "big":
-        samples.byteswap()
-    with wave.open(str(path), "wb") as output:
-        output.setparams((1, 2, sample_rate, count, "NONE", "not compressed"))
-        output.writeframes(samples.tobytes())
 
 
 class InteractionFeedback(QObject):
     shutdown_finished = Signal()
     preferences_changed = Signal()
+    preview_changed = Signal(object)
+    preview_message = Signal(str)
 
     def __init__(self, settings: QSettings, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.settings = settings
         self._sound: QSoundEffect | None = None
-        self._files: QTemporaryDir | None = None
+        self._devices: QMediaDevices | None = None
+        self._preview: Cue | None = None
+        self._current: Cue | None = None
+        self._load_timeout = QTimer(self)
+        self._load_timeout.setSingleShot(True)
+        self._load_timeout.timeout.connect(self._load_failed)
         self._pending: Cue | None = None
         self._pending_until = 0.0
-        self._last_played = 0.0
         self._last_haptic = 0.0
         self._capturing = False
         self._shutdown = QTimer(self)
@@ -123,11 +95,14 @@ class InteractionFeedback(QObject):
     def shutting_down(self) -> bool:
         return self._shutdown.isActive()
 
-    def _allows_sound(self, cue: Cue) -> bool:
-        mic_cue = cue in (Cue.WAKE, Cue.LISTENING)
+    def cue_enabled(self, cue: Cue) -> bool:
+        default = self.enabled("mic_cues") if cue in (Cue.WAKE, Cue.LISTENING) else True
+        return self.enabled(f"events/{cue.value}", default)
+
+    def _allows_sound(self, cue: Cue, *, preview: bool = False) -> bool:
         return (
             self.enabled("sounds", True) and not self.enabled("quiet") and self.volume > 0
-            and (mic_cue or not self._capturing) and (not mic_cue or self.enabled("mic_cues"))
+            and not self._capturing and (preview or self.cue_enabled(cue))
         )
 
     def _create_player(self) -> QSoundEffect | None:
@@ -136,46 +111,59 @@ class InteractionFeedback(QObject):
         try:
             from PySide6.QtMultimedia import QMediaDevices, QSoundEffect
         except ImportError:
+            logging.getLogger(__name__).warning("Qt audio is unavailable", exc_info=True)
             return None
-        if QMediaDevices.defaultAudioOutput().isNull():
+        if self._devices is None:
+            self._devices = QMediaDevices(self)
+            self._devices.audioOutputsChanged.connect(self._output_changed)
+        device = QMediaDevices.defaultAudioOutput()
+        if device.isNull():
             return None
-        sound = QSoundEffect(self)
+        sound = QSoundEffect(device, self)
         sound.statusChanged.connect(self._play_pending)
+        sound.playingChanged.connect(self._playing_changed)
         return sound
 
-    def play(self, cue: Cue) -> bool:
-        """Give the cue's haptic pattern and, where sounds are allowed, its tone."""
+    def play(self, cue: Cue, *, load_timeout: int = 1800) -> bool:
         self.haptic(cue)
-        return self._play_sound(cue)
+        return False if self._preview is not None else self._play_sound(cue, load_timeout=load_timeout)
 
-    def _play_sound(self, cue: Cue) -> bool:
-        if self.shutting_down or not self._allows_sound(cue):
-            return False
-        now = time.monotonic()
-        if self._pending is not None and now > self._pending_until:
-            self._pending = None
-        if cue is not Cue.SHUTDOWN and (self._pending is not None or now - self._last_played < 0.16):
+    def preview(self, cue: Cue) -> None:
+        if self._preview is cue:
+            self.stop()
+            return
+        self.stop()
+        if not self._allows_sound(cue, preview=True):
+            self.preview_message.emit("Sound is muted or the microphone is recording.")
+            return
+        self._preview = cue
+        if self._play_sound(cue, preview=True):
+            if self._preview is cue:
+                self.preview_changed.emit(cue)
+        else:
+            self._end_preview()
+            self.preview_message.emit("The sound could not play on the current output.")
+
+    def _play_sound(self, cue: Cue, *, preview: bool = False, load_timeout: int = 1800) -> bool:
+        if self.shutting_down or not self._allows_sound(cue, preview=preview):
             return False
         if self._sound is None:
             self._sound = self._create_player()
         sound = self._sound
-        if sound is None or sound.isPlaying():
+        if sound is None:
             return False
-        if self._files is None:
-            self._files = QTemporaryDir()
-            if not self._files.isValid():
-                self._files = None
-                return False
-        path = Path(self._files.filePath(f"{cue.value}.wav"))
-        try:
-            if not path.exists():
-                write_tone(path, cue)
-        except OSError:
+        if (self._pending is not None or sound.isPlaying()) and cue in (Cue.LISTENING, Cue.RESPONSE):
             return False
-        self._pending = cue
-        self._pending_until = now + 0.22
+        path = resource_path("assets", "sounds", f"{cue.value}.wav")
+        if not path.is_file():
+            logging.getLogger(__name__).warning("Packaged interaction sound missing: %s", cue.value)
+            return False
+        sound.stop()
+        self._current = self._pending = cue
         sound.setVolume(self.volume / 100)
         url = QUrl.fromLocalFile(str(path))
+        self._pending_until = time.monotonic() + load_timeout / 1000
+        self._load_timeout.start(load_timeout)
         if sound.source() != url:
             sound.setSource(url)
         self._play_pending()
@@ -183,30 +171,71 @@ class InteractionFeedback(QObject):
 
     def _play_pending(self) -> None:
         cue, sound = self._pending, self._sound
-        if cue is None or sound is None:
+        if cue is None or sound is None or sound.status() in (sound.Status.Null, sound.Status.Loading):
             return
-        if sound.status() == sound.Status.Loading:
+        if sound.status() == sound.Status.Error or time.monotonic() > self._pending_until:
+            self._load_failed()
             return
+        self._load_timeout.stop()
         self._pending = None
-        if sound.status() == sound.Status.Ready and time.monotonic() <= self._pending_until and self._allows_sound(cue):
-            self._last_played = time.monotonic()
+        if self._allows_sound(cue, preview=self._preview is cue) or (
+            cue is Cue.WAKE and self._capturing and self.sound_enabled(cue)
+        ):
             sound.play()
+
+    def _load_failed(self) -> None:
+        if self._pending is None:
+            return
+        logging.getLogger(__name__).warning("Interaction sound failed to load: %s", self._pending.value)
+        if self._preview is not None:
+            self.preview_message.emit("The sound could not load on the current output.")
+        self.stop()
+
+    def _playing_changed(self) -> None:
+        if self._sound is not None and not self._sound.isPlaying() and self._pending is None:
+            self._current = None
+            self._end_preview()
+
+    def _end_preview(self) -> None:
+        if self._preview is not None:
+            self._preview = None
+            self.preview_changed.emit(None)
 
     def settings_changed(self) -> None:
         self.preferences_changed.emit()
-        if self._sound is None:
-            return
-        self._sound.setVolume(self.volume / 100)
-        if not self._allows_sound(self._pending or Cue.RESPONSE):
+        if self._sound is not None:
+            self._sound.setVolume(self.volume / 100)
+            if self._current is not None and not self._allows_sound(self._current, preview=self._preview is not None):
+                self.stop()
+
+    def restore_sound_defaults(self) -> None:
+        for key in ("sounds", "quiet", "mic_cues", "volume", "events"):
+            self.settings.remove(f"feedback/{key}")
+        self.settings_changed()
+
+    def capture_active(self, active: bool, *, keep_wake: bool = False) -> None:
+        self._capturing = active
+        if active and (not keep_wake or self._current is not Cue.WAKE):
             self.stop()
 
-    def capture_active(self, active: bool) -> None:
-        self._capturing = active
+    def sound_enabled(self, cue: Cue) -> bool:
+        return self.enabled("sounds", True) and not self.enabled("quiet") and self.volume > 0 and self.cue_enabled(cue)
 
     def stop(self) -> None:
-        self._pending = None
+        self._load_timeout.stop()
+        self._pending = self._current = None
         if self._sound is not None:
             self._sound.stop()
+        self._end_preview()
+
+    def _output_changed(self) -> None:
+        self._discard_player()
+
+    def _discard_player(self) -> None:
+        self.stop()
+        if self._sound is not None:
+            self._sound.deleteLater()
+            self._sound = None
 
     def _allows_haptics(self) -> bool:
         # Haptics are silent, so Quiet mode keeps them, as a phone's silent switch does.
@@ -249,17 +278,10 @@ class InteractionFeedback(QObject):
         self.stop()
         self._capturing = False
         if self.play(Cue.SHUTDOWN):
-            self._shutdown.start(240)
+            self._shutdown.start(400)
         else:
             self._release()
 
     def _release(self) -> None:
-        self.stop()
-        if self._sound is not None:
-            self._sound.setSource(QUrl())
-            self._sound.deleteLater()
-            self._sound = None
-        if self._files is not None:
-            self._files.remove()
-            self._files = None
+        self._discard_player()
         self.shutdown_finished.emit()

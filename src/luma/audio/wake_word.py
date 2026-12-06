@@ -51,6 +51,7 @@ def listen_for_wake_word(
     stop_requested: Callable[[], bool] | None = None,
     capture: Callable[[np.ndarray], None] | None = None,
     detected: Callable[[], None] | None = None,
+    cue_guard_blocks: int = 0,
 ) -> bool:
     """Listen until the wake word is detected or listening is interrupted."""
 
@@ -79,6 +80,11 @@ def listen_for_wake_word(
                     if detected is not None:
                         detected()
                     if capture is not None:
+                        # An opted-in loudspeaker cue is outside the command recording.
+                        for _ in range(cue_guard_blocks):
+                            if stop_requested is not None and stop_requested():
+                                raise InterruptedError("Wake word listening interrupted.")
+                            audio_stream.read(block_size)
                         capture(record_from_stream(
                             audio_stream, block_size, sample_rate,
                             stop_requested=stop_requested, prebuffer=recent,

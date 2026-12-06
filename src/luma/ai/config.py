@@ -9,6 +9,7 @@ class AIConfig:
     backend: str
     model_name: str
     context_tokens: int = 4096
+    local_path: str | None = None
 
 
 DEFAULT_AI_CONFIG = AIConfig(

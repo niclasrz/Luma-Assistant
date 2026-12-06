@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Generator
 from contextlib import closing
+from pathlib import Path
 
 from luma.ai.backend import ChatMessage, LocalRuntimeUnavailableError
 from luma.ai.config import AIConfig
@@ -38,8 +39,15 @@ class GGUFBackend:
                     "This Windows build needs the optional local AI runtime to use chat. "
                     "See Windows local AI setup in the README."
                 ) from error
+            if self.config.local_path is not None:
+                from luma.ai.custom_models import check_resources
+
+                path = Path(self.config.local_path)
+                check_resources(path, "llama_cpp", self.config.context_tokens)
+            else:
+                path = installed_model(self.config.model_name)
             self.model = Llama(
-                model_path=str(installed_model(self.config.model_name)),
+                model_path=str(path),
                 n_ctx=self.config.context_tokens,
                 n_gpu_layers=0,
                 verbose=False,

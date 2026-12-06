@@ -1,5 +1,6 @@
 from collections.abc import Callable, Generator
 from contextlib import closing
+from pathlib import Path
 
 from mlx import core, nn  # pyright: ignore[reportMissingImports]
 from mlx_lm import load, stream_generate  # pyright: ignore[reportMissingImports]
@@ -30,10 +31,15 @@ class MLXBackend:
         if self.model is not None and self.tokenizer is not None:
             return
 
-        loaded = load(
-            str(installed_model(self.config.model_name)),
-            return_config=False,
-        )
+        if self.config.local_path is not None:
+            from luma.ai.custom_models import check_resources
+
+            path = Path(self.config.local_path)
+            check_resources(path, "mlx", self.config.context_tokens)
+            loaded = load(str(path), return_config=False, trust_remote_code=False,
+                          tokenizer_config={"local_files_only": True, "trust_remote_code": False})
+        else:
+            loaded = load(str(installed_model(self.config.model_name)), return_config=False)
 
         self.model = loaded[0]
         self.tokenizer = loaded[1]

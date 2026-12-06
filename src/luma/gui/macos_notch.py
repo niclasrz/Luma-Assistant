@@ -220,6 +220,7 @@ class MacNotch:
         self._panel = None
         self._material = None
         self._label = None
+        self._accents = ()
         self._detail = None
         self._dot = None
         self._buttons: list = []
@@ -366,7 +367,8 @@ class MacNotch:
             width = max(width, min(lines + 2 * _BODY_INSET + _TEXT_INSET, cap))
         row = _ACTIONS_ROW if indication.actions else 0
         if row:
-            width = max(width, 320)
+            actions_width = sum(max(55, caption_width(label) + 30) for label in indication.actions)
+            width = max(width, 320, actions_width + 2 * _BODY_INSET + 10)
         base = place_island(frame, visible, insets.top, left, right, content_width=width, **options)
         if base is None or not (detail or row):
             return base
@@ -435,6 +437,11 @@ class MacNotch:
     def _layout(self, indication: Indication, placement: Placement) -> None:
         assert self._label is not None and self._detail is not None and self._dot is not None
         body, width = placement.body_height, placement.frame.width
+        accents = (indication.expanded if indication.playback is not None
+                   else indication.presentation is not Presentation.COMPACT) and body >= 48
+        for view, left in zip(self._accents, (10.0, width - 11.5), strict=True):
+            view.setFrame_(AppKit.NSMakeRect(left, (body - 11) / 2, 1.5, 11))
+            view.setHidden_(not accents)
         if indication.playback is not None:
             for view in (self._label, self._detail, self._dot):
                 view.setHidden_(True)
@@ -493,7 +500,7 @@ class MacNotch:
                 button = LumaIslandButton.buttonWithTitle_target_action_(title, self._action_target, "pressed:")
                 button.setBezelStyle_(AppKit.NSBezelStylePush)
                 button.setControlSize_(AppKit.NSControlSizeSmall)
-                button.setFont_(AppKit.NSFont.systemFontOfSize_weight_(11.5, AppKit.NSFontWeightSemibold))
+                button.setFont_(_caption_font())
                 if index == 0:
                     # The first action is the one the question proposes.
                     button.setBezelColor_(AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(*_LUMA_BLUE, 1.0))
@@ -637,6 +644,17 @@ class MacNotch:
                 material.setState_(AppKit.NSVisualEffectStateActive)
         material.setAutoresizingMask_(sizing)
         body = placement.body_height
+        accents = []
+        for _ in range(2):
+            accent = AppKit.NSView.alloc().initWithFrame_(AppKit.NSZeroRect)
+            accent.setWantsLayer_(True)
+            tint = AppKit.NSColor.colorWithWhite_alpha_(1 if notched or dark else 0, 0.24 if opaque else 0.17)
+            accent.layer().setBackgroundColor_(tint.CGColor())
+            accent.layer().setCornerRadius_(0.75)
+            accent.setAccessibilityElement_(False)
+            content.addSubview_(accent)
+            accents.append(accent)
+        self._accents = tuple(accents)
         label = AppKit.NSTextField.labelWithString_("")
         label.setFont_(_caption_font())
         label.setTextColor_(AppKit.NSColor.whiteColor() if notched else AppKit.NSColor.labelColor())
@@ -706,6 +724,7 @@ class MacNotch:
             self._panel.close()
             self._panel.setContentView_(None)
             self._panel = self._material = self._label = self._detail = self._dot = None
+            self._accents = ()
         self._buttons, self._button_titles = [], ()
         self.on_action = None
         self.on_seek = self.on_suspend = None

@@ -44,9 +44,11 @@ from PySide6.QtWidgets import (
 from luma.ai.backend import LocalRuntimeUnavailableError
 from luma.ai.chat import local_chat_reply
 from luma.ai.context import ContextLimitError
+from luma.core.clarification import clarifications
 from luma.core.command import Intent
 from luma.core.controller import process_command
 from luma.core.presentation import ResultCard
+from luma.core.questions import reminder_message
 from luma.gui.model_setup import ModelSetupDialog
 from luma.gui.orb_reply import display_number
 from luma.gui.status_pill import activity_text
@@ -72,12 +74,13 @@ class LocalChatWorker(QThread):
 
     def __init__(
         self, question: str, history: tuple[Message, ...], parent: QWidget, *,
-        online: bool = False, notes: tuple[str, ...] = (),
+        online: bool = False, notes: tuple[str, ...] = (), clarification_token: str | None = None,
     ) -> None:
         super().__init__(parent)
         self.question = question
         self.history = history
         self.online = online
+        self.clarification_token = clarification_token
         self.notes = notes
         self.citation: Citation | None = None
         self.sources: tuple[Citation, ...] = ()
@@ -109,8 +112,10 @@ class LocalChatWorker(QThread):
 
         try:
             intent = route_command(self.question).intent
-            if intent in {Intent.OPEN_FILE, Intent.CALCULATE, Intent.WEATHER, Intent.INDEX_FILES, Intent.MARKET_QUOTE,
-                          Intent.AGENDA, Intent.ADD_EVENT, Intent.ANSWER_EVENT}:
+            if self.clarification_token is not None or intent in {
+                Intent.OPEN_FILE, Intent.CALCULATE, Intent.WEATHER, Intent.INDEX_FILES, Intent.MARKET_QUOTE,
+                Intent.AGENDA, Intent.ADD_EVENT, Intent.ANSWER_EVENT, Intent.CLARIFY, Intent.SEARCH_FILES,
+            } or intent is Intent.SCHEDULE and reminder_message(self.question) is not None:
                 if intent is Intent.WEATHER:
                     self.progress.emit("weather", 0)
                 elif intent in (Intent.AGENDA, Intent.ADD_EVENT):
@@ -125,11 +130,11 @@ class LocalChatWorker(QThread):
                 try:
                     answer = process_command(
                         self.question, source="chat" if intent in {Intent.WEATHER, Intent.OPEN_FILE} else "text",
-                        on_tool_opened=self.tool_requested.emit
-                        if intent in (Intent.INDEX_FILES, Intent.AGENDA, Intent.ADD_EVENT, Intent.ANSWER_EVENT) else None,
+                        on_tool_opened=self.tool_requested.emit,
                         stop_requested=self.isInterruptionRequested,
                         on_card=self._set_result_card, on_outcome=outcomes.append, on_source=self._set_citation,
-                        allow_direct_calendar=intent is Intent.ADD_EVENT,
+                        allow_direct_calendar=intent in (Intent.ADD_EVENT, Intent.CLARIFY)
+                        or self.clarification_token is not None, clarification_token=self.clarification_token,
                     )
                 except AmbiguousFiles as choice:
                     # Several plausible files: choose in the same picker that voice requests use.
@@ -145,6 +150,8 @@ class LocalChatWorker(QThread):
                 if intent is Intent.CALCULATE:
                     answer = answer.removeprefix("Result: ")
             else:
+                if discarded := clarifications.clear():
+                    self.tool_requested.emit(f"clarification-clear:{discarded}")
                 answer = local_chat_reply(
                     self.question, self.history, on_text=queue_text,
                     on_model_notice=self.model_notice.emit,
@@ -555,7 +562,9 @@ class ChatPanel(QWidget):
         self.response_started.emit()
         intent = route_command(text).intent
         outcomes: list[bool] = []
-        if intent is Intent.SCHEDULE:
+        if intent is Intent.SCHEDULE and reminder_message(text) is None:
+            if self.open_tool is not None and (discarded := clarifications.clear()):
+                self.open_tool(f"clarification-clear:{discarded}")
             result = process_command(text, confirm_schedule=self._confirm_schedule, on_outcome=outcomes.append)
             self.show_orb_result(result, recoverable=False, heading="Scheduled tasks")
             self.status.clear()
@@ -565,7 +574,7 @@ class ChatPanel(QWidget):
         if self.open_tool is not None and intent in (
             Intent.OPEN_CONVERTER, Intent.OPEN_CALENDAR, Intent.CLIPBOARD_HEIC,
             Intent.CLIPBOARD_SEARCH, Intent.CLIPBOARD_PAUSE, Intent.CLIPBOARD_RESUME, Intent.SCREEN, Intent.WINDOW,
-            Intent.DIAGNOSTICS, Intent.MAINTENANCE, Intent.SELECTED_SUMMARY, Intent.CONVERT, Intent.SEARCH_FILES,
+            Intent.DIAGNOSTICS, Intent.MAINTENANCE, Intent.SELECTED_SUMMARY, Intent.CONVERT,
         ):
             self.status.setText(process_command(
                 text, on_tool_opened=self.open_tool, on_outcome=outcomes.append,

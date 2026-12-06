@@ -9,6 +9,7 @@ identity = os.environ.get("LUMA_SIGNING_IDENTITY")
 datas = [
     (str(root / "src/luma/assets/luma_icon.png"), "luma/assets"),
     (str(root / "src/luma/assets/geist"), "luma/assets/geist"),
+    (str(root / "src/luma/assets/sounds"), "luma/assets/sounds"),
     (str(root / "src/luma/audio/keywords.txt"), "luma/audio"),
     (str(root / "scripts/release/THIRD_PARTY_NOTICES.md"), "."),
     (str(root / "LICENSE"), "."),
@@ -61,7 +62,7 @@ app = BUNDLE(
     bundle_identifier="com.niclasrz.lumaassistant",
     info_plist={
         "CFBundleName": "LumaAssistant", "CFBundleDisplayName": "Luma Assistant",
-        "CFBundleShortVersionString": "0.1.1", "CFBundleVersion": "2",
+        "CFBundleShortVersionString": "0.1.2", "CFBundleVersion": "3",
         "LSMinimumSystemVersion": "26.2", "NSHighResolutionCapable": True,
         "NSMicrophoneUsageDescription": "Luma records your voice when you use voice commands or enable wake-word listening.",
         "NSAppleEventsUsageDescription": "With Spotify connected, Luma can show and control your Spotify playback from the Dynamic Island.",

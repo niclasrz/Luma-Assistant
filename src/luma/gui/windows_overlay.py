@@ -57,6 +57,7 @@ class WindowsOverlay(PanelSurface):
         self.title = QLabel()
         self.detail = QLabel()
         self.detail.setWordWrap(True)
+        self.on_action: Callable[[str], None] | None = None
         self.on_playback_action: Callable[[str], None] | None = None
         self.on_seek: Callable[[float], None] | None = None
         self._interactive = False
@@ -71,6 +72,13 @@ class WindowsOverlay(PanelSurface):
         for label in (self.title, self.detail):
             label.setTextFormat(Qt.TextFormat.PlainText)
             layout.addWidget(label)
+        self.decisions = QWidget()
+        self.decisions.hide()
+        self.decision_row = QHBoxLayout(self.decisions)
+        self.decision_row.setContentsMargins(0, 3, 0, 0)
+        self.decision_row.setSpacing(5)
+        self._decisions: tuple[str, ...] = ()
+        layout.addWidget(self.decisions)
         self.media = QWidget()
         self.media.hide()
         self.media_layout = QVBoxLayout(self.media)
@@ -148,7 +156,7 @@ class WindowsOverlay(PanelSurface):
 
     def leaveEvent(self, event: QEvent) -> None:
         super().leaveEvent(event)
-        if self._interactive and self.toggle.accessibleName() == COLLAPSE:
+        if self.media.isVisible() and self._interactive and self.toggle.accessibleName() == COLLAPSE:
             self._collapse.start()
 
     def _collapse_if_outside(self) -> None:
@@ -167,6 +175,7 @@ class WindowsOverlay(PanelSurface):
         mode = indication.expanded and limit >= 210
         self.title.hide()
         self.detail.hide()
+        self.decisions.hide()
         self.media.show()
         self._input(True)
         caption = media.title if mode else f"{media.state} · {media.source}"
@@ -230,15 +239,19 @@ class WindowsOverlay(PanelSurface):
         if indication.playback is not None:
             width, height = self._layout_playback(indication, available.width() - 32)
             return self._place(available, width, height, options.reduce_motion)
-        self._input(False)
+        self._input(bool(indication.actions))
         self.media.hide()
+        self._layout_decisions(indication.actions)
         self._clear_artwork()
         self.title.show()
         title, detail = indication.title, indication.detail
         title_metrics, body_metrics = QFontMetrics(self.title.font()), QFontMetrics(self.detail.font())
         natural = max((body_metrics.horizontalAdvance(line) for line in detail.splitlines()), default=0)
         limit = min(460, available.width() - 32)
-        width = min(limit, max(150, title_metrics.horizontalAdvance(title) + 34, natural + 34))
+        action_width = self.decision_row.sizeHint().width() + 34 if indication.actions else 0
+        if action_width > limit:
+            return False
+        width = min(limit, max(150, title_metrics.horizontalAdvance(title) + 34, natural + 34, action_width))
         text_width = width - 34
         wrapped = body_metrics.boundingRect(0, 0, text_width, 2000, Qt.TextFlag.TextWordWrap, detail)
         line_limit = min(4 * body_metrics.lineSpacing() + 2, ceil(available.height() * 0.17))
@@ -255,7 +268,25 @@ class WindowsOverlay(PanelSurface):
         self.detail.setFixedHeight(min(wrapped.height(), line_limit) if detail else 0)
         self.setAccessibleName(" · ".join(part for part in (title, detail) if part))
         height = 16 + title_metrics.height() + (3 + self.detail.height() if detail else 0)
+        if indication.actions:
+            height += self.decision_row.sizeHint().height() + 3
         return self._place(available, width, height, options.reduce_motion)
+
+    def _layout_decisions(self, actions: tuple[str, ...]) -> None:
+        if actions != self._decisions:
+            while self.decision_row.count():
+                item = self.decision_row.takeAt(0)
+                widget = item.widget() if item is not None else None
+                if widget is not None:
+                    widget.deleteLater()
+            for action in actions:
+                button = QToolButton(self.decisions)
+                button.setText(action)
+                button.setAccessibleName(action)
+                button.clicked.connect(lambda _checked=False, action=action: self.on_action(action) if self.on_action else None)
+                self.decision_row.addWidget(button)
+            self._decisions = actions
+        self.decisions.setVisible(bool(actions))
 
     def _place(self, available: QRect, width: int, height: int, reduce_motion: bool) -> bool:
         target = QRect(QPoint(available.center().x() - width // 2, available.top() + 12), QSize(width, height))

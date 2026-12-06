@@ -63,7 +63,12 @@ class WorkerManager(QObject):
         self._shutdown_emitted = False
         self._pending_voice_start = False
         self._pending_push_to_talk = False
-        self._pending_answer: Callable[[str], bool] | None = None
+        self.play_listening_cue: Callable[[], bool] | None = None
+        self.enable_wake_cue: Callable[[], bool] | None = None
+        self._cue_timer = QTimer(self)
+        self._cue_timer.setSingleShot(True)
+        self._cue_timer.timeout.connect(self._start_after_cue)
+        self._pending_answer: tuple[Callable[[str], bool], str | None] | None = None
         self._voice_cancelled = False
         self._wake_capturing = False
         self._wake_failed = False
@@ -124,20 +129,21 @@ class WorkerManager(QObject):
         elif self._pending_voice_start or (self._wake_capturing and not self._wake_stopping):
             self._pending_voice_start = False
             self._pending_push_to_talk = False
+            self._cue_timer.stop()
             self._request_stop_wake()
             self._start_wake_worker()
         else:
             return
         self.voice_cancelled.emit()
 
-    def listen_for_answer(self, accept: Callable[[str], bool]) -> None:
+    def listen_for_answer(self, accept: Callable[[str], bool], *, clarification_token: str | None = None) -> None:
         """Listen once, for a few seconds, for a spoken answer to the question Luma just asked.
 
         Only a reply `accept` approves is carried out. Listening starts after the current request.
         """
         if self._shutting_down or self.selection_context is not None or self._pending_voice_start:
             return
-        self._pending_answer = accept
+        self._pending_answer = (accept, clarification_token)
         if self.voice_worker is not None:
             return
         if self.wake_word_worker is not None:
@@ -150,11 +156,13 @@ class WorkerManager(QObject):
         return (worker is not None and worker.answer is not None and not worker.answered
                 and not self._voice_cancelled)
 
-    def stop_answer(self) -> None:
+    def stop_answer(self, clarification_token: str | None = None) -> None:
         """Stop listening for an answer, unless one was already heard."""
-        self._pending_answer = None
+        if clarification_token is None or self._pending_answer and self._pending_answer[1] == clarification_token:
+            self._pending_answer = None
         worker = self.voice_worker
-        if worker is None or not self.listening_for_answer():
+        if (worker is None or not self.listening_for_answer()
+                or clarification_token is not None and worker.clarification_token != clarification_token):
             return
         self._voice_cancelled = True
         worker.requestInterruption()
@@ -206,6 +214,7 @@ class WorkerManager(QObject):
         self._pending_voice_start = False
         self._pending_answer = None
         self._wake_restart.stop()
+        self._cue_timer.stop()
         self._request_stop_wake()
         if self.voice_worker is not None:
             self.voice_worker.requestInterruption()
@@ -228,6 +237,18 @@ class WorkerManager(QObject):
         if self._wake_audio is None and not self._can_record():
             return
 
+        if self._cue_timer.isActive():
+            return
+        if (self._wake_audio is None and not self._pending_push_to_talk
+                and self.play_listening_cue is not None and self.play_listening_cue()):
+            self._cue_timer.start(260)
+            return
+        self._start_after_cue()
+
+    @Slot()
+    def _start_after_cue(self) -> None:
+        if self._shutting_down or not self._pending_voice_start:
+            return
         self._pending_voice_start = False
         wake_capture = self._wake_audio is not None
         worker = VoiceWorker(
@@ -236,17 +257,22 @@ class WorkerManager(QObject):
         )
         self._wake_audio = None
         self._pending_push_to_talk = False
-        self._start(worker)
         if not wake_capture:
             self.listening_started.emit()
+        self._start(worker)
 
     def _launch_answer(self) -> None:
-        accept, self._pending_answer = self._pending_answer, None
-        if accept is None or self._shutting_down or self._pending_voice_start:
+        pending, self._pending_answer = self._pending_answer, None
+        if pending is None or self._shutting_down or self._pending_voice_start:
             return
         if self.voice_worker is not None or self.wake_word_worker is not None or not self._can_record():
             return
-        worker = VoiceWorker(microphone_name=self.microphone_name, language=self._language(), answer=accept)
+        accept, token = pending
+        worker = VoiceWorker(
+            microphone_name=self.microphone_name, language=self._language(), answer=accept, clarification_token=token,
+        ) if token is not None else VoiceWorker(
+            microphone_name=self.microphone_name, language=self._language(), answer=accept,
+        )
         worker.answer_ended.connect(self._on_answer_ended)
         self._start(worker)
         self.answer_listening.emit()
@@ -288,7 +314,10 @@ class WorkerManager(QObject):
             return
 
         self._wake_restart.stop()
-        worker = WakeWordWorker(microphone_name=self.microphone_name)
+        audible = self.enable_wake_cue is not None and self.enable_wake_cue()
+        worker = WakeWordWorker(microphone_name=self.microphone_name, audible_wake=True) if audible else WakeWordWorker(
+            microphone_name=self.microphone_name,
+        )
         worker.setParent(self)
         worker.wake_word_detected.connect(self._on_wake_detected)
         worker.audio_ready.connect(self._on_wake_audio)
@@ -409,6 +438,12 @@ class WorkerManager(QObject):
             self._launch_answer()
         elif self.wake_word_enabled:
             self._start_wake_worker()
+
+    def wake_cue_allowed(self) -> bool:
+        from time import monotonic
+
+        worker = self.wake_word_worker
+        return bool(worker is not None and worker.audible_wake and monotonic() - worker.detected_at < 0.08)
 
     @Slot()
     def _on_wake_detected(self) -> None:

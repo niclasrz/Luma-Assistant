@@ -19,14 +19,21 @@ from luma.agenda import compose as agenda_compose
 from luma.agenda import request as agenda_request
 from luma.agenda import sources as agenda_sources
 from luma.ai.service import get_interpreter
-from luma.core.command import Intent, file_selection_command
+from luma.core import questions
+from luma.core.clarification import PendingRequest, Resolution, clarifications
+from luma.core.command import Command, Intent, file_selection_command
 from luma.core.execution import ActionRegistry, ActionRequest, ActionResult, Capability
 from luma.core.presentation import ResultCard
 from luma.integrations.credentials import CredentialError, read_secret
 from luma.integrations.google_calendar import CalendarError
 from luma.integrations.google_oauth import GoogleAuthError
 from luma.integrations.http import NetworkError
-from luma.knowledge import OPEN_METEO_SOURCE, TWELVE_DATA_SOURCE, Citation
+from luma.knowledge import (
+    OPEN_METEO_SOURCE,
+    TWELVE_DATA_SOURCE,
+    Citation,
+)
+from luma.maintenance import MaintenanceError
 from luma.markets import quotes as market_quotes
 from luma.markets import request as market_request
 from luma.markets.twelve_data import KEY_SLOT as TWELVE_DATA_KEY_SLOT
@@ -101,7 +108,14 @@ def _open_indexed_file(
     if search.direct is None:
         return ActionResult(_not_found(target, search.label, db_path), False, "file_not_found")
 
-    file_path = search.direct.path
+    return _open_file_choice(request, search, search.direct.path, on_file_opened)
+
+
+def _open_file_choice(
+    request: ActionRequest, search: FileSearch, file_path: Path,
+    on_file_opened: Callable[[FileSearch, Path], None] | None,
+) -> ActionResult:
+    db_path = database_path()
     # Recheck the approved index immediately before the OS open call.
     if not can_open_indexed(file_path, db_path):
         return ActionResult(
@@ -289,8 +303,10 @@ def _add_event(request: ActionRequest, on_tool_opened: Callable[[str], None] | N
     if request.command.target == "follow-up" and (missing := agenda_request.awaiting()) is not None:
         draft: agenda_request.EventDraft | agenda_request.MissingTime | None = agenda_request.complete(missing, text, now)
     else:
-        draft = agenda_request.parse_draft(text, now)
+        draft = agenda_request.parse_draft(text, now, clarify=on_tool_opened is not None)
     if isinstance(draft, agenda_request.MissingTime):
+        if on_tool_opened is not None:
+            return _ask(questions.calendar_question(text, draft), on_tool_opened)
         agenda_request.remember_missing(draft)
         question = (f"Wann soll ich „{draft.title}“ eintragen? Zum Beispiel „morgen um 15 Uhr“." if draft.german
                     else f"When should I add “{draft.title}”? For example “tomorrow at 3 pm”.")
@@ -299,6 +315,17 @@ def _add_event(request: ActionRequest, on_tool_opened: Callable[[str], None] | N
         return ActionResult("Say the event and when, for example “add dentist tomorrow at 3 pm”.", False,
                             "event_unclear", log=False)
     agenda_request.forget_missing()
+    direct = (
+        allow_direct_calendar and request.command.target != "follow-up"
+        and agenda_request.parse_draft(text, now, direct=True) == draft
+    )
+    return _send_event(request, draft, on_tool_opened, direct=direct)
+
+
+def _send_event(
+    request: ActionRequest, draft: agenda_request.EventDraft, on_tool_opened: Callable[[str], None] | None,
+    *, direct: bool,
+) -> ActionResult:
     if on_tool_opened is None:
         return ActionResult("Open Luma on your desktop to add calendar events.", False, "ui_unavailable", log=False)
     try:
@@ -310,9 +337,8 @@ def _add_event(request: ActionRequest, on_tool_opened: Callable[[str], None] | N
         return replace(failure, log=False)
     request.check_cancel()
     direct = (
-        allow_direct_calendar and target.kind != "browser" and request.command.target != "follow-up"
+        direct and target.kind != "browser"
         and application_settings().value(agenda_sources.DIRECT_CREATION_KEY, True, type=bool) is True
-        and agenda_request.parse_draft(text, now, direct=True) == draft
     )
     destination = {"kind": target.kind, "name": target.name}
     if target.calendar_id:
@@ -327,6 +353,54 @@ def _add_event(request: ActionRequest, on_tool_opened: Callable[[str], None] | N
         return ActionResult("Kalendereintrag wird erstellt…" if draft.german else "Adding the event to Calendar…",
                             True, log=False)
     return ActionResult(agenda_compose.draft_sentence(draft, target.name), True, log=False)
+
+
+def _ask(pending: PendingRequest, send: Callable[[str], None]) -> ActionResult:
+    clarifications.set(pending)
+    send(f"clarification:{pending.token}")
+    return ActionResult(pending.question, True, log=False)
+
+
+def _resolve_clarification(
+    result: Resolution, request: ActionRequest, registry: ActionRegistry, send: Callable[[str], None],
+    on_file_opened: Callable[[FileSearch, Path], None] | None, *, allow_direct_calendar: bool,
+) -> ActionResult:
+    request.check_cancel()
+    value = result.value
+    if result.intent is Intent.ADD_EVENT and isinstance(value, agenda_request.EventDraft):
+        return _send_event(request, value, send, direct=allow_direct_calendar and result.automatic)
+    if result.intent is Intent.OPEN_FILE and isinstance(value, tuple):
+        return _open_file_choice(request, value[0], value[1], on_file_opened)
+    if result.intent is Intent.SEARCH_FILES and isinstance(value, Command):
+        send(f"files:{value.target or ''}")
+        return ActionResult("Choose from the matching files in Luma.", True, log=False)
+    if result.intent is Intent.SCHEDULE and isinstance(value, str) and result.automatic:
+        return run_schedule(value, lambda _: True)
+    if result.intent is Intent.MOVE_FILE and isinstance(value, questions.FileMove) and result.automatic:
+        try:
+            value.apply()
+        except (OSError, MaintenanceError):
+            logging.getLogger(__name__).debug("Reviewed file move failed", exc_info=True)
+            return ActionResult("The file could not be moved. Check the selected locations and try again.", False,
+                                log=False)
+        return ActionResult(f"Moved {value.filename} to {short_path(value.destination.path)}.", True, log=False)
+    if result.intent is Intent.CLARIFY and isinstance(value, str):
+        from luma.ai.chat import local_chat_reply
+
+        online = application_settings().value("online_knowledge_enabled", False, type=bool) is True
+        if not online:
+            return ActionResult("Enable online knowledge in Settings to look up current product prices.", False,
+                                log=False)
+        found: list[Citation] = []
+        answer = local_chat_reply(
+            f"Search the web for an official source. {value}", (), online=online,
+            on_sources=found.extend, stop_requested=request.stop_requested,
+        )
+        return ActionResult(answer, bool(found), log=False, citation=found[0] if found else None)
+    if isinstance(value, Command):
+        query = f"{value.target} stock price" if value.intent is Intent.MARKET_QUOTE else request.input_text
+        return registry.dispatch(replace(request, command=value, input_text=query))
+    return ActionResult("That choice is unavailable.", False, log=False)
 
 
 def _answer_event(request: ActionRequest, on_tool_opened: Callable[[str], None] | None) -> ActionResult:
@@ -475,6 +549,10 @@ def _command_registry(
         if on_tool_opened is None:
             return ActionResult("Open Luma's desktop panel to search files.", False, "ui_unavailable", log=False)
         query = item.command.target or ""
+        if query:
+            search = search_files(query, database_path(), stop_requested=item.stop_requested)
+            if len(search.matches) > 1:
+                return _ask(questions.file_question(item.input_text, search), on_tool_opened)
         on_tool_opened(f"files:{query}")
         return ActionResult(f"Searching approved files for {query}." if query else "Type a file name to search.", True, log=False)
 
@@ -499,6 +577,7 @@ def process_command(
     on_source: Callable[[Citation], None] | None = None,
     confirm_schedule: Confirm | None = None,
     allow_direct_calendar: bool = False,
+    clarification_token: str | None = None,
 ) -> str:
     """Preserve the CLI and orb response text, disambiguation, and logging."""
     if input_text is None or not input_text.strip():
@@ -510,6 +589,45 @@ def process_command(
 
     start_time = time.perf_counter()
     command = route_command(input_text)
+    request = ActionRequest(command, input_text, source, stop_requested)
+    if on_tool_opened is not None:
+        if clarification_token is not None or (command.intent is Intent.CLARIFY and command.target == "reply"):
+            pending = clarifications.current()
+            token = clarification_token or (pending.token if pending is not None else "")
+            consumed = clarifications.reply(input_text, token)
+            if isinstance(consumed, PendingRequest):
+                on_tool_opened(f"clarification:{consumed.token}")
+                message = (f"I couldn’t use that answer. {consumed.question}"
+                           if pending is consumed else consumed.question)
+                result = ActionResult(message, True, log=False)
+            else:
+                if pending is not None and (clarification_token is None or pending.token == clarification_token):
+                    on_tool_opened(f"clarification-clear:{pending.token}")
+                result = consumed if isinstance(consumed, ActionResult) else _resolve_clarification(
+                    consumed, request, _command_registry(on_file_opened, on_tool_opened), on_tool_opened,
+                    on_file_opened, allow_direct_calendar=allow_direct_calendar,
+                )
+            if on_outcome is not None:
+                on_outcome(result.success)
+            if on_source is not None and result.citation is not None:
+                on_source(result.citation)
+            return result.text
+        if (discarded := clarifications.clear()):
+            on_tool_opened(f"clarification-clear:{discarded}")
+        pending = None
+        if command.intent is Intent.CLARIFY and command.target == "price":
+            pending = questions.price_question(input_text)
+        elif command.intent is Intent.CLARIFY and command.target == "move":
+            pending = questions.move_question(input_text)
+        elif command.intent is Intent.CLARIFY and (command.target or "").startswith("convert:"):
+            pending = questions.conversion_question(input_text, (command.target or "")[8:])
+        elif command.intent is Intent.SCHEDULE and (message := questions.reminder_message(input_text)):
+            pending = questions.reminder_question(input_text, message)
+        if pending is not None:
+            result = _ask(pending, on_tool_opened)
+            if on_outcome is not None:
+                on_outcome(True)
+            return result.text
     if command.intent is Intent.SCHEDULE:
         result = run_schedule(input_text, confirm_schedule)
         if on_outcome is not None:
@@ -533,6 +651,8 @@ def process_command(
             logging.getLogger(__name__).debug("AI fallback failed", exc_info=True)
             ai_error = f"{type(error).__name__}: {error}"
 
+    if ai_used and command.intent in {Intent.CLARIFY, Intent.ADD_EVENT, Intent.ANSWER_EVENT}:
+        command = Command(Intent.UNKNOWN)
     registry = _command_registry(on_file_opened, on_tool_opened, allow_direct_calendar=allow_direct_calendar and not ai_used)
     result = registry.dispatch(
         ActionRequest(command=command, input_text=input_text, source=source, stop_requested=stop_requested),

@@ -81,8 +81,8 @@ def test_release_verifier_rejects_dependency_above_bundle_minimum(tmp_path, monk
     executable.write_bytes(bytes.fromhex("cffaedfe"))
     (contents / "Info.plist").write_bytes(plistlib.dumps({
         "CFBundleIdentifier": "com.niclasrz.lumaassistant",
-        "CFBundleShortVersionString": "0.1.1",
-        "CFBundleVersion": "2",
+        "CFBundleShortVersionString": "0.1.2",
+        "CFBundleVersion": "3",
         "LSMinimumSystemVersion": "14.0",
     }))
 
@@ -343,8 +343,8 @@ def test_release_metadata_and_entitlements():
         root / "scripts/release/Luma.spec"
     ).read_text()
 
-    assert '"CFBundleShortVersionString": "0.1.1"' in source
-    assert '"CFBundleVersion": "2"' in source
+    assert '"CFBundleShortVersionString": "0.1.2"' in source
+    assert '"CFBundleVersion": "3"' in source
     assert 'bundle_identifier="com.niclasrz.lumaassistant"' in source
     assert 'console=False' in source
     assert '"NSCalendarsFullAccessUsageDescription"' in source and '"EventKit"' in source
@@ -404,8 +404,8 @@ def test_release_verifier_rejects_unused_qt_virtual_keyboard(tmp_path, monkeypat
     contents.mkdir(parents=True)
     (contents / "Info.plist").write_bytes(plistlib.dumps({
         "CFBundleIdentifier": "com.niclasrz.lumaassistant",
-        "CFBundleShortVersionString": "0.1.1",
-        "CFBundleVersion": "2",
+        "CFBundleShortVersionString": "0.1.2",
+        "CFBundleVersion": "3",
         "LSMinimumSystemVersion": "26.2",
     }))
     (contents / "QtVirtualKeyboard.framework").mkdir()

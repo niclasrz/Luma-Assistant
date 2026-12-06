@@ -94,6 +94,7 @@ jobs:
             --version-file scripts/release/windows-version.txt `
             --add-data "src/luma/assets/luma_icon.png;luma/assets" `
             --add-data "src/luma/assets/geist;luma/assets/geist" `
+            --add-data "src/luma/assets/sounds;luma/assets/sounds" `
             --add-data "src/luma/audio/keywords.txt;luma/audio" `
             --hidden-import luma.audio.windows_stt `
             --hidden-import luma.windows_models `
@@ -165,7 +166,7 @@ jobs:
       - name: Package and extract the portable ZIP
         shell: pwsh
         run: |
-          $archive = Join-Path $PWD.Path "dist/LumaAssistant-0.1.1-Windows-x64.zip"
+          $archive = Join-Path $PWD.Path "dist/LumaAssistant-0.1.2-Windows-x64.zip"
           Compress-Archive -LiteralPath "dist/LumaAssistant" -DestinationPath $archive
           $extracted = Join-Path $env:RUNNER_TEMP "luma-portable"
           Expand-Archive -LiteralPath $archive -DestinationPath $extracted
@@ -192,7 +193,7 @@ jobs:
           $env:LUMA_SMOKE_SCREENSHOTS = Join-Path $PWD.Path "desktop-captures"
           $report = Join-Path $working "desktop-smoke.json"
           $version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
-          if ($version.ProductName -ne "Luma Assistant" -or $version.ProductVersion -ne "0.1.1") {
+          if ($version.ProductName -ne "Luma Assistant" -or $version.ProductVersion -ne "0.1.2") {
             throw "Incorrect Windows preview metadata."
           }
           Write-Output "Authenticode: $((Get-AuthenticodeSignature -LiteralPath $exe).Status)"
@@ -265,8 +266,8 @@ jobs:
         with:
           name: LumaAssistant-Windows-preview
           path: |
-            dist/LumaAssistant-0.1.1-Windows-x64.zip
-            dist/LumaAssistant-0.1.1-Windows-x64.zip.sha256
+            dist/LumaAssistant-0.1.2-Windows-x64.zip
+            dist/LumaAssistant-0.1.2-Windows-x64.zip.sha256
           if-no-files-found: error
           retention-days: 14
       - name: Encrypt the verified Windows preview for maintainer review
@@ -277,7 +278,7 @@ jobs:
         run: |
           $cert = Join-Path $env:RUNNER_TEMP 'luma-preview-recipient.pem'
           [IO.File]::WriteAllBytes($cert, [Convert]::FromBase64String($env:PREVIEW_RECIPIENT))
-          $archive = 'dist/LumaAssistant-0.1.1-Windows-x64.zip'
+          $archive = 'dist/LumaAssistant-0.1.2-Windows-x64.zip'
           $openssl = (Get-Command openssl.exe -ErrorAction SilentlyContinue).Source
           if (-not $openssl) {
             $openssl = Join-Path $env:ProgramFiles 'Git/usr/bin/openssl.exe'
@@ -289,7 +290,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: LumaAssistant-Windows-review
-          path: dist/LumaAssistant-0.1.1-Windows-x64.zip.cms
+          path: dist/LumaAssistant-0.1.2-Windows-x64.zip.cms
           compression-level: 0
           if-no-files-found: error
           retention-days: 7

@@ -347,13 +347,21 @@ def test_a_new_event_is_only_proposed(monkeypatch, quiet):
 def test_luma_asks_when_and_the_next_reply_completes_the_event(monkeypatch, quiet):
     monkeypatch.setattr(controller, "calendar_target", lambda stop: sources.Target("mac", "Work"))
     tools = []
-    assert controller.process_command("add an event called dentist", on_tool_opened=tools.append) == (
-        "When should I add “Dentist”? For example “tomorrow at 3 pm”.")
-    assert route_command("tomorrow at 3").intent is Intent.ADD_EVENT
-    reply = controller.process_command("tomorrow at 3", on_tool_opened=tools.append)
-    assert reply.startswith("Add “Dentist” on ")
-    assert len(tools) == 1
-    assert route_command("tomorrow at 3").intent is not Intent.ADD_EVENT
+    try:
+        assert controller.process_command("add an event called dentist", on_tool_opened=tools.append) == (
+            "What date should I schedule it?")
+        assert route_command("tomorrow at 3").intent is Intent.CLARIFY
+        reply = controller.process_command("tomorrow at 3", on_tool_opened=tools.append)
+        assert reply == "How long should the event last?"
+        reply = controller.process_command("30 minutes", on_tool_opened=tools.append)
+        assert reply.startswith("Add “Dentist” on ")
+        assert tools[0].startswith("clarification:")
+        assert tools[1].startswith("clarification:")
+        assert tools[2].startswith("clarification-clear:")
+        assert tools[3].startswith("calendar-add:")
+        assert route_command("30 minutes").intent is not Intent.CLARIFY
+    finally:
+        controller.clarifications.clear()
 
 
 def test_the_model_cannot_add_events():
