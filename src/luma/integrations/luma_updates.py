@@ -29,7 +29,7 @@ RELEASES = f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=20"
 RELEASE_PAGE = f"https://github.com/{REPOSITORY}/releases/tag/"
 DOWNLOAD = f"https://github.com/{REPOSITORY}/releases/download/"
 MANIFEST = "luma-publication.json"
-TEAM_REQUIREMENT = 'identifier "com.niclasrz.lumaassistant" and anchor apple generic and certificate leaf[subject.OU] = "6892UB5X93"'
+TEAM_REQUIREMENT = '=identifier "com.niclasrz.lumaassistant" and anchor apple generic and certificate leaf[subject.OU] = "6892UB5X93"'
 _VERSION = re.compile(r"v?(\d{1,4})\.(\d{1,4})\.(\d{1,4})(?:-(alpha|beta|preview|rc)\.(\d{1,4}))?")
 _SHA256 = re.compile(r"[\da-f]{64}", re.ASCII)
 _MAX_PACKAGE = 2 * 1024**3
