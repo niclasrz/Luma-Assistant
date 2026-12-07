@@ -230,7 +230,7 @@ def v2_checks(window, center) -> dict[str, bool | None]:
         import wave
 
         import sounddevice
-        from scipy.signal import correlate
+
 
         acoustic = {}
         settings.setValue("feedback/sounds", True)
@@ -247,7 +247,9 @@ def v2_checks(window, center) -> dict[str, bool | None]:
                     feedback.play(cue)
                     wait(lambda received=heard, frames=rate: sum(map(len, received)) >= frames, 1.5)
                 signal = np.concatenate(heard)
-                correlation = correlate(signal, expected, mode="valid", method="fft")
+                size = 1 << (len(signal) + len(expected) - 1).bit_length()
+                product = np.fft.rfft(signal, size) * np.fft.rfft(expected[::-1], size)
+                correlation = np.fft.irfft(product, size)[len(expected) - 1:len(signal)]
                 start = int(np.argmax(np.abs(correlation)))
                 power = np.linalg.norm(expected) * np.linalg.norm(signal[start:start + len(expected)])
                 match = float(abs(correlation[start]) / power) if power else 0.0
