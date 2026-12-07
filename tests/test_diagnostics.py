@@ -8,7 +8,7 @@ from PySide6.QtTest import QTest
 
 from luma.core.command import Intent
 from luma.core.controller import process_command
-from luma.diagnostics import measure, parse
+from luma.diagnostics import Request, measure, parse
 from luma.diagnostics.power import KeepAwake, PowerError
 from luma.diagnostics.windows import WindowsLease
 from luma.nlu.router import route_command
@@ -260,7 +260,8 @@ def test_keep_awake_clarification_preserves_display_choice_and_consumes_once():
     send = Mock()
     process_command("Keep my Mac awake but turn off the display", on_tool_opened=send)
     pending = clarifications.current()
-    assert pending is not None and pending.established.display is False
+    assert pending is not None and isinstance(pending.established, Request)
+    assert pending.established.display is False
     send.reset_mock()
     process_command("Two hours", on_tool_opened=send, clarification_token=pending.token)
     process_command("Two hours", on_tool_opened=send, clarification_token=pending.token)

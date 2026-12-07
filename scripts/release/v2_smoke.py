@@ -226,6 +226,41 @@ def v2_checks(window, center) -> dict[str, bool | None]:
         result["real_output_preview_events_and_mute"] = None
     feedback.settings.setValue("feedback/sounds", False)
 
+    if os.environ.get("LUMA_SMOKE_V2_ACOUSTIC") == "1":
+        import wave
+
+        import sounddevice
+        from scipy.signal import correlate
+
+        acoustic = {}
+        settings.setValue("feedback/sounds", True)
+        settings.setValue("feedback/volume", 55)
+        for cue in (Cue.STARTUP, Cue.LISTENING, Cue.ACCEPTED, Cue.ATTENTION, Cue.RESPONSE, Cue.ERROR):
+            settings.setValue(f"feedback/events/{cue.value}", True)
+            with wave.open(str(resource_path("assets", "sounds", f"{cue.value}.wav")), "rb") as audio:
+                rate = audio.getframerate()
+                reference = np.frombuffer(audio.readframes(audio.getnframes()), dtype="<i2")
+            expected = reference.reshape(-1, 2).mean(axis=1) / 32768
+            heard = []
+            try:
+                with sounddevice.InputStream(samplerate=rate, channels=1, callback=lambda data, *_: heard.append(data[:, 0].copy())):
+                    feedback.play(cue)
+                    wait(lambda: sum(map(len, heard)) >= rate, 1.5)
+                signal = np.concatenate(heard)
+                correlation = correlate(signal, expected, mode="valid", method="fft")
+                start = int(np.argmax(np.abs(correlation)))
+                power = np.linalg.norm(expected) * np.linalg.norm(signal[start:start + len(expected)])
+                match = float(abs(correlation[start]) / power) if power else 0.0
+                acoustic[cue.value] = round(match, 3)
+            except (sounddevice.PortAudioError, ValueError):
+                acoustic[cue.value] = 0.0
+            feedback.stop()
+        folder = os.environ.get("LUMA_SMOKE_SCREENSHOTS")
+        if folder:
+            (Path(folder) / "v2-acoustic.json").write_text(json.dumps(acoustic, indent=2), encoding="utf-8")
+        result["acoustic_keyword_events"] = all(match > .23 for match in acoustic.values())
+        settings.setValue("feedback/sounds", False)
+
     settings.setValue(PILL_ENABLED, True)
     window._configure_notch()
     send("Add an appointment called Packaging Island tomorrow")

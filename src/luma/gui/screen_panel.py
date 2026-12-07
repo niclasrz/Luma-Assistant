@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QPlainTextEdit,
     QPushButton,
@@ -54,7 +55,7 @@ from luma.screen import (
     summarize,
     validate_capture,
 )
-from luma.screen.vision import LocalVision
+from luma.screen.vision import VISION_MODELS, LocalVision
 from luma.selection import MAX_SELECTION_UNITS
 
 _FULL = (0.0, 0.0, 1.0, 1.0)
@@ -352,22 +353,28 @@ class ScreenPanel(QWidget):
         model = str(self.settings.value("screen/local_model", ""))
         projector = str(self.settings.value("screen/local_projector", ""))
         if model and projector:
-            config = LocalVision(Path(model), Path(projector))
+            architecture = str(self.settings.value("screen/local_architecture", "LLaVA 1.5"))
+            config = LocalVision(Path(model), Path(projector), architecture)
             if config.available():
                 return config
         return None
 
     def _configure_local(self) -> None:
-        model, _ = QFileDialog.getOpenFileName(self, "Choose the LLaVA 1.5 GGUF model", "", "Models (*.gguf)")
+        architecture, accepted = QInputDialog.getItem(self, "Local vision setup", "Model architecture",
+                                                      list(VISION_MODELS), editable=False)
+        if not accepted:
+            return
+        model, _ = QFileDialog.getOpenFileName(self, f"Choose the {architecture} GGUF model", "", "Models (*.gguf)")
         if not model:
             return
         projector, _ = QFileDialog.getOpenFileName(self, "Choose the matching multimodal projector", "", "Models (*.gguf)")
         if not projector:
             return
-        config = LocalVision(Path(model), Path(projector))
+        config = LocalVision(Path(model), Path(projector), architecture)
         if not config.available():
             self.status.setText("Install the optional local vision runtime and choose two valid GGUF files.")
             return
+        self.settings.setValue("screen/local_architecture", architecture)
         self.settings.setValue("screen/local_model", model)
         self.settings.setValue("screen/local_projector", projector)
         self.status.setText("Local vision configured. The model and projector must match.")
