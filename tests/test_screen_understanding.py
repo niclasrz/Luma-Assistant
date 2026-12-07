@@ -222,3 +222,17 @@ def test_legacy_cloud_vision_preferences_offer_no_upload(app):
         assert not hasattr(panel, "cloud")
     finally:
         center.close()
+
+
+
+def test_screen_clarification_keeps_original_question():
+    from luma.core.clarification import clarifications
+
+    opened = Mock()
+    question = "Help me understand this error."
+    process_command(question, on_tool_opened=opened)
+    pending = clarifications.current()
+    assert pending is not None and pending.missing == "screen source"
+    process_command("Active window", on_tool_opened=opened, clarification_token=pending.token)
+    assert opened.call_args.args == ("screen-visual:window:" + question,)
+    assert clarifications.current() is None

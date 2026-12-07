@@ -23,7 +23,7 @@ if google_client.is_file():
 binaries = []
 hiddenimports = ["AVFoundation", "ApplicationServices", "HIServices", "CoreText", "CoreLocation", "Foundation", "Quartz", "AppKit", "objc", "mlx._reprlib_fix", "mlx.__array_api_info"]
 hiddenimports += ["luma.screen.macos", "ScreenCaptureKit", "Vision", "CoreML", "EventKit"]
-for package in ("mlx", "mlx_whisper", "mlx_lm", "sherpa_onnx"):
+for package in ("mlx", "mlx_whisper", "mlx_lm", "sherpa_onnx", "llama_cpp"):
     datas += collect_data_files(package)
     binaries += collect_dynamic_libs(package)
 for package in ("mlx_lm.models", "mlx_lm.tokenizer_utils", "mlx_lm.tool_parsers", "mlx_lm.chat_templates"):
@@ -31,7 +31,8 @@ for package in ("mlx_lm.models", "mlx_lm.tokenizer_utils", "mlx_lm.tool_parsers"
 hiddenimports += collect_submodules(
     "scipy._external.array_api_compat.numpy", filter=lambda name: ".tests" not in name,
 )
-for package in ("mlx", "mlx-lm", "mlx-whisper", "transformers", "huggingface-hub", "tiktoken", "tokenizers", "safetensors", "numpy", "regex", "tqdm", "requests", "packaging", "pyyaml", "PySide6", "PySide6_Essentials", "PySide6_Addons", "shiboken6", "sounddevice", "sherpa-onnx-core", "sherpa-onnx", "pyobjc-core", "pyobjc-framework-Cocoa", "pyobjc-framework-CoreLocation", "pyobjc-framework-EventKit", "scipy", "numba", "llvmlite", "rapidfuzz"):
+hiddenimports += ["llama_cpp", "llama_cpp.llama_chat_format"]
+for package in ("llama-cpp-python", "diskcache", "mlx", "mlx-lm", "mlx-whisper", "transformers", "huggingface-hub", "tiktoken", "tokenizers", "safetensors", "numpy", "regex", "tqdm", "requests", "packaging", "pyyaml", "PySide6", "PySide6_Essentials", "PySide6_Addons", "shiboken6", "sounddevice", "sherpa-onnx-core", "sherpa-onnx", "pyobjc-core", "pyobjc-framework-Cocoa", "pyobjc-framework-CoreLocation", "pyobjc-framework-EventKit", "scipy", "numba", "llvmlite", "rapidfuzz"):
     datas += copy_metadata(package)
 a = Analysis(
     [str(root / "scripts/release/entry.py")], pathex=[str(root / "src")],
@@ -62,7 +63,7 @@ app = BUNDLE(
     bundle_identifier="com.niclasrz.lumaassistant",
     info_plist={
         "CFBundleName": "LumaAssistant", "CFBundleDisplayName": "Luma Assistant",
-        "CFBundleShortVersionString": "0.1.2", "CFBundleVersion": "3",
+        "CFBundleShortVersionString": "0.1.3", "CFBundleVersion": "4",
         "LSMinimumSystemVersion": "26.2", "NSHighResolutionCapable": True,
         "NSMicrophoneUsageDescription": "Luma records your voice when you use voice commands or enable wake-word listening.",
         "NSAppleEventsUsageDescription": "With Spotify connected, Luma can show and control your Spotify playback from the Dynamic Island.",

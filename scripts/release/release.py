@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "dist/LumaAssistant.app"
-DMG = ROOT / "dist/LumaAssistant-0.1.2-macOS-arm64.dmg"
+DMG = ROOT / "dist/LumaAssistant-0.1.3-macOS-arm64.dmg"
 
 
 def run(*args, capture=False):
@@ -28,7 +28,7 @@ def macos_version(value: str) -> tuple[int, ...]:
 def verify(distribution=True):
     info = plistlib.loads((APP / "Contents/Info.plist").read_bytes())
     expected = {"CFBundleIdentifier": "com.niclasrz.lumaassistant",
-                "CFBundleShortVersionString": "0.1.2", "CFBundleVersion": "3"}
+                "CFBundleShortVersionString": "0.1.3", "CFBundleVersion": "4"}
     for key, value in expected.items():
         if info.get(key) != value:
             raise RuntimeError(f"Incorrect bundle metadata: {key}")

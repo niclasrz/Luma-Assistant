@@ -84,11 +84,26 @@ def route_command(text: str) -> Command:
     }:
         return Command(Intent.CLIPBOARD_HEIC)
     tool_request = tool_request.replace("’", "'")
+    from luma.selection.actions import request_action
+
+    if (selection := request_action(tool_request)) is not None:
+        action, language = selection
+        return Command(Intent.SELECTED_SUMMARY, f"{action.value}:{language.value if language else ''}")
     if tool_request in {
         "summarize this selected paragraph", "summarize this selected text", "summarize the selection",
         "fasse den ausgewählten absatz zusammen", "fasse den ausgewählten text zusammen",
     } or everyday.selection_summary(tool_request):
         return Command(Intent.SELECTED_SUMMARY)
+    if tool_request in {
+        "what should i do next", "why isn't this working", "where should i click",
+        "help me understand this error", "does this configuration look correct",
+        "how do i complete this installation",
+    }:
+        return Command(Intent.SCREEN, "context")
+    if tool_request in {"what am i looking at", "explain the active window", "explain this window"}:
+        return Command(Intent.SCREEN, "visual:window")
+    if tool_request in {"look at this screenshot", "explain this screenshot"}:
+        return Command(Intent.SCREEN, "visual:image")
     screen = {
         "extract the text from this screenshot": "extract", "extract text from this screenshot": "extract",
         "capture screen": "extract", "screen capture": "extract",

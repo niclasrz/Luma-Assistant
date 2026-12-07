@@ -215,7 +215,9 @@ def test_stalled_microphone_restarts_wake_listening_with_backoff(app, monkeypatc
     monkeypatch.setattr(worker_manager, "WAKE_RESTART_MS", (30, 60))
     manager = worker_manager.WorkerManager(wake_word_enabled=True)
     errors = []
+    ended = []
     manager.wake_word_error.connect(errors.append)
+    manager.wake_capture_ended.connect(lambda: ended.append(True))
     manager.activate()
     for attempt, interval in enumerate((30, 60, 60), start=1):
         wake = FakeWake.created[-1]
@@ -224,8 +226,14 @@ def test_stalled_microphone_restarts_wake_listening_with_backoff(app, monkeypatc
         assert manager.wake_word_worker is None and manager._wake_restart.interval() == interval
         assert _wait_for(lambda count=attempt: len(FakeWake.created) == count + 1, 2)
     assert errors == []
-    FakeWake.created[-1].wake_word_detected.emit()
+    assert ended == []
+    wake = FakeWake.created[-1]
+    wake.wake_word_detected.emit()
     assert manager._wake_stalls == 0
+    wake.command_timed_out.emit()
+    assert ended == []
+    wake.finished.emit()
+    assert ended == [True]
 
 
 def test_shutdown_cancels_a_pending_wake_restart(app, monkeypatch):

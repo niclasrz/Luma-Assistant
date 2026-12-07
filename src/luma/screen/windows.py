@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import time
+from ctypes import wintypes
 from functools import cache
 from pathlib import Path
 from typing import ClassVar
@@ -21,6 +22,21 @@ from luma.screen import (
 )
 
 
+def front_window() -> tuple[int, int] | None:
+    loader = getattr(ctypes, "WinDLL", None)
+    if loader is None:
+        return None
+    user = loader("user32", use_last_error=True)
+    focused = user.GetForegroundWindow
+    focused.argtypes, focused.restype = (), wintypes.HWND
+    window_pid = user.GetWindowThreadProcessId
+    window_pid.argtypes, window_pid.restype = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD)), wintypes.DWORD
+    handle, pid = focused(), wintypes.DWORD()
+    if handle and window_pid(handle, ctypes.byref(pid)) and pid.value != os.getpid():
+        return pid.value, int(handle)
+    return None
+
+
 @cache
 def capture_library():
     root = getattr(sys, "_MEIPASS", None)
@@ -31,7 +47,7 @@ def capture_library():
     try:
         dll = ctypes.CDLL(str(path))
         callback_type = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p)
-        dll.luma_capture_start.argtypes = (ctypes.c_void_p, callback_type)
+        dll.luma_capture_start.argtypes = (ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, callback_type)
         dll.luma_capture_start.restype = ctypes.c_void_p
         dll.luma_capture_close.argtypes = (ctypes.c_void_p, ctypes.c_bool)
         dll.luma_capture_close.restype = None
@@ -44,12 +60,13 @@ class WindowsCapture:
     # Keep the trampoline alive until native code delivers its one callback.
     active: ClassVar[set["WindowsCapture"]] = set()
 
-    def __init__(self, window: int, callback: CaptureResult) -> None:
+    def __init__(self, window: int, callback: CaptureResult, target: tuple[int, int] | None = None) -> None:
         self.callback: CaptureResult | None = callback
         self.dll, callback_type = capture_library()
         self._native_callback = callback_type(self._complete)
         self.active.add(self)
-        self.handle = self.dll.luma_capture_start(window, self._native_callback)
+        pid, selected = target or (0, 0)
+        self.handle = self.dll.luma_capture_start(window, selected, pid, self._native_callback)
 
     def cancel(self) -> None:
         self.callback = None

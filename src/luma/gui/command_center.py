@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from PySide6.QtCore import (
     QEvent,
@@ -72,6 +72,7 @@ from luma.gui.now_playing import (
 from luma.gui.panel_position import anchored_panel
 from luma.gui.panel_style import PANEL_CORNER_RADIUS, PanelColors, PanelSurface
 from luma.gui.pdf_converter import PdfConverterPanel
+from luma.gui.power_settings import PowerSettings
 from luma.gui.privacy_settings import PrivacySettings
 from luma.gui.status_pill import (
     PILL_ENABLED,
@@ -85,19 +86,18 @@ from luma.knowledge import Citation
 from luma.maintenance import COMMANDS
 from luma.memory.personal import PersonalMemory
 from luma.paths import application_settings
-from luma.selection.shortcut import PANEL_KEYS, PANEL_SHORTCUT
+from luma.selection import SHORTCUT_KEY
+from luma.selection.shortcut import KEYS, PANEL_KEYS, PANEL_SHORTCUT
 
 if TYPE_CHECKING:
     from luma.gui.clipboard_history import ClipboardHistoryPanel
     from luma.gui.macos_glass import MacGlass
     from luma.gui.maintenance_panel import MaintenancePanel
     from luma.gui.screen_panel import ScreenPanel
-    from luma.gui.selected_text import SelectedTextPanel
     from luma.gui.windows_backdrop import WindowsBackdrop
     from luma.maintenance import Mode as MaintenanceMode
     from luma.maintenance.plans import Plan
     from luma.screen import Mode
-    from luma.selection import Capture
 
 
 class ResizeGrip(QSizeGrip):
@@ -157,7 +157,7 @@ class CommandCenter(QMainWindow):
     desktop_organize_requested = Signal()
     voice_cancel_requested = Signal()
     selection_shortcut_requested = Signal(str)
-    selection_summary_requested = Signal()
+    selection_requested = Signal(str)
     panel_shortcut_requested = Signal(str)
 
     def __init__(
@@ -250,7 +250,6 @@ class CommandCenter(QMainWindow):
 
         self.pages = QStackedWidget()
         self.pages.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        self.selected_text: SelectedTextPanel | None = None
         self.clipboard_history: ClipboardHistoryPanel | None = None
         self.screen_panel: ScreenPanel | None = None
         self.maintenance: MaintenancePanel | None = None
@@ -280,6 +279,10 @@ class CommandCenter(QMainWindow):
         models.clicked.connect(lambda: ModelSetupDialog(self).exec())
         models_layout.addWidget(models)
         models_layout.addStretch()
+        self.power_settings = PowerSettings(self.settings)
+        update_page = QWidget()
+        if updates is not None:
+            add_update_settings(QFormLayout(update_page), updates, update_page)
         self.settings_group = PanelGroup("Settings category", (
             ("Appearance", self._appearance_settings()),
             *((("Dynamic Island" if QGuiApplication.platformName() == "cocoa" else "Status overlay",
@@ -287,6 +290,8 @@ class CommandCenter(QMainWindow):
             ("Voice input", self._transcription_settings()),
             ("Models", model_settings), ("Privacy", self.privacy),
             ("Sounds and haptics", self._sound_settings()),
+            ("Keep Awake", self.power_settings),
+            *((("Updates", update_page),) if updates is not None else ()),
         ))
         for name, panel in (
             ("Assistant", self.chat), ("Converter", self.converters),
@@ -294,7 +299,6 @@ class CommandCenter(QMainWindow):
         ):
             self._add_page(name, panel)
         self.navigation.currentIndexChanged.connect(self.pages.setCurrentIndex)
-        self.navigation.activated.connect(lambda _index: self.dismiss_selected_text())
         self.navigation.activated.connect(lambda _index: self.dismiss_screen())
         self.navigation.activated.connect(lambda _index: self.dismiss_maintenance())
         self.navigation.activated.connect(lambda _index: self.dismiss_clipboard_history())
@@ -336,7 +340,6 @@ class CommandCenter(QMainWindow):
         self.navigation.addItem(name)
 
     def select(self, panel: QWidget) -> None:
-        self.dismiss_selected_text()
         self.dismiss_clipboard_history()
         self.dismiss_screen()
         self.dismiss_maintenance()
@@ -372,9 +375,7 @@ class CommandCenter(QMainWindow):
         self.raise_()
         if activate:
             self.activateWindow()
-            if self.selected_text is not None and not self.selected_text.isHidden():
-                self.selected_text.focus_input()
-            elif self.clipboard_history is not None and not self.clipboard_history.isHidden():
+            if self.clipboard_history is not None and not self.clipboard_history.isHidden():
                 self.clipboard_history.query.setFocus(Qt.FocusReason.ShortcutFocusReason)
             elif self.screen_panel is not None and not self.screen_panel.isHidden():
                 self.screen_panel.capture.setFocus(Qt.FocusReason.ShortcutFocusReason)
@@ -403,8 +404,7 @@ class CommandCenter(QMainWindow):
         area = screen.availableGeometry()
         chat_selected = self.is_selected(self.chat)
         showing_transient = (
-            (self.selected_text is not None and not self.selected_text.isHidden())
-            or (self.clipboard_history is not None and not self.clipboard_history.isHidden())
+            (self.clipboard_history is not None and not self.clipboard_history.isHidden())
             or (self.screen_panel is not None and not self.screen_panel.isHidden())
             or (self.maintenance is not None and not self.maintenance.isHidden())
         )
@@ -490,35 +490,14 @@ class CommandCenter(QMainWindow):
         self.show_status("")
         self.chat.show_orb_result(response, recoverable=recoverable, citation=citation)
 
-    def show_selected_text(
-        self, capture: Capture | None, active_key: str, *, summarize: bool = False,
-    ) -> None:
-        self.select(self.chat)
-        self.show_status("")
-        if self.selected_text is None:
-            from luma.gui.selected_text import SelectedTextPanel
-
-            self.selected_text = SelectedTextPanel(self.settings, self.surface)
-            self.selected_text.back_requested.connect(self._back_from_selection)
-            self.selected_text.shortcut_requested.connect(self.selection_shortcut_requested.emit)
-            self.selected_text.job_finished.connect(self.job_finished.emit)
-            self.selected_text.activity.connect(lambda stage, count: self.activity.emit("selection", stage, count))
-            layout = self.surface.layout()
-            assert isinstance(layout, QVBoxLayout)
-            layout.addWidget(self.selected_text, 1)
-        self.pages.hide()
-        self.selected_text.show_capture(capture)
-        self.selected_text.set_shortcut_active(active_key)
-        self.selected_text.show()
-        self.present()
-        if summarize:
-            self.selected_text.prepare_summary()
-
-    def _back_from_selection(self) -> None:
-        self.dismiss_selected_text()
-        self.chat.question.setFocus(Qt.FocusReason.ShortcutFocusReason)
-
-    def show_screen(self, mode: Mode) -> None:
+    def show_screen(self, mode: Mode, source: str = "", question: str = "") -> None:
+        target = None
+        if source == "window":
+            from luma.screen import front_window
+            try:
+                target = front_window()
+            except (ImportError, AttributeError, RuntimeError, OSError):
+                pass
         self.select(self.chat)
         if self.screen_panel is None:
             from luma.gui.screen_panel import ScreenPanel
@@ -533,8 +512,9 @@ class CommandCenter(QMainWindow):
         self.pages.hide()
         self.show_status("")
         self.screen_panel.show()
-        self.screen_panel.begin(mode)
+        self.screen_panel.begin(mode, question=question)
         self.present()
+        self.screen_panel.use_source(source, target)
 
     def show_maintenance(self, mode: MaintenanceMode) -> None:
         panel = self.maintenance
@@ -576,13 +556,6 @@ class CommandCenter(QMainWindow):
         if self.screen_panel is not None and not self.screen_panel.isHidden():
             self.screen_panel.clear()
             self.screen_panel.hide()
-            self.pages.show()
-            self.reposition()
-
-    def dismiss_selected_text(self) -> None:
-        if self.selected_text is not None and not self.selected_text.isHidden():
-            self.selected_text.clear()
-            self.selected_text.hide()
             self.pages.show()
             self.reposition()
 
@@ -679,14 +652,16 @@ class CommandCenter(QMainWindow):
             self.panel_shortcut_status.setWordWrap(True)
             self.panel_shortcut_status.hide()
             form.addRow(self.panel_shortcut_status)
-        if self.updates is not None:
-            updates_form = QFormLayout()
-            add_update_settings(updates_form, self.updates, page)
-            layout.addLayout(form)
-            layout.addSpacing(14)
-            layout.addLayout(updates_form)
-        else:
-            layout.addLayout(form)
+            selection = QComboBox()
+            selection.setAccessibleName("Summarize selection shortcut")
+            selection.addItem("Off", "")
+            for key in KEYS:
+                selection.addItem(prefix + key, key)
+            selected = self.settings.value(SHORTCUT_KEY, "", type=str)
+            selection.setCurrentIndex(max(0, selection.findData(selected)))
+            selection.activated.connect(lambda _index: self.selection_shortcut_requested.emit(selection.currentData()))
+            form.addRow("Summarize selection", selection)
+        layout.addLayout(form)
         layout.addStretch()
         return page
 
@@ -868,6 +843,7 @@ class CommandCenter(QMainWindow):
         preview.clicked.connect(lambda: (show_message(""), feedback.preview(selected())))
         feedback.preview_changed.connect(refresh_preview)
         feedback.preview_message.connect(show_message)
+        feedback.preferences_changed.connect(message.hide)
         actions = QHBoxLayout()
         actions.addWidget(events, 1)
         actions.addWidget(enabled)
@@ -908,7 +884,7 @@ class CommandCenter(QMainWindow):
             return True
         if self.clipboard_history is not None and self.clipboard_history.busy:
             return True
-        return (self.selected_text is not None and self.selected_text.busy) or any(panel.busy for panel in (
+        return any(panel.busy for panel in (
             self.converter, self.chat, self.pdf_converter, self.media, self.calendar, self.automations,
             self.files, self.privacy,
         ))
@@ -916,7 +892,6 @@ class CommandCenter(QMainWindow):
     def cancel_jobs(self) -> None:
         self.dismiss_maintenance()
         self.dismiss_screen()
-        self.dismiss_selected_text()
         self.dismiss_clipboard_history()
         if self.clipboard_history is not None:
             self.clipboard_history.shutdown()
@@ -934,8 +909,8 @@ class CommandCenter(QMainWindow):
     def open_tool(self, tool: str) -> None:
         if tool.startswith(("window:", "diagnostics:")):
             self.desktop_action_requested.emit(tool)
-        elif tool == "selected-summary":
-            self.selection_summary_requested.emit()
+        elif tool.startswith("selection:"):
+            self.selection_requested.emit(tool.removeprefix("selection:"))
         elif tool == "converter":
             self.select(self.converter)
             self._clipboard_heic = False
@@ -960,12 +935,11 @@ class CommandCenter(QMainWindow):
                 if mode == supported:
                     self.show_maintenance(supported)
                     break
-        elif tool == "screen-extract":
-            self.show_screen("extract")
-        elif tool == "screen-summarize":
-            self.show_screen("summarize")
-        elif tool == "screen-visual":
-            self.show_screen("visual")
+        elif tool.startswith("screen-"):
+            mode, _, arguments = tool.removeprefix("screen-").partition(":")
+            source, _, question = arguments.partition(":")
+            if mode in {"extract", "summarize", "visual"}:
+                self.show_screen(cast("Mode", mode), source, question)
         elif tool == "calendar-connect":
             self.select(self.calendar)
             self.calendar.start_connect()
@@ -1160,10 +1134,12 @@ class CommandCenter(QMainWindow):
             self.voice_cancel_requested.emit()
 
     def hideEvent(self, event: QHideEvent) -> None:
-        self.dismiss_selected_text()
         self.dismiss_clipboard_history()
         self.dismiss_screen()
         self.dismiss_maintenance()
+        if self.chat.result_heading.text() == "Selected content":
+            self.chat.orb_result.clear()
+            self.chat.clear_orb_result()
         self._clipboard_heic = False
         if self.clipboard_history is not None:
             self.clipboard_history.cancel_image_import()
@@ -1175,7 +1151,7 @@ class CommandCenter(QMainWindow):
         super().hideEvent(event)
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        restore_focus = self.isActiveWindow() and (self.selected_text is None or self.selected_text.isHidden())
+        restore_focus = self.isActiveWindow()
         super().closeEvent(event)
         self.dismissed.emit()
         parent = self.parentWidget()

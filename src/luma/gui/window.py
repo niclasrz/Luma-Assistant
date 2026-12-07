@@ -8,10 +8,11 @@ import re
 import sqlite3
 import sys
 from collections.abc import Callable
-from datetime import datetime
+from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
-from time import monotonic
+from threading import Event
+from time import monotonic, time
 from typing import TYPE_CHECKING, cast, get_args
 
 from PySide6.QtCore import QPoint, Qt, QThread, QTimer, QUrl, Signal, Slot
@@ -81,16 +82,18 @@ from luma.search.catalog import needs_setup
 from luma.search.matcher import FileSearch
 from luma.selection import SHORTCUT_KEY
 from luma.selection.shortcut import PANEL_SHORTCUT
+from luma.version import RELEASE_VERSION
 
 if TYPE_CHECKING:
     from luma.agenda.sources import Saved
+    from luma.diagnostics import Request as PowerRequest
     from luma.diagnostics.power import KeepAwake
     from luma.gui.agenda_writer import AgendaWriter
     from luma.gui.agenda_writer import Proposal as EventProposal
     from luma.gui.command_center import CommandCenter
     from luma.gui.desktop_job import DesktopJob
     from luma.gui.desktop_organizer import DesktopOrganizer
-    from luma.gui.selected_text import CaptureWorker
+    from luma.gui.selected_text import CaptureWorker, SelectionWorker
     from luma.maintenance.journal import Outcome
     from luma.maintenance.organize import Proposal
     from luma.maintenance.plans import Plan
@@ -143,6 +146,9 @@ class LumaWindow(QMainWindow):
         self._command_center: CommandCenter | None = None
         self._tool_requested_for_voice = False
         self._selection_worker: CaptureWorker | None = None
+        self._selection_answer: SelectionWorker | None = None
+        self._selection_action = ("Summarize", "")
+        self._selection_until = 0.0
         self._desktop_worker: DesktopJob | None = None
         self._organizer: DesktopOrganizer | None = None
         self._agenda: AgendaWriter | None = None
@@ -156,11 +162,12 @@ class LumaWindow(QMainWindow):
         self._asked_at = -10.0
         self._desktop_report = False
         self._desktop_voice = False
-        self._summary_capture = False
-        self._summary_until = 0.0
         self._desktop_kind = ""
         self._web_offline: set[str] = set()
         self._power: KeepAwake | None = None
+        self._power_condition = None
+        self._power_tick = QTimer(self, interval=1000)
+        self._power_tick.timeout.connect(self._refresh_power)
         self._notch: StatusPill | None = None
         self._now_playing: NowPlaying | None = None
         self._windows: WindowManager | None = None
@@ -248,14 +255,13 @@ class LumaWindow(QMainWindow):
         about = menu.addAction("About Luma")
         about.setMenuRole(QAction.MenuRole.AboutRole)
         about.triggered.connect(
-            lambda: QMessageBox.about(self, "About Luma", "Luma Assistant 0.1.1 (development)\nLocal voice-controlled desktop assistant")
+            lambda: QMessageBox.about(self, "About Luma", f"Luma Assistant {RELEASE_VERSION}\nLocal voice-controlled desktop assistant")
         )
         command_center = menu.addAction("Open Luma Panel…")
         command_center.setShortcut(QKeySequence("Ctrl+Shift+Space"))
         command_center.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
         command_center.triggered.connect(self._show_command_center)
         self.addAction(command_center)
-        menu.addAction("Selected Text…").triggered.connect(lambda: self._show_selected_text())
         menu.addAction("Screen Understanding…").triggered.connect(self._show_screen_understanding)
         setup = menu.addAction("Model Setup…")
         setup.triggered.connect(lambda: ModelSetupDialog(self).exec())
@@ -332,6 +338,9 @@ class LumaWindow(QMainWindow):
             self._command_center.voice_cancel_requested.connect(self.manager.cancel_voice)
             self._command_center.voice_cancel_requested.connect(self._cancel_desktop_action)
             self._command_center.desktop_action_requested.connect(self._start_desktop_action)
+            self._command_center.power_settings.start_requested.connect(self._start_power_session)
+            self._command_center.power_settings.stop_requested.connect(lambda: self._request_power(False, None))
+            self._refresh_power()
             self._command_center.chat.response_completed.connect(self._on_chat_completed)
             self._command_center.appearance_changed.connect(self._configure_notch)
             if sys.platform in ("darwin", "win32"):
@@ -339,13 +348,13 @@ class LumaWindow(QMainWindow):
             for panel in (self._command_center.converter, self._command_center.pdf_converter, self._command_center.media):
                 panel.task_completed.connect(self._on_task_completed)
             self._command_center.dismissed.connect(self._dismiss_response)
-            self._command_center.dismissed.connect(self._cancel_selection_summary)
+            self._command_center.dismissed.connect(self._cancel_selection)
             self._command_center.recover_file.connect(self._recover_file)
             self._command_center.files_requested.connect(self._choose_file)
             self._command_center.index_tool_requested.connect(self._on_tool_requested)
             self._command_center.desktop_organize_requested.connect(self._organize_desktop)
             self._command_center.selection_shortcut_requested.connect(self._set_selection_shortcut)
-            self._command_center.selection_summary_requested.connect(self._summarize_typed_selection)
+            self._command_center.selection_requested.connect(self._read_selection)
             self._command_center.panel_shortcut_requested.connect(self._set_panel_shortcut)
             self._command_center.set_panel_shortcut(self._panel_key, self._panel_shortcut_failed)
         return self._command_center
@@ -393,7 +402,6 @@ class LumaWindow(QMainWindow):
             return
         panels: tuple[tuple[Source, QWidget | None], ...] = (
             ("calendar", center.calendar), ("files", center.files), ("screen", center.screen_panel),
-            ("selection", center.selected_text),
         )
         for source, panel in panels:
             if panel is not None and not panel.busy:
@@ -469,6 +477,7 @@ class LumaWindow(QMainWindow):
             self._now_playing.configure()
             self._update_playback_menu(self._now_playing.current)
         self._refresh_notch()
+        self._refresh_power()
         if self._clarification_token:
             self._present_clarification(self._clarification_token, redisplay=True)
 
@@ -568,47 +577,48 @@ class LumaWindow(QMainWindow):
         except (OSError, ValueError, ImportError):
             self._selection_shortcut_failed = True
         self.window_settings.settings.setValue(SHORTCUT_KEY, self._selection_key)
-        panel = self._command_center.selected_text if self._command_center is not None else None
-        if panel is not None:
-            panel.set_shortcut_active(self._selection_key)
-            if self._selection_shortcut_failed:
-                panel.status.setText("The shortcut is unavailable. Choose another chord, or paste a passage.")
+        if self._selection_shortcut_failed and self._command_center is not None:
+            self._command_center.show_status("The selection shortcut is unavailable. Choose another in Settings.")
 
     @Slot()
-    def _summarize_typed_selection(self) -> None:
-        # Typing in the assistant changes the foreground app. Reacquire the
-        # selection only on a new explicit shortcut press in the source app.
-        self._summary_until = monotonic() + 60
-        self._show_selected_text(summarize=True)
-
-    @Slot()
-    def _cancel_selection_summary(self) -> None:
-        self._summary_until = 0
-        if self._summary_capture and self._selection_worker is not None:
-            self._selection_worker.requestInterruption()
+    def _cancel_selection(self) -> None:
+        self._selection_until = 0.0
+        for worker in (self._selection_worker, self._selection_answer):
+            if worker is not None:
+                worker.requestInterruption()
 
     @Slot()
     def _capture_selected_text(self) -> None:
-        if not self._selection_key:
-            return
-        self._start_selection_capture(summarize=monotonic() < self._summary_until)
+        if self._selection_key:
+            action = self._selection_action if monotonic() < self._selection_until else ("Summarize", "")
+            self._read_selection(":".join(action))
 
-    def _start_selection_capture(self, *, summarize: bool) -> None:
-        if self._closing or self._selection_worker is not None:
+    @Slot(str)
+    def _read_selection(self, query: str) -> None:
+        if self._closing or self._selection_worker is not None or self._selection_answer is not None:
             return
         from luma.gui.selected_text import CaptureWorker, approved_apps
 
-        self._summary_until = 0
-        self._summary_capture = summarize
-        if sys.platform == "win32":
-            # First import initializes COM on the GUI thread. The worker uses its own MTA.
-            try:
-                import_module("comtypes")
-            except (ImportError, OSError, RuntimeError):
-                self._show_selected_text(summarize=summarize)
-                return
-        worker = CaptureWorker(approved_apps(self.window_settings.settings), self)
+        action, _, language = query.partition(":")
+        self._selection_action = (action, language)
+        self._selection_until = monotonic() + 60
+        provider = None
+        try:
+            if sys.platform == "win32":
+                import_module("comtypes")  # Initialize before the worker opens its own COM apartment.
+            elif sys.platform == "darwin":
+                from luma.screen.macos import front_window
+                from luma.selection.macos import MacSelection
+
+                window = front_window()
+                if window is not None:
+                    provider = MacSelection(window[0])
+        except (ImportError, OSError, RuntimeError, AttributeError):
+            self._selection_result("", "Selection is unavailable. Paste the passage in Assistant.")
+            return
+        worker = CaptureWorker(approved_apps(self.window_settings.settings), self, provider)
         self._selection_worker = worker
+        self._begin_notch("selection", Status.SELECTED_TEXT)
         worker.completed.connect(self._selection_captured)
         worker.finished.connect(self._selection_finished)
         worker.finished.connect(worker.deleteLater)
@@ -616,24 +626,92 @@ class LumaWindow(QMainWindow):
 
     @Slot(object)
     def _selection_captured(self, capture: Capture) -> None:
-        if self._selection_worker is not None and not self._selection_worker.isInterruptionRequested():
-            self._show_selected_text(capture, summarize=self._summary_capture)
+        from luma.gui.selected_text import (
+            APPROVALS_KEY,
+            STATUS_TEXT,
+            SelectionWorker,
+            approved_apps,
+        )
+        from luma.selection import Status as SelectionStatus
+        from luma.selection.actions import Action, Language, messages_for
+
+        if self._closing or self._selection_worker is None or self._selection_worker.isInterruptionRequested():
+            return
+        center = self._ensure_command_center()
+        if center is None:
+            return
+        settings = self.window_settings.settings
+        if capture.status is SelectionStatus.APP_APPROVAL and capture.source is not None:
+            source = capture.source
+
+            def approve() -> None:
+                if self._closing or monotonic() >= self._selection_until:
+                    center.show_status("The selection request expired. Select the text again.")
+                    return
+                settings.setValue(APPROVALS_KEY, sorted(approved_apps(settings) | {source.identifier}))
+                center.show_status("App approved. Repeat your request to read the selection.")
+
+            self._finish_notch("selection", Status.CONFIRMATION)
+            center.select(center.chat)
+            center.show_status(f"Allow Luma to read explicit selections in {source.name}?", action=("Approve", approve))
+            center.present(activate=False)
+            return
+        if capture.status is SelectionStatus.PERMISSION and sys.platform == "darwin":
+            from luma.selection.macos import request_accessibility
+
+            def request_access() -> None:
+                try:
+                    request_accessibility()
+                except (ImportError, OSError, RuntimeError):
+                    center.show_status("Open Privacy & Security to grant Accessibility access.")
+
+            center.select(center.chat)
+            center.show_status("Allow Accessibility access to read selected text.",
+                               action=("Request access", request_access))
+            center.present(activate=False)
+            return
+        if capture.status is not SelectionStatus.OK:
+            message = STATUS_TEXT.get(capture.status, "No readable selection. Select or paste the passage in Assistant.")
+            if self._selection_key:
+                shortcut = ("⌘⇧" if sys.platform == "darwin" else "Ctrl+Shift+") + self._selection_key
+                message += f" In the source app, use {shortcut} to retry."
+            self._selection_result("", message)
+            return
+        action, language = self._selection_action
+        messages = messages_for(Action(action), capture.text, language=Language(language) if language else None)
+        worker = SelectionWorker(messages, self)
+        self._selection_answer = worker
+        worker.completed.connect(self._selection_result)
+        worker.finished.connect(self._selection_answer_finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    @Slot(str, str)
+    def _selection_result(self, result: str, error: str) -> None:
+        if self._closing:
+            return
+        center = self._ensure_command_center()
+        if center is not None:
+            self.reply.hide()
+            center.select(center.chat)
+            center.show_status("")
+            center.chat.show_orb_result(result or error, recoverable=False, heading="Selected content")
+            center.present(activate=False)
+        self._finish_notch("selection", Status.ERROR if error else Status.DONE)
+        self.feedback.play(Cue.ERROR if error else Cue.RESPONSE)
 
     @Slot()
     def _selection_finished(self) -> None:
         self._selection_worker = None
-        self._summary_capture = False
+        if self._selection_answer is None:
+            self._finish_notch("selection", only_active=True)
         self._on_center_job_finished()
 
-    def _show_selected_text(self, capture: Capture | None = None, *, summarize: bool = False) -> None:
-        if capture is None and self._selection_worker is not None:
-            self._selection_worker.requestInterruption()
-        center = self._ensure_command_center()
-        if center is not None:
-            self.reply.hide()
-            center.show_selected_text(capture, self._selection_key, summarize=summarize)
-            if self._selection_shortcut_failed and center.selected_text is not None:
-                center.selected_text.status.setText("The shortcut is unavailable. Choose another chord, or paste a passage.")
+    @Slot()
+    def _selection_answer_finished(self) -> None:
+        self._selection_answer = None
+        self._finish_notch("selection", only_active=True)
+        self._on_center_job_finished()
 
     def _on_tool_requested(self, tool: str) -> None:
         if self._closing:
@@ -672,9 +750,9 @@ class LumaWindow(QMainWindow):
             # Refresh folder watchers and the index status after a requested scan.
             self.index_manager.schedule(resume=True)
             return
-        if tool == "selected-summary":
+        if tool.startswith("selection:") or tool == "selected-summary":
             self._return_to_idle()
-            self._start_selection_capture(summarize=True)
+            self._read_selection(tool.removeprefix("selection:") if tool.startswith("selection:") else "Summarize:")
             return
         if tool.startswith(("window:", "diagnostics:")):
             self._start_desktop_action(tool, voice=True)
@@ -811,15 +889,28 @@ class LumaWindow(QMainWindow):
         diagnostic = tool.startswith("diagnostics:")
         if diagnostic:
             from luma.diagnostics import parse as parse_diagnostic
+            from luma.diagnostics import session_request
 
-            measurement = parse_diagnostic(tool.removeprefix("diagnostics:"))
+            original, _, answer = tool.removeprefix("diagnostics:").partition(" || ")
+            measurement = parse_diagnostic(original)
             if measurement is None:
                 self._display_result("That system action is unavailable.")
                 return
-            if measurement.kind in {"keep", "stop"}:
+            if measurement.kind in {"keep", "stop", "power-status"}:
                 if voice:
                     self._finish_notch("voice")
-                self._request_power(measurement.kind == "keep", measurement.seconds)
+                if measurement.kind == "power-status":
+                    self._power_result(self._power_label() or "Keep Awake is inactive.")
+                elif measurement.kind == "stop":
+                    self._request_power(False, None)
+                else:
+                    reply = session_request(answer) if answer else None
+                    if reply is not None:
+                        measurement = replace(
+                            reply, closed_lid=measurement.closed_lid or reply.closed_lid,
+                            display=measurement.display if reply.display is None else reply.display,
+                        )
+                    self._start_power_session(measurement)
                 return
             from luma.diagnostics.measure import report
 
@@ -883,47 +974,153 @@ class LumaWindow(QMainWindow):
             if answer == QMessageBox.StandardButton.Yes:
                 request_permission()
 
-    def _request_power(self, start: bool, duration: int | None) -> None:
-        from luma.diagnostics.power import KeepAwake, PowerError
-
-        try:
-            if start:
-                if duration is None:
-                    raise PowerError("Specify a duration from 1 minute to 24 hours, such as “two hours”.")
-                if self._power is None:
-                    self._power = KeepAwake(self.keep_awake_changed.emit)
-                deadline = self._power.start(duration)
-                end = datetime.fromtimestamp(deadline).strftime("%H:%M")
-                message = f"Keep Awake requested until {end}. The display can still sleep."
-                if sys.platform == "win32":
-                    message += " Windows power policy can end the request sooner."
-            else:
-                message = ("Keep Awake stopped." if self._power is not None and self._power.stop()
-                           else "Keep Awake is inactive.")
-        except PowerError as error:
-            if self._power is not None:
-                self._power_status(self._power.deadline, "")
-            self._display_result(str(error))
+    def _power_result(self, message: str, *, error: bool = False) -> None:
+        self._display_result(message)
+        center = self._command_center
+        if center is not None and center.isVisible():
+            center.show_status(message)
+            if center.is_selected(center.chat):
+                center.chat.show_orb_result(message, recoverable=False, heading="Keep Awake")
+        if error:
             self.feedback.play(Cue.ERROR)
+
+    def _request_power(self, start: bool, duration: int | None) -> None:
+        from luma.diagnostics import Request
+        from luma.diagnostics.power import PowerError
+
+        if start:
+            self._start_power_session(Request("keep", duration))
+            return
+        try:
+            stopped = self._power is not None and self._power.stop()
+        except PowerError as error:
+            self._power_result(str(error), error=True)
         else:
-            self._display_result(message)
-            self.feedback.play(Cue.TASK)
+            self._power_result("Keep Awake stopped." if stopped else "Keep Awake is inactive.")
+
+    @Slot(object)
+    def _start_power_session(self, request: PowerRequest) -> None:
+        from luma.diagnostics.power import (
+            KeepAwake,
+            PowerError,
+            Session,
+            application_condition,
+            until_seconds,
+        )
+
+        settings = self.window_settings.settings
+        system = settings.value("awake/system", True, type=bool) is True
+        display = settings.value("awake/display", False, type=bool) is True if request.display is None else request.display
+        ac_only = settings.value("awake/ac", False, type=bool) is True
+        battery = settings.value("awake/battery", 20, type=int)
+        seconds, label = request.seconds, "Indefinitely"
+        condition = tracked = None
+        try:
+            if request.session == "until":
+                seconds = until_seconds(request.target.casefold().removeprefix("until "))
+                if seconds is None:
+                    raise PowerError("Choose a future time within 48 hours, such as 18:30 or tomorrow morning.")
+            elif request.session == "application":
+                if not request.target:
+                    raise PowerError("Enter the name of a running application.")
+                condition = application_condition(request.target)
+                label = f"While {request.target} runs"
+            elif request.session in {"task", "download"}:
+                tracked = self._track_power_operation(download=request.session == "download")
+                if tracked is None:
+                    raise PowerError("Start a Luma update download first." if request.session == "download"
+                                     else "Start a supported Luma task, such as a conversion, first.")
+                flag = Event()
+                flag.set()
+                condition = flag.is_set
+                tracked = (tracked, flag)
+                label = "Luma update download" if request.session == "download" else "Luma task"
+            elif seconds is None and request.session != "indefinite":
+                raise PowerError("Choose a duration or an indefinite session.")
+            if request.closed_lid and sys.platform != "darwin":
+                raise PowerError("Windows lid behavior is managed by your system power settings.")
+            if self._power is None:
+                self._power = KeepAwake(self.keep_awake_changed.emit)
+            self._power.start_session(Session(
+                seconds, system, display, ac_only, min(90, max(10, battery if isinstance(battery, int) else 20)),
+                request.closed_lid, label, condition,
+            ))
+            self._power_condition = tracked
+        except (OSError, PowerError) as error:
+            self._power_result(str(error), error=True)
+            return
+        message = self._power_label()
+        message += ". Display sleep prevented." if display else ". The display can sleep."
+        if request.closed_lid:
+            message += " Keep the closed Mac ventilated and out of bags or sleeves."
+        self._power_result(message)
+
+    def _track_power_operation(self, *, download: bool):
+        if download:
+            worker = self.updates.worker
+            if worker is not None and worker.release is not None:
+                return lambda: self.updates.worker is worker
+            return None
+        center = self._command_center
+        if center is None:
+            return None
+        panel = next((panel for panel in (center.converter, center.pdf_converter, center.media, center.files)
+                      if panel.busy), None)
+        return (lambda: panel.busy) if panel is not None else None
+
+    def _power_label(self) -> str:
+        if self._power is None:
+            return ""
+        deadline = self._power.deadline
+        if deadline is not None:
+            minutes = max(0, int((deadline - time() + 59) // 60))
+            hours, minutes = divmod(minutes, 60)
+            remaining = f"{hours}h {minutes:02d}m" if hours else f"{minutes}m"
+            return f"Keep Awake · {remaining} remaining"
+        if (session := self._power.session) is not None:
+            return f"Keep Awake · {session.label}"
+        return ""
+
+    def _refresh_power(self) -> None:
+        if self._power_condition is not None:
+            running, flag = self._power_condition
+            if not running():
+                flag.clear()
+        label = self._power_label()
+        self.keep_awake_label.setVisible(bool(label))
+        if label:
+            self.keep_awake_label.setText(label)
+            self._style_floating_labels()
+        if self._notch is not None:
+            self._notch.awake(label)
+        if self._command_center is not None:
+            session = self._power.session if self._power is not None else None
+            conditions = ""
+            if session is not None:
+                conditions = f"Battery cutoff {session.battery_minimum}%"
+                if session.ac_only or session.closed_lid:
+                    conditions += " · External power required"
+                if session.closed_lid:
+                    conditions += " · External display required"
+                conditions += " · Display sleep prevented" if session.display else " · Display can sleep"
+            self._command_center.power_settings.show_session(label, conditions, active=bool(label))
 
     @Slot(object, str)
     def _power_status(self, deadline: float | None, message: str) -> None:
         if self._closing or (self._power is not None and self._power.deadline != deadline):
             return
-        if deadline is None:
-            self.keep_awake_label.hide()
-        else:
-            text = "Keep Awake · " + datetime.fromtimestamp(deadline).strftime("%H:%M")
-            self.keep_awake_label.setText(text)
-            self._style_floating_labels()
-            self.keep_awake_label.show()
-        self._finish_notch("power", Status.AWAKE if deadline is not None else Status.AWAKE_ENDED)
+        was_active = self._power_tick.isActive()
+        self._refresh_power()
+        active = bool(self._power_label())
+        if active and not was_active:
+            self._power_tick.start()
+        elif not active:
+            self._power_tick.stop()
+            self._power_condition = None
+        if active != was_active:
+            self.feedback.play(Cue.AWAKE_START if active else Cue.AWAKE_END)
         if message:
-            self._display_result(message)
-            self.feedback.play(Cue.TASK if deadline is None else Cue.ERROR)
+            self._power_result(message, error=active)
 
     @Slot(Qt.ApplicationState)
     def _check_power_deadline(self, state: Qt.ApplicationState) -> None:
@@ -1451,7 +1648,6 @@ class LumaWindow(QMainWindow):
         self.context_menu.show_result_requested.connect(self._show_last_result)
         self.context_menu.menu.addSeparator()
         self.context_menu.menu.addAction("Open Luma Panel…").triggered.connect(self._show_command_center)
-        self.context_menu.menu.addAction("Selected Text…").triggered.connect(lambda: self._show_selected_text())
         self.context_menu.menu.addAction("Screen Understanding…").triggered.connect(self._show_screen_understanding)
         if sys.platform == "win32":
             self.context_menu.menu.addSeparator()
@@ -1473,6 +1669,7 @@ class LumaWindow(QMainWindow):
         self.manager.file_opened.connect(self._remember_file_search)
         self.manager.selection_ready.connect(self._on_file_selection_voice)
         self.manager.wake_detected.connect(self._on_wake_detected)
+        self.manager.wake_capture_ended.connect(self._on_wake_capture_ended)
         self.manager.listening_started.connect(self._on_listening_started)
         self.manager.answer_listening.connect(self._on_answer_listening)
         self.manager.answer_ended.connect(self._on_answer_ended)
@@ -1660,6 +1857,10 @@ class LumaWindow(QMainWindow):
         self._finish_notch("voice", Status.ERROR)
         self.feedback.play(Cue.ERROR)
 
+    @Slot()
+    def _on_wake_capture_ended(self) -> None:
+        self.feedback.capture_active(False)
+
     @Slot(object, str)
     def _notch_chat_result(self, card: ResultCard | None, text: str) -> None:
         if "chat" not in self._web_offline:
@@ -1753,6 +1954,7 @@ class LumaWindow(QMainWindow):
         self._shutdown_poll.start()
         self._close_notch()
         self._update_notice_timer.stop()
+        self._power_tick.stop()
         self.updates.shutdown()
         clarifications.clear()
         if self._clarification_token:
@@ -1772,8 +1974,7 @@ class LumaWindow(QMainWindow):
         if self._panel_shortcut is not None:
             self._panel_shortcut.close()
             self._panel_shortcut = None
-        if self._selection_worker is not None:
-            self._selection_worker.requestInterruption()
+        self._cancel_selection()
         self.automations.shutdown()
         if self._command_center is not None:
             self._command_center.cancel_jobs()
@@ -1805,7 +2006,7 @@ class LumaWindow(QMainWindow):
         for busy, name in (
             (not self._shutdown_complete, "voice input"), (not self._index_stopped, "file indexing"),
             (self.file_worker is not None, "opening a file"), (self.automations.busy, "scheduled workflow"),
-            (self._selection_worker is not None, "selected text"), (self._desktop_worker is not None, "desktop action"),
+            (self._selection_worker is not None or self._selection_answer is not None, "selected text"), (self._desktop_worker is not None, "desktop action"),
             (self.feedback.shutting_down, "shutdown sound"),
             (self.updates.worker is not None, "checking or downloading an update"),
             (self._clarification_worker is not None, "clarification reply"),

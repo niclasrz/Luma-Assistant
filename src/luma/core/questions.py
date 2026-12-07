@@ -11,6 +11,7 @@ from luma.agenda import request as calendar
 from luma.core.clarification import Choice, PendingRequest, Resolution, normalize
 from luma.core.command import Command, Intent, file_selection_command
 from luma.core.execution import ActionResult
+from luma.diagnostics import Request, session_request
 from luma.maintenance import MaintenanceError, native
 from luma.maintenance.scope import Identity, Scope, safe_name
 from luma.nlu import everyday
@@ -248,4 +249,52 @@ def move_question(original: str, source: Path | None = None) -> PendingRequest:
         "Which file should I move?" if source is None else "Where should I move it?", accept, advance,
         (Choice("Select file", "", editor="file"),) if source is None else (Choice("Choose folder", "", editor="folder"),),
         "explicit approval of source and destination", (source.name,) if source else (),
+    )
+
+
+def power_question(original: str, request: Request) -> PendingRequest:
+    from luma.diagnostics.power import until_seconds
+
+    german = normalize(original).startswith(("halte ", "wachhalten", "lass "))
+
+    def accept(text: str) -> str | None:
+        text = normalize(text).removeprefix("actually ").removeprefix("make it ").removeprefix("stattdessen ")
+        if re.fullmatch(r"\d{1,2}:\d{2}", text):
+            text = f"until {text}"
+        reply = session_request(text)
+        if reply is None or (reply.session == "until" and until_seconds(reply.target) is None):
+            return None
+        return text if reply.seconds or reply.session else None
+
+    def advance(value: object) -> Resolution:
+        return Resolution(Intent.DIAGNOSTICS, Command(Intent.DIAGNOSTICS, f"{original} || {value}"))
+
+    choices = (
+        Choice("30 min", "30 minutes"), Choice("1 h", "1 hour"),
+        Choice("Unbegrenzt" if german else "Indefinitely", "indefinitely"),
+        Choice("Uhrzeit wählen" if german else "Choose time", "", editor="time"),
+    )
+    return PendingRequest(Intent.DIAGNOSTICS, original, request, "duration",
+                          "Wie lange soll dein Mac wach bleiben?" if german else "How long should Keep Awake run?",
+                          accept, advance, choices, "explicit temporary sleep request")
+
+
+def selection_language_question(original: str) -> PendingRequest:
+    languages = {"english": "English", "englisch": "English", "german": "German", "deutsch": "German"}
+    return PendingRequest(
+        Intent.SELECTED_SUMMARY, original, "translate", "language", "Translate into which language?",
+        lambda text: languages.get(normalize(text).removeprefix("into ").removeprefix("to ")),
+        lambda value: Resolution(Intent.SELECTED_SUMMARY, Command(Intent.SELECTED_SUMMARY, f"Translate:{value}")),
+        (Choice("English", "English"), Choice("German", "German")),
+    )
+
+
+def screen_question(original: str) -> PendingRequest:
+    aliases = {"window": "window", "active window": "window", "display": "region", "region": "region",
+               "choose area": "region", "screenshot": "image", "image": "image"}
+    return PendingRequest(
+        Intent.SCREEN, original, original, "screen source", "Which content should I look at?",
+        lambda text: aliases.get(normalize(text)),
+        lambda value: Resolution(Intent.SCREEN, Command(Intent.SCREEN, f"visual:{value}:{original}")),
+        (Choice("Active window", "window"), Choice("Choose area", "region"), Choice("Screenshot", "image")),
     )

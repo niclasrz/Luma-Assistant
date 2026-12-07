@@ -21,6 +21,9 @@ jobs:
           python-version: "3.12"
           architecture: arm64
       - name: Install locked macOS dependencies and test tools
+        env:
+          CMAKE_ARGS: -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF
+          CMAKE_BUILD_PARALLEL_LEVEL: "4"
         run: |
           python -m pip install -r scripts/release/requirements-arm64.lock -e '.[dev]'
       - name: Check dependencies and source

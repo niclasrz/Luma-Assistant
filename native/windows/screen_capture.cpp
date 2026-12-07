@@ -7,6 +7,7 @@
 #include <dwmapi.h>
 #include <roapi.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
+#include <windows.graphics.capture.interop.h>
 #include <shobjidl_core.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.Capture.h>
@@ -159,6 +160,32 @@ fire_and_forget pick(HWND parent, std::shared_ptr<Capture> job) {
     }
 }
 
+fire_and_forget capture_window(HWND window, DWORD expected_pid, std::shared_ptr<Capture> job) {
+    try {
+        DWORD actual_pid = 0;
+        if (!GraphicsCaptureSession::IsSupported() || !IsWindowVisible(window) || IsIconic(window)
+            || !GetWindowThreadProcessId(window, &actual_pid) || actual_pid != expected_pid
+            || actual_pid == GetCurrentProcessId()) {
+            job->finish(Unavailable);
+            co_return;
+        }
+        DWORD affinity = 0;
+        if (GetWindowDisplayAffinity(window, &affinity) && affinity != WDA_NONE) {
+            job->finish(Denied);
+            co_return;
+        }
+        const auto factory = get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
+        GraphicsCaptureItem item{nullptr};
+        check_hresult(factory->CreateForWindow(window, guid_of<GraphicsCaptureItem>(), put_abi(item)));
+        co_await resume_background();
+        take_frame(item, job);
+    } catch (const hresult_error &error) {
+        job->finish(error.code() == E_ACCESSDENIED ? Denied : Unavailable);
+    } catch (...) {
+        job->finish(Unavailable);
+    }
+}
+
 class Apartment {
 public:
     Apartment() : result(RoInitialize(RO_INIT_SINGLETHREADED)) {}
@@ -167,12 +194,14 @@ public:
 };
 } // namespace
 
-extern "C" __declspec(dllexport) void *luma_capture_start(HWND parent, Callback callback) noexcept {
+extern "C" __declspec(dllexport) void *luma_capture_start(
+    HWND parent, HWND target, DWORD target_pid, Callback callback) noexcept {
     try {
         thread_local Apartment apartment;
         winrt::check_hresult(apartment.result);
         auto handle = std::make_unique<std::shared_ptr<Capture>>(std::make_shared<Capture>(callback));
-        pick(parent, *handle);
+        if (target) capture_window(target, target_pid, *handle);
+        else pick(parent, *handle);
         return handle.release();
     } catch (...) {
         callback(Unavailable, 0, 0, nullptr);

@@ -32,7 +32,7 @@ def _strings(framework):
 
 
 class MacLease:
-    def __init__(self, identifier: int, deadline: float, release) -> None:
+    def __init__(self, identifier: int, deadline: float | None, release) -> None:
         self.identifier: int | None = identifier
         self._deadline = deadline
         self._release = release
@@ -44,13 +44,41 @@ class MacLease:
         result = self._release(self.identifier)
         # The native timeout already removed the ID on this path. macOS can
         # report either kIOReturnBadArgument or kIOReturnNotFound for that ID.
-        expired = monotonic() >= self._deadline and result in {0xE00002C2, 0xE00002F0}
+        expired = self._deadline is not None and monotonic() >= self._deadline and result in {0xE00002C2, 0xE00002F0}
         if result != 0 and not expired:
             raise PowerError("macOS did not confirm release of the power assertion.")
         self.identifier = None
 
 
-def request(seconds: int) -> MacLease:
+class MacSession:
+    def __init__(self, assertions: list[MacLease]) -> None:
+        self.assertions = assertions
+
+    def close(self) -> None:
+        error = None
+        for lease in self.assertions:
+            try:
+                lease.close()
+            except PowerError as problem:
+                error = problem
+        if error is not None:
+            raise error
+
+
+def request(seconds: int | None, *, system: bool = True, display: bool = False) -> MacSession:
+    assertions = []
+    try:
+        if system:
+            assertions.append(_request_assertion(b"PreventUserIdleSystemSleep", seconds))
+        if display:
+            assertions.append(_request_assertion(b"PreventUserIdleDisplaySleep", seconds))
+    except PowerError:
+        MacSession(assertions).close()
+        raise
+    return MacSession(assertions)
+
+
+def _request_assertion(kind: bytes, seconds: int | None) -> MacLease:
     try:
         kit, foundation = _libraries()
         string, free = _strings(foundation)
@@ -61,14 +89,14 @@ def request(seconds: int) -> MacLease:
     except (OSError, AttributeError) as error:
         raise PowerError("Native macOS sleep assertions are unavailable.") from error
     values = [string(value) for value in (
-        b"PreventUserIdleSystemSleep", b"Luma Keep Awake", b"TimeoutActionRelease",
+        kind, b"Luma Keep Awake", b"TimeoutActionRelease",
     )]
     try:
         identifier = code()
-        if not all(values) or create(values[0], values[1], None, None, None, seconds,
+        if not all(values) or create(values[0], values[1], None, None, None, seconds or 0,
                                      values[2], ctypes.byref(identifier)) != 0:
             raise PowerError("macOS denied the idle-sleep assertion.")
-        return MacLease(identifier.value, monotonic() + seconds, release)
+        return MacLease(identifier.value, monotonic() + seconds if seconds is not None else None, release)
     finally:
         for value in values:
             if value:

@@ -486,16 +486,22 @@ def _command_registry(
     def screen(item: ActionRequest) -> ActionResult:
         if on_tool_opened is None:
             return ActionResult("Open the Luma desktop panel to use screen tools.", False, "ui_unavailable", log=False)
-        on_tool_opened(f"screen-{item.command.target}")
-        return ActionResult("Choose a screen source or image in Luma.", True, log=False)
+        target = item.command.target or "extract"
+        if target == "context":
+            return _ask(questions.screen_question(item.input_text), on_tool_opened)
+        on_tool_opened(f"screen-{target}")
+        return ActionResult("Choose a screen source or image in Luma." if ":" not in target else
+                            "Screen tools opened in Assistant.", True, log=False)
 
     registry.register(Capability(Intent.SCREEN, "Open screen understanding"), screen)
 
-    def selected_summary(_item: ActionRequest) -> ActionResult:
+    def selected_summary(item: ActionRequest) -> ActionResult:
         if on_tool_opened is None:
             return ActionResult("Open the Luma desktop panel to summarize a selection.", False, "ui_unavailable", log=False)
-        on_tool_opened("selected-summary")
-        return ActionResult("Opened the on-device selection tool.", True, log=False)
+        if item.command.target == "Translate:":
+            return _ask(questions.selection_language_question(item.input_text), on_tool_opened)
+        on_tool_opened(f"selection:{item.command.target or 'Summarize:'}")
+        return ActionResult("Reading the selection on-device…", True, log=False)
 
     registry.register(Capability(Intent.SELECTED_SUMMARY, "Summarize explicitly selected text"), selected_summary)
     def window(item: ActionRequest) -> ActionResult:
@@ -507,8 +513,20 @@ def _command_registry(
     registry.register(Capability(Intent.WINDOW, "Manage selected windows"), window)
 
     def diagnostics(item: ActionRequest) -> ActionResult:
+        from luma.diagnostics import parse, session_request
+        from luma.diagnostics.power import until_seconds
+
         if on_tool_opened is None:
             return ActionResult("Open Luma's desktop panel to use system tools.", False, "ui_unavailable", log=False)
+        original, _, reply = (item.command.target or "").partition(" || ")
+        request = parse(original)
+        if request is not None and request.kind == "keep" and not reply:
+            needs_duration = not request.seconds and not request.session
+            invalid_end = request.session == "until" and until_seconds(request.target) is None
+            if needs_duration or invalid_end:
+                return _ask(questions.power_question(original, request), on_tool_opened)
+        if reply and session_request(reply) is None:
+            return ActionResult("Choose a supported Keep Awake session.", False, log=False)
         on_tool_opened(f"diagnostics:{item.command.target}")
         return ActionResult("Running the requested system action…", True, log=False)
 

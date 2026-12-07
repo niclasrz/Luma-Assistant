@@ -30,6 +30,7 @@ def v2_checks(window, center) -> dict[str, bool | None]:
         write_profiles,
     )
     from luma.core import controller
+    from luma.diagnostics import Request
     from luma.gui import update_settings, voice_worker
     from luma.gui.feedback import CUE_LABELS, Cue
     from luma.gui.model_setup import ModelSetupDialog
@@ -143,8 +144,48 @@ def v2_checks(window, center) -> dict[str, bool | None]:
     send("Cancel")
 
 
+    if os.environ.get("LUMA_SMOKE_V2_POWER") == "1":
+        from datetime import UTC
+        from subprocess import check_output
+
+        settings.setValue("awake/battery", 10)
+        center.select(center.settings_group)
+        center.settings_group.navigation.setCurrentText("Keep Awake")
+        assert wait(lambda: center.power_settings.isVisible())
+
+        def snapshot(stage):
+            assertions = check_output(("/usr/bin/pmset", "-g", "assertions"), text=True)
+            return {
+                "stage": stage, "utc": datetime.now(UTC).isoformat(),
+                "requests": [line.strip() for line in assertions.splitlines() if "Luma Keep Awake" in line],
+            }
+
+        before = snapshot("before")
+        window._start_power_session(Request("keep", 900))
+        timed = snapshot("timed system request")
+        save(center.grab(), "keep-awake")
+        center.power_settings.stop.click()
+        stopped = snapshot("after stop")
+        settings.setValue("awake/system", False)
+        settings.setValue("awake/display", True)
+        window._start_power_session(Request("keep", session="indefinite"))
+        display = snapshot("indefinite display request")
+        display_stopped = window._power is not None and window._power.stop()
+        restored = snapshot("after display release")
+        folder = os.environ.get("LUMA_SMOKE_SCREENSHOTS")
+        if folder:
+            (Path(folder) / "v2-native-power.json").write_text(
+                json.dumps([before, timed, stopped, display, restored], indent=2), encoding="utf-8",
+            )
+        result["native_power_timed_and_indefinite"] = (
+            not before["requests"] and not stopped["requests"] and not restored["requests"] and display_stopped
+            and any("PreventUserIdleSystemSleep" in line for line in timed["requests"])
+            and not any("PreventUserIdleDisplaySleep" in line for line in timed["requests"])
+            and any("PreventUserIdleDisplaySleep" in line for line in display["requests"])
+        )
+
     center.select(center.settings_group)
-    center.settings_group.navigation.setCurrentText("Appearance")
+    center.settings_group.navigation.setCurrentText("Updates")
     wait(lambda: center.settings_group.isVisible())
     fake = Release("1.0.0", "stable", "Controlled update metadata for the packaged smoke test.",
                    "LumaAssistant-1.0.0-macOS-arm64.zip", 100_000_000, "1" * 64, "macos")

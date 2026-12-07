@@ -77,7 +77,7 @@ def test_voice_selection_summary_uses_approval_and_never_copies(desktop, monkeyp
     answer = Mock(return_value="An on-device summary.")
     monkeypatch.setattr(selected_text, "answer_selection", answer)
 
-    def capture(policies, _cancelled):
+    def capture(policies, _cancelled, _provider=None):
         assert (source.identifier in policies) is approved
         return Capture(CaptureStatus.OK, "Synthetic paragraph", source) if approved else Capture(
             CaptureStatus.APP_APPROVAL, source=source,
@@ -87,38 +87,36 @@ def test_voice_selection_summary_uses_approval_and_never_copies(desktop, monkeyp
     desktop.manager.tool_requested.emit("selected-summary")
     for _ in range(100):
         QTest.qWait(10)
-        if desktop._selection_worker is None and desktop._command_center is not None and not desktop._command_center.busy:
+        if desktop._selection_worker is None and desktop._selection_answer is None and desktop._command_center is not None:
             break
     assert desktop._command_center is not None
-    panel = desktop._command_center.selected_text
-    assert panel is not None and panel.action.currentData() == "Summarize"
+    center = desktop._command_center
+    assert center.is_selected(center.chat)
     if approved:
-        assert panel.result.toPlainText() == "An on-device summary."
+        assert center.chat.orb_result.toPlainText() == "An on-device summary."
         answer.assert_called_once()
     else:
-        assert panel.approve.isVisible() and not panel.passage.toPlainText()
+        assert center.status_action.isVisible() and center.status_action.text() == "Approve"
         answer.assert_not_called()
+        center.status_action.click()
+        assert source.identifier in selected_text.approved_apps(application_settings())
 
 
-def test_typed_summary_waits_for_a_fresh_source_gesture(desktop, monkeypatch):
+def test_typed_summary_explains_empty_selection_in_assistant(desktop, monkeypatch):
     capture = Mock(return_value=Capture(CaptureStatus.EMPTY))
     monkeypatch.setattr(selected_text, "capture_selection", capture)
-    monkeypatch.setattr(shortcut, "register", Mock(return_value=Mock()))
-    desktop._set_selection_shortcut("J")
     desktop._show_command_center()
     center = desktop._command_center
     assert center is not None
     center.chat.question.setText("Summarize this selected paragraph.")
     center.chat.send_button.click()
-    assert center.selected_text is not None and center.selected_text.action.currentData() == "Summarize"
-    capture.assert_not_called()
-    desktop._capture_selected_text()
     for _ in range(100):
         QTest.qWait(10)
         if desktop._selection_worker is None:
             break
     capture.assert_called_once()
-    assert "No text selected" in center.selected_text.status.text()
+    assert "No text selected" in center.chat.orb_result.toPlainText()
+
 
 
 def test_typed_indexed_open_skips_the_model(app, monkeypatch):

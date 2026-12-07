@@ -214,6 +214,8 @@ class ScreenPanel(QWidget):
         super().__init__(parent)
         self.settings = settings
         self.mode: Mode = "extract"
+        self._question = ""
+        self._auto = False
         self._capture: Capture | None = None
         self._masked: list[tuple[QWidget, float]] = []
         self._generation = 0
@@ -301,15 +303,25 @@ class ScreenPanel(QWidget):
     def busy(self) -> bool:
         return self.worker is not None or self._capture is not None
 
-    def begin(self, mode: Mode) -> None:
+    def begin(self, mode: Mode, *, question: str = "") -> None:
         self.clear()
         self.mode = mode
+        self._question = question
+        self._auto = False
         self.status.setText(
             "Choose a window or display for one frame, or open a screenshot. "
             "You can crop the preview before processing."
         )
         self._controls()
         self.capture.setFocus()
+
+    def use_source(self, source: str, target: tuple[int, int] | None) -> None:
+        if source == "image":
+            self._auto = True
+            self._choose()
+        elif source in {"window", "region"}:
+            self._auto = source == "window"
+            self._pick(target=target)
 
     def _controls(self) -> None:
         available = not self.busy
@@ -361,7 +373,7 @@ class ScreenPanel(QWidget):
         self.status.setText("Local vision configured. The model and projector must match.")
         self._controls()
 
-    def _pick(self) -> None:
+    def _pick(self, *, target: tuple[int, int] | None = None) -> None:
         if self.busy:
             return
         self.clear()
@@ -372,9 +384,11 @@ class ScreenPanel(QWidget):
                 self._masked.append((widget, widget.windowOpacity()))
                 widget.setWindowOpacity(0)
         try:
-            self._capture = start_capture(int(panel.winId()), lambda image, error: self.native_ready.emit(
-                generation, image, error,
-            ))
+            callback = lambda image, error: self.native_ready.emit(generation, image, error)
+            if target is None:
+                self._capture = start_capture(int(panel.winId()), callback)
+            else:
+                self._capture = start_capture(int(panel.winId()), callback, target)
         except (ScreenError, OSError, ImportError, RuntimeError, AttributeError, TypeError) as error:
             self._end_capture()
             detail = str(error) if isinstance(error, ScreenError) else "Screen access is unavailable. Open an image instead."
@@ -480,6 +494,18 @@ class ScreenPanel(QWidget):
         self._expiry.start()
         self._controls()
         self.preview.setFocus()
+        if self._auto:
+            self._auto = False
+            generation = self._generation
+
+            def analyze() -> None:
+                if self._generation == generation and self._image is not None:
+                    if self._local_config() is not None:
+                        self._visual()
+                    else:
+                        self._extract()
+
+            QTimer.singleShot(0, self, analyze)
 
     def _extract(self) -> None:
         if self._image is None or self.busy:
@@ -516,13 +542,16 @@ class ScreenPanel(QWidget):
         text = self._text
         self._expiry.start()
         explain = self.mode == "visual"
+        question = self._question
         self._start(
-            lambda cancelled: summarize(text, cancelled, explain=explain),
+            lambda cancelled: summarize(text, cancelled, explain=explain, question=question),
             "Explaining text on-device…" if explain else "Summarizing on-device…", self._summary_result, stage="generating",
         )
 
     def _summary_result(self, result: object) -> None:
         label = "Based on extracted text"
+        if self.mode == "visual":
+            label += " · Local vision setup is available for graphical details."
         if len(self._text.encode("utf-16-le")) > MAX_SELECTION_UNITS * 2:
             label = "Based on the first 4,000 units of extracted text"
         self._show_answer(str(result), label)
@@ -533,9 +562,11 @@ class ScreenPanel(QWidget):
             return
         crop = self._take_crop()
 
+        question = self._question
+
         def infer(cancelled: Cancelled) -> str:
             with crop:
-                return config.answer(crop, cancelled)
+                return config.answer(crop, cancelled, question=question)
 
         self._start(infer, "Analyzing the image on-device…", lambda result: self._show_answer(str(result), "Local visual analysis"),
                     stage="generating")

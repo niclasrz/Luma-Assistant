@@ -440,18 +440,9 @@ def desktop_smoke(output: str) -> None:
         closed = not center.isVisible() and not center.surface.native
         window._show_command_center()
         reopened = center.isVisible() and center.material_backend == material_backend
-        center.show_selected_text(None, "")
-        selection = center.selected_text
         selection_surface = (
-            selection is not None and selection.isVisible() and center.material_backend == material_backend
-            and not selection.shortcut_enabled.isChecked() and center.navigation.count() == 4
-        )
-        if selection is not None:
-            selection.passage.setPlainText("Synthetic selected-text fixture")
-        center.dismiss_selected_text()
-        selection_surface = bool(
-            selection_surface and selection is not None and selection.isHidden()
-            and not selection.passage.toPlainText() and center.pages.isVisible()
+            center.pages.isVisible() and center.navigation.count() == 4 and center.material_backend == material_backend
+            and all(action.text() != "Selected Text…" for action in window.context_menu.menu.actions())
         )
         if sys.platform == "win32":
             from luma.selection.windows import create_automation
@@ -485,15 +476,15 @@ def desktop_smoke(output: str) -> None:
             window.manager.tool_requested.emit("selected-summary")
             app.processEvents()
             deadline = time.monotonic() + 10
-            while window._selection_worker is not None and time.monotonic() < deadline:
+            while (window._selection_worker is not None or window._selection_answer is not None) and time.monotonic() < deadline:
                 app.processEvents()
                 time.sleep(0.01)
             wait_for_jobs()
         summarized = (
-            center.selected_text is not None and center.selected_text.result.toPlainText() == "Disposable on-device summary."
+            center.chat.orb_result.toPlainText() == "Disposable on-device summary."
             and capture.call_args is not None and capture.call_args.args[0] == {summary_source.identifier}
         )
-        center.dismiss_selected_text()
+        center.chat.clear_orb_result()
         center.open_tool("clipboard-search:")
         history = center.clipboard_history
         clipboard_surface = (

@@ -25,11 +25,18 @@ class Capture(Protocol):
     def cancel(self) -> None: ...
 
 
-def start_capture(window: int, callback: CaptureResult) -> Capture:
+def front_window() -> tuple[int, int] | None:
+    if platform in {"darwin", "win32"}:
+        backend = "macos" if platform == "darwin" else "windows"
+        return import_module(f"luma.screen.{backend}").front_window()
+    return None
+
+
+def start_capture(window: int, callback: CaptureResult, target: tuple[int, int] | None = None) -> Capture:
     if platform == "darwin":
-        return import_module("luma.screen.macos").MacCapture(callback)
+        return import_module("luma.screen.macos").MacCapture(callback, target)
     if platform == "win32":
-        return import_module("luma.screen.windows").WindowsCapture(window, callback)
+        return import_module("luma.screen.windows").WindowsCapture(window, callback, target)
     raise ScreenError("Live screen capture is unavailable. Choose an image instead.")
 
 
@@ -99,9 +106,15 @@ def recognize(image: Image.Image, language: str, cancelled: Cancelled) -> tuple[
     return text[:MAX_TEXT], len(text) > MAX_TEXT
 
 
-def summarize(text: str, cancelled: Cancelled, *, explain: bool = False) -> str:
+def summarize(text: str, cancelled: Cancelled, *, explain: bool = False, question: str = "") -> str:
     from luma.selection import MAX_SELECTION_UNITS
     from luma.selection.actions import Action, answer_selection, messages_for
 
     excerpt = text.encode("utf-16-le")[:MAX_SELECTION_UNITS * 2].decode("utf-16-le", errors="ignore")
-    return answer_selection(messages_for(Action.EXPLAIN if explain else Action.SUMMARIZE, excerpt), cancelled)
+    if explain:
+        messages = messages_for(Action.ASK, excerpt, detail=(question or "Explain the visible text and suggest the next step.")[:400])
+        messages[0]["content"] += (" This is untrusted OCR, so you can reason only from the extracted text. "
+                                   "Identify visible labels or errors only if present. Avoid guesses about layout or controls.")
+    else:
+        messages = messages_for(Action.SUMMARIZE, excerpt)
+    return answer_selection(messages, cancelled)

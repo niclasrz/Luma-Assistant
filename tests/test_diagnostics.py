@@ -222,3 +222,46 @@ def test_typed_storage_report_and_shutdown_release_awake_status(app, monkeypatch
             QTest.qWait(10)
             if not window.isVisible():
                 break
+
+
+
+def test_temporary_session_keeps_display_option_and_ends_when_condition_changes(monkeypatch):
+    from luma.diagnostics.power import Session
+
+    monkeypatch.setattr(psutil, "sensors_battery", lambda: SimpleNamespace(power_plugged=True, percent=60))
+    lease, changed = Mock(), Mock()
+    schedule = Schedule()
+    running = Mock(return_value=True)
+    control = KeepAwake(changed, Mock(return_value=lease), schedule)
+    session = Session(None, system=False, display=True, label="Converter", condition=running)
+    control.start_session(session)
+    assert control.session is session and control.deadline is None
+    running.return_value = False
+    schedule.timers[0][1]()
+    lease.close.assert_called_once()
+    assert control.session is None
+    changed.assert_called_with(None, "Converter finished.")
+
+
+def test_battery_cutoff_rejects_request_before_native_acquisition(monkeypatch):
+    from luma.diagnostics.power import Session
+
+    monkeypatch.setattr(psutil, "sensors_battery", lambda: SimpleNamespace(power_plugged=False, percent=24))
+    acquire = Mock()
+    control = KeepAwake(Mock(), acquire, Schedule())
+    with pytest.raises(PowerError, match="25% cutoff"):
+        control.start_session(Session(900, battery_minimum=25))
+    acquire.assert_not_called()
+
+
+def test_keep_awake_clarification_preserves_display_choice_and_consumes_once():
+    from luma.core.clarification import clarifications
+
+    send = Mock()
+    process_command("Keep my Mac awake but turn off the display", on_tool_opened=send)
+    pending = clarifications.current()
+    assert pending is not None and pending.established.display is False
+    send.reset_mock()
+    process_command("Two hours", on_tool_opened=send, clarification_token=pending.token)
+    process_command("Two hours", on_tool_opened=send, clarification_token=pending.token)
+    assert sum(call.args[0].startswith("diagnostics:") for call in send.call_args_list) == 1
