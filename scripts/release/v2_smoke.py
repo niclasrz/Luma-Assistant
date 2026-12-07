@@ -40,7 +40,7 @@ def v2_checks(window, center) -> dict[str, bool | None]:
     from luma.search.matcher import FileMatch, FileSearch
     from luma.version import RELEASE_VERSION
 
-    def wait(condition, seconds=4) -> bool:
+    def wait(condition, seconds: float = 4) -> bool:
         deadline = monotonic() + seconds
         while monotonic() < deadline:
             if condition():

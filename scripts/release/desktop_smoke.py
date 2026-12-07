@@ -667,6 +667,7 @@ def desktop_smoke(output: str) -> None:
             maintenance = (maintenance and not moved.exists() and note.is_file()
                            and note.read_text(encoding="utf-8") == "Disposable maintenance fixture")
         center.select(center.chat)
+        settings.setValue("awake/battery", 10)
         center.chat.question.setText("Keep the computer awake for one minute.")
         center.chat.send_button.click()
         app.processEvents()
