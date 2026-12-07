@@ -68,6 +68,17 @@ jobs:
           dist/LumaAssistant.app/Contents/MacOS/LumaAssistant --v2-smoke "$v2_report" || status=$?
           if [[ -f "$v2_report" ]]; then cat "$v2_report"; fi
           exit "$status"
+      - name: Run packaged speech through the command router
+        run: |
+          python -c 'from luma.models import WHISPER, install_model; install_model(WHISPER, print)'
+          say -v Samantha -o build/release/voice-en.aiff "What is seven times six?"
+          afconvert -f WAVE -d LEI16@16000 -c 1 build/release/voice-en.aiff build/release/voice-en.wav
+          printf '%s\n' '[{"file":"voice-en.wav","language":"en","answer":"42"}]' > build/release/voice-replay-input.json
+          report=build/release/voice-replay.json
+          status=0
+          dist/LumaAssistant.app/Contents/MacOS/LumaAssistant --voice-replay-smoke "$report" || status=$?
+          if [[ -f "$report" ]]; then cat "$report"; fi
+          exit "$status"
       - name: Upload macOS smoke evidence
         if: github.event.repository.private
         uses: actions/upload-artifact@v4
@@ -77,6 +88,7 @@ jobs:
             build/release/commit.txt
             build/release/desktop-smoke.json
             build/release/v2-smoke.json
+            build/release/voice-replay.json
             build/desktop-captures/
           if-no-files-found: error
           retention-days: 14

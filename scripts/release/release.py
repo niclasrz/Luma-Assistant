@@ -28,7 +28,7 @@ def macos_version(value: str) -> tuple[int, ...]:
 def verify(distribution=True):
     info = plistlib.loads((APP / "Contents/Info.plist").read_bytes())
     expected = {"CFBundleIdentifier": "com.niclasrz.lumaassistant",
-                "CFBundleShortVersionString": "0.1.3", "CFBundleVersion": "4"}
+                "CFBundleShortVersionString": "0.1.3", "CFBundleVersion": "5"}
     for key, value in expected.items():
         if info.get(key) != value:
             raise RuntimeError(f"Incorrect bundle metadata: {key}")
@@ -39,6 +39,8 @@ def verify(distribution=True):
     for file in (APP / "Contents").rglob("*"):
         if "qtvirtualkeyboard" in file.name.casefold():
             raise RuntimeError(f"Unexpected Qt Virtual Keyboard component: {file.name}")
+        if file.name.startswith(("numba", "llvmlite", "libllvmlite")):
+            raise RuntimeError(f"Unexpected JIT dependency in the hardened bundle: {file.name}")
         if not file.is_file() or file.is_symlink():
             continue
         with file.open("rb") as stream:

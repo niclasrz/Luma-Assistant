@@ -1,7 +1,9 @@
 import os
+import runpy
 from pathlib import Path
 from sysconfig import get_path
 
+from PyInstaller.config import CONF
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules, copy_metadata
 
 root = Path(SPECPATH).parents[1]
@@ -32,17 +34,19 @@ hiddenimports += collect_submodules(
     "scipy._external.array_api_compat.numpy", filter=lambda name: ".tests" not in name,
 )
 hiddenimports += ["llama_cpp", "llama_cpp.llama_chat_format"]
-for package in ("llama-cpp-python", "diskcache", "mlx", "mlx-lm", "mlx-whisper", "transformers", "huggingface-hub", "tiktoken", "tokenizers", "safetensors", "numpy", "regex", "tqdm", "requests", "packaging", "pyyaml", "PySide6", "PySide6_Essentials", "PySide6_Addons", "shiboken6", "sounddevice", "sherpa-onnx-core", "sherpa-onnx", "pyobjc-core", "pyobjc-framework-Cocoa", "pyobjc-framework-CoreLocation", "pyobjc-framework-EventKit", "scipy", "numba", "llvmlite", "rapidfuzz"):
+for package in ("llama-cpp-python", "diskcache", "mlx", "mlx-lm", "mlx-whisper", "transformers", "huggingface-hub", "tiktoken", "tokenizers", "safetensors", "numpy", "regex", "tqdm", "requests", "packaging", "pyyaml", "PySide6", "PySide6_Essentials", "PySide6_Addons", "shiboken6", "sounddevice", "sherpa-onnx-core", "sherpa-onnx", "pyobjc-core", "pyobjc-framework-Cocoa", "pyobjc-framework-CoreLocation", "pyobjc-framework-EventKit", "scipy", "rapidfuzz"):
     datas += copy_metadata(package)
+# Freeze Whisper with the Python timestamp routines already used when its JIT is disabled.
+prepare_whisper = runpy.run_path(str(root / "scripts/release/prepare_macos_whisper.py"))["prepare_whisper"]
+whisper_overlay = prepare_whisper(Path(CONF["workpath"]) / "whisper-overlay")
 a = Analysis(
-    [str(root / "scripts/release/entry.py")], pathex=[str(root / "src")],
+    [str(root / "scripts/release/entry.py")], pathex=[str(whisper_overlay), str(root / "src")],
     binaries=binaries, datas=datas, hiddenimports=hiddenimports,
-    runtime_hooks=[str(root / "scripts/release/runtime.py")],
     excludes=[
         "torch", "tensorflow", "matplotlib", "pandas", "IPython", "pytest",
         "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets",
         "pillow_heif",  # The app uses the system HEIF codec. Do not redistribute the GPL wheel.
-        "numba.np.ufunc.omppool",  # The runtime hook disables Whisper's optional Numba JIT.
+        "numba", "llvmlite",
     ],
 )
 # The Qt GUI hook picks up the optional GPL/commercial virtual keyboard.
@@ -63,7 +67,7 @@ app = BUNDLE(
     bundle_identifier="com.niclasrz.lumaassistant",
     info_plist={
         "CFBundleName": "LumaAssistant", "CFBundleDisplayName": "Luma Assistant",
-        "CFBundleShortVersionString": "0.1.3", "CFBundleVersion": "4",
+        "CFBundleShortVersionString": "0.1.3", "CFBundleVersion": "5",
         "LSMinimumSystemVersion": "26.2", "NSHighResolutionCapable": True,
         "NSMicrophoneUsageDescription": "Luma records your voice when you use voice commands or enable wake-word listening.",
         "NSAppleEventsUsageDescription": "With Spotify connected, Luma can show and control your Spotify playback from the Dynamic Island.",

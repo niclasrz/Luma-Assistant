@@ -82,7 +82,7 @@ def test_release_verifier_rejects_dependency_above_bundle_minimum(tmp_path, monk
     (contents / "Info.plist").write_bytes(plistlib.dumps({
         "CFBundleIdentifier": "com.niclasrz.lumaassistant",
         "CFBundleShortVersionString": "0.1.3",
-        "CFBundleVersion": "4",
+        "CFBundleVersion": "5",
         "LSMinimumSystemVersion": "14.0",
     }))
 
@@ -344,7 +344,7 @@ def test_release_metadata_and_entitlements():
     ).read_text()
 
     assert '"CFBundleShortVersionString": "0.1.3"' in source
-    assert '"CFBundleVersion": "4"' in source
+    assert '"CFBundleVersion": "5"' in source
     assert 'bundle_identifier="com.niclasrz.lumaassistant"' in source
     assert 'console=False' in source
     assert '"NSCalendarsFullAccessUsageDescription"' in source and '"EventKit"' in source
@@ -405,7 +405,7 @@ def test_release_verifier_rejects_unused_qt_virtual_keyboard(tmp_path, monkeypat
     (contents / "Info.plist").write_bytes(plistlib.dumps({
         "CFBundleIdentifier": "com.niclasrz.lumaassistant",
         "CFBundleShortVersionString": "0.1.3",
-        "CFBundleVersion": "4",
+        "CFBundleVersion": "5",
         "LSMinimumSystemVersion": "26.2",
     }))
     (contents / "QtVirtualKeyboard.framework").mkdir()
@@ -413,3 +413,34 @@ def test_release_verifier_rejects_unused_qt_virtual_keyboard(tmp_path, monkeypat
     monkeypatch.setattr(release, "run", Mock(return_value="arm64"))
     with pytest.raises(RuntimeError, match="Unexpected Qt Virtual Keyboard component"):
         release.verify(distribution=False)
+
+
+def test_packaged_whisper_avoids_numba_import_and_keeps_timestamp_algorithms(tmp_path, monkeypatch):
+    import importlib.metadata
+    import runpy
+
+    source = tmp_path / "mlx_whisper"
+    source.mkdir()
+    timing = source / "timing.py"
+    original = (
+        "# Copyright © 2023 Apple Inc.\n"
+        "import numba\n"
+        "@numba.jit(nopython=True)\ndef backtrace(value):\n    return value + 1\n"
+        "@numba.jit(nopython=True, parallel=True)\ndef dtw_cpu(value):\n    return backtrace(value * 2)\n"
+    )
+    timing.write_text(original, encoding="utf-8")
+    package = Mock()
+    package.locate_file.return_value = source
+    monkeypatch.setattr(importlib.metadata, "distribution", lambda _name: package)
+    script = Path(__file__).parents[1] / "scripts/release/prepare_macos_whisper.py"
+    prepare = runpy.run_path(str(script))["prepare_whisper"]
+
+    packaged = prepare(tmp_path / "overlay") / "mlx_whisper/timing.py"
+    assert timing.read_text(encoding="utf-8") == original
+    assert packaged.read_text(encoding="utf-8").startswith("# Copyright © 2023 Apple Inc.")
+    assert "numba" not in packaged.read_text(encoding="utf-8")
+    assert runpy.run_path(str(packaged))["dtw_cpu"](7) == 15
+
+    timing.write_text(original + "numba.some_new_dependency()\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Numba usage changed"):
+        prepare(tmp_path / "overlay")

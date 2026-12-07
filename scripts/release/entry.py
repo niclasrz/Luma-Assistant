@@ -42,6 +42,9 @@ if __name__ == "__main__":
     elif len(sys.argv) == 3 and sys.argv[1] == "--quotes-smoke":
         from quotes_smoke import quotes_smoke
         quotes_smoke(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == "--voice-replay-smoke" and sys.platform == "darwin":
+        from voice_replay import voice_replay
+        voice_replay(sys.argv[2])
     elif len(sys.argv) == 3 and sys.argv[1] == "--release-inference":
         from inference import inference
         inference(sys.argv[2])
