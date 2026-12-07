@@ -595,6 +595,11 @@ def desktop_smoke(output: str) -> None:
             english in extracted and german in extracted
             and screen_panel._image is None and screen_panel.preview.pixmap.isNull()
         )
+        screen_ocr_detail = {
+            "fixture_text": extracted, "status": screen_panel.status.text(),
+            "mode": screen_panel.mode, "language": screen_panel.language.currentData(),
+            "image_released": screen_panel._image is None and screen_panel.preview.pixmap.isNull(),
+        }
         center.dismiss_screen()
         screen_surface = screen_surface and center.pages.isVisible() and not screen_panel.output.toPlainText()
         screen_native = False
@@ -840,6 +845,8 @@ def desktop_smoke(output: str) -> None:
             diagnostics["hardware"] = hardware
         if not results["conversation_roundtrip"]:
             diagnostics["chat_detail"] = chat_detail
+        if not screen_ocr:
+            diagnostics["ocr_fixture_detail"] = screen_ocr_detail
         Path(output).write_text(json.dumps(diagnostics, indent=2), encoding="utf-8")
         if not all(results.values()):
             raise SystemExit(1)

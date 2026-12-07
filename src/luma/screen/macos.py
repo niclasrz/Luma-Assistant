@@ -193,7 +193,10 @@ def recognize(image: Image.Image, language: str) -> str:
     tags = {"en": ["en-US"], "de": ["de-DE"], "en-de": ["en-US", "de-DE"]}
     with objc.autorelease_pool():
         request = kit.VNRecognizeTextRequest.alloc().init()
-        request.setRecognitionLevel_(kit.VNRequestTextRecognitionLevelAccurate)
+        # Vision's two-language accurate pass can stall the packaged worker
+        # during initialization. Keep bilingual reads on the fast recognizer.
+        level = kit.VNRequestTextRecognitionLevelFast if language == "en-de" else kit.VNRequestTextRecognitionLevelAccurate
+        request.setRecognitionLevel_(level)
         request.setUsesLanguageCorrection_(False)
         supported, _ = request.supportedRecognitionLanguagesAndReturnError_(None)
         if not supported or any(tag not in supported for tag in tags[language]):
