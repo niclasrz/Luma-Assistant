@@ -978,7 +978,10 @@ class LumaWindow(QMainWindow):
         self._display_result(message)
         center = self._command_center
         if center is not None and center.isVisible():
-            center.show_status(message)
+            if error or not center.is_selected(center.power_settings):
+                center.show_status(message)
+            else:
+                center.show_status("")
             if center.is_selected(center.chat):
                 center.chat.show_orb_result(message, recoverable=False, heading="Keep Awake")
         if error:

@@ -273,11 +273,17 @@ def v2_checks(window, center) -> dict[str, bool | None]:
     native = window._notch is not None and window._notch._visible is not None and (
         window._notch._visible.actions == ("All day", "Choose time", "Cancel")
     )
-    if native:
-        screen = window.screen()
-        size = screen.size()
-        width = min(size.width(), 520)
-        save(screen.grabWindow(0, (size.width() - width) // 2, 0, width, 148), "island")
+    folder = os.environ.get("LUMA_SMOKE_SCREENSHOTS")
+    if native and folder and window._notch is not None:
+        from importlib import import_module
+
+        renderer = window._notch.renderer
+        if QApplication.platformName() == "cocoa":
+            panel = getattr(renderer, "_panel", None)
+            if panel is not None:
+                QTest.qWait(320)
+                Path(folder).mkdir(parents=True, exist_ok=True)
+                import_module("notch_smoke")._save_native_view(panel, Path(folder) / "v2-island.png")
     result["native_island_clarification"] = native if os.environ.get("LUMA_SMOKE_V2_ISLAND") == "1" else None
     send("Cancel")
 

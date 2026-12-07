@@ -25,8 +25,8 @@ class PowerSettings(QWidget):
     def __init__(self, settings: QSettings) -> None:
         super().__init__()
         form = QFormLayout(self)
-        self.status = QLabel("Inactive", wordWrap=True)
-        form.addRow("Session", self.status)
+        self.status = QLabel("Keep Awake is inactive", wordWrap=True)
+        form.addRow(self.status)
         self.mode = QComboBox()
         self.mode.setAccessibleName("Keep Awake session type")
         for label, mode in (
@@ -53,6 +53,16 @@ class PowerSettings(QWidget):
         self.mode.currentIndexChanged.connect(mode_changed)
         mode_changed()
 
+        buttons = QHBoxLayout()
+        start = QPushButton("Start session")
+        start.clicked.connect(self._start)
+        buttons.addWidget(start)
+        self.stop = QPushButton("End session")
+        self.stop.setEnabled(False)
+        self.stop.clicked.connect(self.stop_requested.emit)
+        buttons.addWidget(self.stop)
+        form.addRow(buttons)
+
         for name, label, default in (
             ("system", "Prevent automatic system sleep", True), ("display", "Prevent automatic display sleep", False),
             ("ac", "End the session when external power is disconnected", False),
@@ -76,15 +86,6 @@ class PowerSettings(QWidget):
             if sys.platform == "darwin" else "Windows controls what happens when the lid closes."
         )
         form.addRow(QLabel("Screen locking stays available. " + limitations, wordWrap=True))
-        buttons = QHBoxLayout()
-        start = QPushButton("Start session")
-        start.clicked.connect(self._start)
-        buttons.addWidget(start)
-        self.stop = QPushButton("End session")
-        self.stop.setEnabled(False)
-        self.stop.clicked.connect(self.stop_requested.emit)
-        buttons.addWidget(self.stop)
-        form.addRow(buttons)
 
     def _start(self) -> None:
         mode = self.mode.currentData()
@@ -97,5 +98,5 @@ class PowerSettings(QWidget):
         self.start_requested.emit(request)
 
     def show_session(self, label: str, conditions: str = "", *, active: bool = False) -> None:
-        self.status.setText("\n".join(value for value in (label, conditions) if value) or "Inactive")
+        self.status.setText("\n".join(value for value in (label, conditions) if value) or "Keep Awake is inactive")
         self.stop.setEnabled(active)
