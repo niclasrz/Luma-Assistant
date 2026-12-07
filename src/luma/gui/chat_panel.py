@@ -48,7 +48,7 @@ from luma.core.clarification import clarifications
 from luma.core.command import Intent
 from luma.core.controller import process_command
 from luma.core.presentation import ResultCard
-from luma.core.questions import reminder_message
+from luma.core.questions import reminder_draft
 from luma.gui.model_setup import ModelSetupDialog
 from luma.gui.orb_reply import display_number
 from luma.gui.status_pill import activity_text
@@ -115,7 +115,7 @@ class LocalChatWorker(QThread):
             if self.clarification_token is not None or intent in {
                 Intent.OPEN_FILE, Intent.CALCULATE, Intent.WEATHER, Intent.INDEX_FILES, Intent.MARKET_QUOTE,
                 Intent.AGENDA, Intent.ADD_EVENT, Intent.ANSWER_EVENT, Intent.CLARIFY, Intent.SEARCH_FILES,
-            } or intent is Intent.SCHEDULE and reminder_message(self.question) is not None:
+            } or intent is Intent.SCHEDULE and reminder_draft(self.question) is not None:
                 if intent is Intent.WEATHER:
                     self.progress.emit("weather", 0)
                 elif intent in (Intent.AGENDA, Intent.ADD_EVENT):
@@ -562,7 +562,7 @@ class ChatPanel(QWidget):
         self.response_started.emit()
         intent = route_command(text).intent
         outcomes: list[bool] = []
-        if intent is Intent.SCHEDULE and reminder_message(text) is None:
+        if intent is Intent.SCHEDULE and reminder_draft(text) is None:
             if self.open_tool is not None and (discarded := clarifications.clear()):
                 self.open_tool(f"clarification-clear:{discarded}")
             result = process_command(text, confirm_schedule=self._confirm_schedule, on_outcome=outcomes.append)

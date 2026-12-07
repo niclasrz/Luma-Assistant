@@ -639,8 +639,8 @@ def process_command(
             pending = questions.move_question(input_text)
         elif command.intent is Intent.CLARIFY and (command.target or "").startswith("convert:"):
             pending = questions.conversion_question(input_text, (command.target or "")[8:])
-        elif command.intent is Intent.SCHEDULE and (message := questions.reminder_message(input_text)):
-            pending = questions.reminder_question(input_text, message)
+        elif command.intent is Intent.SCHEDULE and (draft := questions.reminder_draft(input_text)):
+            pending = questions.reminder_question(input_text, draft)
         if pending is not None:
             result = _ask(pending, on_tool_opened)
             if on_outcome is not None:

@@ -123,18 +123,23 @@ def file_question(original: str, search: FileSearch) -> PendingRequest:
                           accept, advance, choices, "approved indexed files", rows)
 
 
-def reminder_message(text: str) -> str | None:
-    match = re.fullmatch(r"remind me to (.{1,160})", text.strip().rstrip(".!?"), flags=re.IGNORECASE)
+def reminder_draft(text: str) -> calendar.MissingTime | None:
+    match = re.fullmatch(r"remind me (?:(today|tomorrow) )?to (.{1,160})",
+                         re.sub(r"^(?:hey )?luma(?:,\s*|\s+)", "", text.strip(), flags=re.IGNORECASE).rstrip(".!?"),
+                         flags=re.IGNORECASE)
     if match is None:
         return None
-    if re.search(r"\b(?:today|tomorrow|tonight|at \d|in \d|on (?:mon|tues|wednes|thurs|fri|satur|sun)day)\b",
-                 match[1], re.IGNORECASE):
+    day, message = match.groups()
+    if day is None and (ending := re.fullmatch(r"(.+?) (today|tomorrow)", message, flags=re.IGNORECASE)):
+        message, day = ending.groups()
+    if re.search(r"\b(?:tonight|at \d|in \d|on (?:mon|tues|wednes|thurs|fri|satur|sun)day)\b", message, re.IGNORECASE):
         return None
-    return match[1]
+    draft = calendar.MissingTime(message)
+    return calendar.update_timing(draft, day, datetime.now().astimezone()) if day else draft
 
 
-def reminder_question(original: str, message: str, draft: calendar.MissingTime | None = None) -> PendingRequest:
-    timing = draft or calendar.MissingTime(message)
+def reminder_question(original: str, timing: calendar.MissingTime) -> PendingRequest:
+    message = timing.title
 
     def accept(text: str) -> calendar.MissingTime | None:
         now = datetime.now().astimezone()
@@ -152,7 +157,7 @@ def reminder_question(original: str, message: str, draft: calendar.MissingTime |
     def advance(value: object) -> Resolution | PendingRequest:
         assert isinstance(value, calendar.MissingTime)
         if value.day is None or value.start is None:
-            return reminder_question(original, message, value)
+            return reminder_question(original, value)
         day = "today" if value.day == datetime.now().date() else "tomorrow"
         command = f"remind me {day} at {value.start:%H:%M} to {message}"
         return PendingRequest(
@@ -164,8 +169,11 @@ def reminder_question(original: str, message: str, draft: calendar.MissingTime |
         )
 
     field = "time" if timing.day is not None else "date" if timing.start is not None else "date and time"
-    return PendingRequest(Intent.SCHEDULE, original, timing, field, "When should I remind you?",
-                          accept, advance, (), "explicit reminder approval", (message, "Choose today or tomorrow."))
+    question = "What time should I remind you?" if timing.day is not None else "When should I remind you?"
+    detail = f"{timing.day:%a, %d %b}" if timing.day is not None else "Choose today or tomorrow."
+    choices = (Choice("Choose time", "", editor="time"),) if timing.day is not None else ()
+    return PendingRequest(Intent.SCHEDULE, original, timing, field, question,
+                          accept, advance, choices, "explicit reminder approval", (message, detail))
 
 
 def ambiguous_price(text: str) -> bool:

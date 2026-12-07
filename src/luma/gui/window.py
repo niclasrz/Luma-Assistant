@@ -15,7 +15,7 @@ from threading import Event
 from time import monotonic, time
 from typing import TYPE_CHECKING, cast, get_args
 
-from PySide6.QtCore import QPoint, Qt, QThread, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QPoint, QProcess, Qt, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -1009,7 +1009,7 @@ class LumaWindow(QMainWindow):
         )
 
         settings = self.window_settings.settings
-        system = settings.value("awake/system", True, type=bool) is True
+        system = request.display is False or settings.value("awake/system", True, type=bool) is True
         display = settings.value("awake/display", False, type=bool) is True if request.display is None else request.display
         ac_only = settings.value("awake/ac", False, type=bool) is True
         battery = settings.value("awake/battery", 20, type=int)
@@ -1054,6 +1054,25 @@ class LumaWindow(QMainWindow):
         if request.closed_lid:
             message += " Keep the closed Mac ventilated and out of bags or sleeves."
         self._power_result(message)
+        if request.display is False:
+            session = self._power.session
+            QTimer.singleShot(350, self, lambda: self._sleep_display(session))
+
+    def _sleep_display(self, expected: object) -> None:
+        if self._closing or self._power is None or expected is None or self._power.session is not expected:
+            return
+        if sys.platform == "darwin":
+            started, _ = QProcess.startDetached("/usr/bin/pmset", ["displaysleepnow"])
+            if not started:
+                self._power_result("macOS could not turn off the display. Keep Awake is active.", error=True)
+        elif sys.platform == "win32":
+            from luma.diagnostics.power import PowerError
+            from luma.diagnostics.windows import sleep_display
+
+            try:
+                sleep_display(int(self.winId()))
+            except PowerError as error:
+                self._power_result(str(error), error=True)
 
     def _track_power_operation(self, *, download: bool):
         if download:

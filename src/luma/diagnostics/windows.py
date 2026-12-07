@@ -69,3 +69,17 @@ def request(_seconds: int | None, *, system: bool = True, display: bool = False)
             raise PowerError("Windows denied the idle-sleep request.")
         acquired.append(kind)
     return WindowsLease(request_handle, clear, release, kinds)
+
+
+
+def sleep_display(window: int) -> None:
+    loader = getattr(ctypes, "WinDLL", None)
+    if loader is None:
+        raise PowerError("Windows display control is unavailable.")
+    try:
+        user = loader("user32", use_last_error=True)
+        notify = _bind(user, "DefWindowProcW", wintypes.LPARAM,
+                       wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+        notify(window, 0x0112, 0xF170, 2)  # WM_SYSCOMMAND, SC_MONITORPOWER, power off.
+    except (OSError, AttributeError) as error:
+        raise PowerError("Windows display control is unavailable. Keep Awake is active.") from error

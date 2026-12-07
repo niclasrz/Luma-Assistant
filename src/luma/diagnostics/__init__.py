@@ -53,6 +53,8 @@ def parse(text: str) -> Request | None:
     )
     if match:
         return session_request(match[1] or "") or Request("keep")
+    if match := re.fullmatch(r"lass (?:meinen|den) (?:mac|macbook|pc|computer)(?: (.+))? nicht schlafen", text):
+        return session_request(match[1] or "") or Request("keep")
     return german
 
 
