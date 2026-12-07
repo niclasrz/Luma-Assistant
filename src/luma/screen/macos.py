@@ -192,26 +192,36 @@ def recognize(image: Image.Image, language: str) -> str:
     quartz = import_module("Quartz")
     tags = {"en": ["en-US"], "de": ["de-DE"], "en-de": ["en-US", "de-DE"]}
     with objc.autorelease_pool():
-        request = kit.VNRecognizeTextRequest.alloc().init()
-        # Vision's two-language accurate pass can stall the packaged worker
-        # during initialization. Keep bilingual reads on the fast recognizer.
-        level = kit.VNRequestTextRecognitionLevelFast if language == "en-de" else kit.VNRequestTextRecognitionLevelAccurate
-        request.setRecognitionLevel_(level)
-        request.setUsesLanguageCorrection_(False)
-        supported, _ = request.supportedRecognitionLanguagesAndReturnError_(None)
-        if not supported or any(tag not in supported for tag in tags[language]):
-            raise ScreenError("Apple Vision does not have all selected OCR languages.")
-        request.setRecognitionLanguages_(foundation.NSArray.arrayWithArray_(tags[language]))
         encoded = png_bytes(image)
         data = foundation.NSData.dataWithBytes_length_(encoded, len(encoded))
         source = quartz.CGImageSourceCreateWithData(data, None)
         frame = quartz.CGImageSourceCreateImageAtIndex(source, 0, None) if source is not None else None
         if frame is None:
             raise ScreenError("Apple Vision could not decode the screenshot.")
-        handler = kit.VNImageRequestHandler.alloc().initWithCGImage_options_(frame, foundation.NSDictionary.dictionary())
-        success, _ = handler.performRequests_error_(foundation.NSArray.arrayWithObject_(request), None)
-        if not success:
-            raise ScreenError("Apple Vision could not read this image.")
+        # Retry a failed accurate pass with the fast recognizer. The bilingual
+        # fast pass also avoids stalls starting the two-language accurate model.
+        fast = kit.VNRequestTextRecognitionLevelFast
+        levels = (fast,) if language == "en-de" else (kit.VNRequestTextRecognitionLevelAccurate, fast)
+        languages = foundation.NSArray.arrayWithArray_(tags[language])
+        request = None
+        supported_on_device = False
+        for level in levels:
+            candidate = kit.VNRecognizeTextRequest.alloc().init()
+            candidate.setRecognitionLevel_(level)
+            candidate.setUsesLanguageCorrection_(False)
+            supported, _ = candidate.supportedRecognitionLanguagesAndReturnError_(None)
+            if not supported or any(tag not in supported for tag in tags[language]):
+                continue
+            supported_on_device = True
+            candidate.setRecognitionLanguages_(languages)
+            handler = kit.VNImageRequestHandler.alloc().initWithCGImage_options_(frame, foundation.NSDictionary.dictionary())
+            success, _ = handler.performRequests_error_(foundation.NSArray.arrayWithObject_(candidate), None)
+            if success:
+                request = candidate
+                break
+        if request is None:
+            raise ScreenError("Apple Vision could not read this image." if supported_on_device else
+                              "Apple Vision does not have all selected OCR languages.")
         lines = []
         for observation in request.results() or ():
             best = observation.topCandidates_(1)
