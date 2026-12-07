@@ -6,7 +6,7 @@ from shutil import copytree, ignore_patterns
 
 
 def prepare_whisper(overlay: Path) -> Path:
-    source = Path(distribution("mlx-whisper").locate_file("mlx_whisper"))
+    source = Path(str(distribution("mlx-whisper").locate_file("mlx_whisper")))
     timing = (source / "timing.py").read_text(encoding="utf-8")
     # Numba probes executable memory at import even with NUMBA_DISABLE_JIT=1.
     # Keep Apple's original timestamp algorithms and omit the two optional decorators.
