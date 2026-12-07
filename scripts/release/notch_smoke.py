@@ -194,6 +194,7 @@ def macos_notch_smoke(window: "LumaWindow", center: "CommandCenter") -> dict[str
     center.converter.job_finished.emit()
     results["notch_conversion_completion"] = shown("Conversion complete")
 
+    QTest.qWait(3200)  # Let the conversion result yield to the active session.
     power_label = window._power_label()
     if window._power is not None and power_label:
         window._power_status(window._power.deadline, "")

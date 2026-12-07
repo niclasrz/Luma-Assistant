@@ -126,6 +126,16 @@ class MacCapture:
         elif image is not None:
             image.close()
 
+    def _display_scale(self, rect) -> float:
+        quartz = self.quartz
+        midpoint = (rect.origin.x + rect.size.width / 2, rect.origin.y + rect.size.height / 2)
+        error, displays, _ = quartz.CGGetDisplaysWithPoint(midpoint, 1, None, None)
+        if error == 0 and displays:
+            mode = quartz.CGDisplayCopyDisplayMode(displays[0])
+            if mode is not None and (width := quartz.CGDisplayModeGetWidth(mode)) > 0:
+                return quartz.CGDisplayModeGetPixelWidth(mode) / width
+        return 1
+
     def snapshot(self, source, *, fallback=None) -> None:
         if self.started or self.callback is None:
             return
@@ -134,7 +144,8 @@ class MacCapture:
             rect, scale = source.contentRect(), source.pointPixelScale()
             if fallback is not None and (rect.size.width <= 0 or rect.size.height <= 0):
                 rect = fallback
-            scale = max(1, scale)
+            if scale < 1:
+                scale = self._display_scale(rect)
             width, height = round(rect.size.width * scale), round(rect.size.height * scale)
             dimensions(width, height)
             config = self.kit.SCStreamConfiguration.alloc().init()
@@ -182,7 +193,7 @@ def recognize(image: Image.Image, language: str) -> str:
     tags = {"en": ["en-US"], "de": ["de-DE"], "en-de": ["en-US", "de-DE"]}
     with objc.autorelease_pool():
         request = kit.VNRecognizeTextRequest.alloc().init()
-        request.setRecognitionLevel_(kit.VNRequestTextRecognitionLevelFast)
+        request.setRecognitionLevel_(kit.VNRequestTextRecognitionLevelAccurate)
         request.setUsesLanguageCorrection_(False)
         supported, _ = request.supportedRecognitionLanguagesAndReturnError_(None)
         if not supported or any(tag not in supported for tag in tags[language]):

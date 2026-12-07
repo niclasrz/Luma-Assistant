@@ -70,7 +70,8 @@ class PendingRequest:
 
     @property
     def actions(self) -> tuple[str, ...]:
-        return (*tuple(choice.label for choice in self.choices), "Cancel")
+        dismissal = "Decline" if self.missing == "approval" else "Cancel"
+        return (*tuple(choice.label for choice in self.choices), dismissal)
 
 
 class Clarifications:
