@@ -83,7 +83,7 @@ def test_expiration_and_format_reply():
 
 
 def test_reminder_requests_the_time_then_exact_approval():
-    pending = reminder_question("Remind me to call Alex", "call Alex")
+    pending = reminder_question("Remind me to call Alex", MissingTime("call Alex"))
     clarifications.set(pending)
     review = clarifications.reply("tomorrow at 15:00")
     assert isinstance(review, PendingRequest) and review.missing == "approval"
@@ -120,3 +120,15 @@ def test_fallback_panel_shows_clickable_choices(app):
     button.click()
     assert selected == [(pending.token, "PNG")]
     center.close()
+
+
+
+def test_reminder_keeps_the_day_while_asking_for_a_time():
+    calls = []
+    reply = controller.process_command("Remind me tomorrow to call Alex", on_tool_opened=calls.append)
+    assert reply == "What time should I remind you?"
+    pending = clarifications.current()
+    assert pending is not None and isinstance(pending.established, MissingTime)
+    assert pending.established.day == datetime.now().date() + timedelta(days=1)
+    assert controller.process_command("15:00", on_tool_opened=calls.append) == "Set this reminder?"
+    assert controller.process_command("Decline", on_tool_opened=calls.append) == "Request cancelled."
