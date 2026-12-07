@@ -243,9 +243,9 @@ def v2_checks(window, center) -> dict[str, bool | None]:
             expected = reference.reshape(-1, 2).mean(axis=1) / 32768
             heard = []
             try:
-                with sounddevice.InputStream(samplerate=rate, channels=1, callback=lambda data, *_: heard.append(data[:, 0].copy())):
+                with sounddevice.InputStream(samplerate=rate, channels=1, callback=lambda data, *_, received=heard: received.append(data[:, 0].copy())):
                     feedback.play(cue)
-                    wait(lambda: sum(map(len, heard)) >= rate, 1.5)
+                    wait(lambda received=heard, frames=rate: sum(map(len, received)) >= frames, 1.5)
                 signal = np.concatenate(heard)
                 correlation = correlate(signal, expected, mode="valid", method="fft")
                 start = int(np.argmax(np.abs(correlation)))
