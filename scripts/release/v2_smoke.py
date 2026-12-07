@@ -232,6 +232,8 @@ def v2_checks(window, center) -> dict[str, bool | None]:
         import sounddevice
 
 
+        microphone = next((i for i, device in enumerate(sounddevice.query_devices())
+                           if "MacBook" in device["name"] and device["max_input_channels"]), None)
         acoustic = {}
         settings.setValue("feedback/sounds", True)
         settings.setValue("feedback/volume", 55)
@@ -243,7 +245,9 @@ def v2_checks(window, center) -> dict[str, bool | None]:
             expected = reference.reshape(-1, 2).mean(axis=1) / 32768
             heard = []
             try:
-                with sounddevice.InputStream(samplerate=rate, channels=1, callback=lambda data, *_, received=heard: received.append(data[:, 0].copy())):
+                with sounddevice.InputStream(device=microphone, samplerate=rate, channels=1, callback=lambda data, *_, received=heard: received.append(data[:, 0].copy())):
+                    QApplication.processEvents()
+                    sleep(0.12)
                     feedback.play(cue)
                     wait(lambda received=heard, frames=rate: sum(map(len, received)) >= frames, 1.5)
                 signal = np.concatenate(heard)

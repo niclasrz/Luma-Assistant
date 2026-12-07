@@ -194,17 +194,18 @@ def macos_notch_smoke(window: "LumaWindow", center: "CommandCenter") -> dict[str
     center.converter.job_finished.emit()
     results["notch_conversion_completion"] = shown("Conversion complete")
 
-    if window._power is not None and window._power.deadline is not None:
+    power_label = window._power_label()
+    if window._power is not None and power_label:
         window._power_status(window._power.deadline, "")
-        results["notch_keep_awake"] = shown("Keep Awake active", "06-keep-awake")
+        results["notch_keep_awake"] = shown(power_label, "06-keep-awake")
     else:
         results["notch_keep_awake"] = False
     baseline_theme = center.theme.currentText()
     center.theme.setCurrentText("Light")
-    light = shown("Keep Awake active", "07-light")
+    light = shown(power_label, "07-light")
     light_appearance = panel.appearance().name() == appkit.NSAppearanceNameAqua
     center.theme.setCurrentText("Dark")
-    dark = shown("Keep Awake active", "08-dark")
+    dark = shown(power_label, "08-dark")
     dark_appearance = panel.appearance().name() == appkit.NSAppearanceNameDarkAqua
     center.theme.setCurrentText(baseline_theme)
     # The island continues the black notch, so it keeps a dark appearance in both themes.
@@ -215,7 +216,7 @@ def macos_notch_smoke(window: "LumaWindow", center: "CommandCenter") -> dict[str
     }
     with patch("luma.gui.macos_notch.system_display_options", return_value=DisplayOptions(True, True, True)):
         window._refresh_notch()
-        accessible = shown("Keep Awake active", "09-accessibility")
+        accessible = shown(power_label, "09-accessibility")
         material = renderer._material
         results["notch_accessibility"] = accessible and material is not None and material.className() in {
             "NSView", "LumaIslandView",
@@ -224,6 +225,8 @@ def macos_notch_smoke(window: "LumaWindow", center: "CommandCenter") -> dict[str
 
     window.automations.task_completed.emit(True)
     results["notch_automation"] = shown("Automation complete")
+    if window._power is not None:
+        window._power.stop()
     QTest.qWait(3300)  # 2.6 s hold plus the fade.
     results["notch_expires_without_timer"] = (
         not panel.isVisible() and not pill._expiry.isActive() and not renderer._cover_check.isActive()
@@ -315,6 +318,8 @@ def macos_notch_smoke(window: "LumaWindow", center: "CommandCenter") -> dict[str
         from island_requests_smoke import exercise_requests
 
         results.update(exercise_requests(window, center, folder))
+    if power_label and window._power is not None:
+        window._request_power(True, 60)
     return results
 
 
@@ -397,9 +402,13 @@ def macos_playback_smoke(window: "LumaWindow", center: "CommandCenter") -> dict[
             window.move(original)
             window._refresh_notch()
         results["media_follows_orb_between_physical_displays"] = all(checks)
+    awake_label = window._power_label()
     center._save_overlay_option(MEDIA, False)
     QTest.qWait(360)
-    results["media_disable_releases_panel"] = not _onscreen_window(renderer._panel)
+    results["media_disable_releases_panel"] = (
+        bool(renderer._label is not None and renderer._label.stringValue() == awake_label and view.root.isHidden())
+        if awake_label else not _onscreen_window(renderer._panel)
+    )
     center._save_overlay_option(MEDIA, True)
     pill.clear()
     if folder is not None:
