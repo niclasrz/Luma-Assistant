@@ -32,6 +32,13 @@ def old_file(root: Path, name: str, payload: bytes = b"one") -> Path:
     file = root / name
     file.parent.mkdir(exist_ok=True, parents=True)
     file.write_bytes(payload)
+    if os.name == "nt" and file.suffix in (".pdf", ".txt"):
+        # Elevated Windows runners can assign the Administrators group as
+        # owner. The cleanup fixtures must belong to the actual test account.
+        import subprocess
+
+        account = subprocess.check_output(["whoami"], text=True).strip()
+        subprocess.run(["icacls", str(file), "/setowner", account], check=True, capture_output=True)
     past = time.time() - 120 * 86400
     os.utime(file, (past, past))
     return file
@@ -137,6 +144,8 @@ def test_content_verification_change_and_rollback(home, monkeypatch):
     old_file(home, "Downloads/b.pdf")
     old_file(home, "Downloads/c.pdf", b"two")
     cache = inventory(home)
+    for candidate in files(cache):
+        cleanup.check_file(cache, candidate)
     with pytest.raises(InterruptedError):
         cleanup.duplicates(cache, lambda: True, lambda _: None)
     assert not files(cache, Query("duplicates"))
@@ -242,6 +251,8 @@ def test_typed_panel_chart_drilldown_review_cancel_and_approve(home, monkeypatch
         wait_panel(panel)
         assert len(panel.selected) == 2
         calls = []
+        warnings = []
+        monkeypatch.setattr(storage_panel.QMessageBox, "warning", lambda _parent, _title, text: warnings.append(text))
         monkeypatch.setattr(cleanup, "native_trash", lambda path: calls.append(path))
         def cancel_review():
             dialog = QApplication.activeModalWidget()
@@ -263,6 +274,7 @@ def test_typed_panel_chart_drilldown_review_cancel_and_approve(home, monkeypatch
         QTimer.singleShot(20, approve)
         panel.review.click()
         wait_panel(panel)
+        assert not warnings, warnings
         assert len(calls) == 1 and len(list((home / "Downloads").iterdir())) == 1
     finally:
         center.cancel_jobs()
