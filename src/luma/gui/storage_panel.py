@@ -2,20 +2,16 @@
 
 from __future__ import annotations
 
-import os
 import sqlite3
-import subprocess
 import sys
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QShowEvent
+from PySide6.QtCore import QSignalBlocker, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QColor, QShowEvent
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
-    QDialog,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
@@ -23,7 +19,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
-    QScrollArea,
     QSizePolicy,
     QTreeWidget,
     QTreeWidgetItem,
@@ -31,10 +26,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from luma.gui.panel_style import PanelColors
+from luma.gui.cleanup_dialogs import REVEAL, Activity, Review, reveal
+from luma.gui.panel_style import PanelColors, chevron
 from luma.gui.storage_chart import COLORS, Ring, size
 from luma.maintenance import MaintenanceError
-from luma.storage import cleanup
+from luma.storage import cleanup, history
+from luma.storage.details import describe
 from luma.storage.policy import LABELS, REASONS, RISKS, Category
 from luma.storage.query import (
     MAX_SELECTION,
@@ -51,7 +48,7 @@ from luma.storage.volumes import system_volume, volumes
 
 ROLE = Qt.ItemDataRole.UserRole
 CHECK = Qt.CheckState.Checked
-BIN = "Recycle Bin" if os.name == "nt" else "Trash"
+BIN = history.BIN
 
 
 def label(text: str = "") -> QLabel:
@@ -100,62 +97,6 @@ class Job(QThread):
             self.error = "Storage operation stopped. Refresh to check the current files."
 
 
-class Review(QDialog):
-    def __init__(self, files: tuple[File, ...], parent: QWidget):
-        super().__init__(parent)
-        self.setWindowTitle(f"Review before moving to {BIN}")
-        self.resize(660, 430)
-        layout = QVBoxLayout(self)
-        self.summary = label()
-        self.summary.setObjectName("sectionHeading")
-        layout.addWidget(self.summary)
-        scroll = QScrollArea()
-        scroll.setObjectName("toolScroll")
-        scroll.setWidgetResizable(True)
-        page = QWidget()
-        choices = QVBoxLayout(page)
-        choices.setContentsMargins(0, 0, 8, 0)
-        choices.setSpacing(4)
-        self.checks: list[tuple[QCheckBox, File]] = []
-        for file in files:
-            check = QCheckBox(file.path.name.replace("&", "&&"))
-            check.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-            check.setChecked(True)
-            check.toggled.connect(self.update_total)
-            check.setToolTip(str(file.path))
-            self.checks.append((check, file))
-            title = QHBoxLayout()
-            title.addWidget(check, 1)
-            title.addWidget(label(size(file.allocated)))
-            choices.addLayout(title)
-            path = label(str(file.path))
-            path.setObjectName("voiceStatus")
-            path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            choices.addWidget(path)
-            choices.addWidget(label(f"{RISKS[file.risk]} · {REASONS[file.reason]}"))
-            choices.addSpacing(10)
-        choices.addStretch()
-        scroll.setWidget(page)
-        layout.addWidget(scroll, 1)
-        layout.addWidget(label(f"Files can be restored from {BIN}. Space is only reclaimed after you empty it separately. Shared blocks may reduce savings."))
-        cancel = QPushButton("Cancel")
-        cancel.setDefault(True)
-        cancel.clicked.connect(self.reject)
-        self.approve = QPushButton(f"Approve move to {BIN}")
-        self.approve.setAutoDefault(False)
-        self.approve.clicked.connect(self.accept)
-        layout.addLayout(row(cancel, self.approve))
-        self.update_total()
-
-    def selected(self) -> tuple[File, ...]:
-        return tuple(file for check, file in self.checks if check.isChecked())
-
-    def update_total(self) -> None:
-        files = self.selected()
-        self.approve.setEnabled(bool(files))
-        self.summary.setText(f"{len(files)} selected · up to {size(sum(f.allocated or 0 for f in files))} after emptying")
-
-
 class StoragePanel(QWidget):
     job_finished = Signal()
 
@@ -165,6 +106,8 @@ class StoragePanel(QWidget):
         self.scan: Inventory | None = None
         self.summary: Summary | None = None
         self.selected: dict[int, File] = {}
+        self.excluded: dict[int, File] = {}
+        self.activity: Activity | None = None
         self.minimum = 0
         self.pending = False
         self.started = False
@@ -234,6 +177,7 @@ class StoragePanel(QWidget):
         self.verify.clicked.connect(self.check_duplicates)
         layout.addLayout(row(self.search, self.verify))
         self.tree = QTreeWidget()
+        self.tree.setObjectName("storageFiles")
         self.tree.setHeaderLabels(["Name", "On disk", "Modified", "Type"])
         self.tree.setMinimumHeight(150)
         self.tree.setUniformRowHeights(True)
@@ -250,14 +194,16 @@ class StoragePanel(QWidget):
         self.description = label()
         self.description.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.description)
-        self.reveal = QPushButton("Show in Finder" if sys.platform == "darwin" else "Show in Explorer")
+        self.reveal = QPushButton(REVEAL)
         self.reveal.clicked.connect(self.show_file)
         self.clear = QPushButton("Clear")
         self.clear.clicked.connect(self.clear_selection)
         self.review = QPushButton("Review")
         self.review.setProperty("primaryAction", True)
         self.review.clicked.connect(self.confirm)
-        layout.addLayout(row(self.reveal, self.clear, self.review))
+        self.history = QPushButton("History")
+        self.history.clicked.connect(self.open_history)
+        layout.addLayout(row(self.reveal, self.history, self.clear, self.review))
         self.delay = QTimer(self, interval=280, singleShot=True)
         self.delay.timeout.connect(self.reload)
         self.search.textChanged.connect(lambda: self.delay.start())
@@ -268,7 +214,10 @@ class StoragePanel(QWidget):
         self.controls()
 
     def set_colors(self, colors: PanelColors) -> None:
+        arrow = chevron(colors.text)
+        disclosure = (f'QTreeWidget::branch:open:has-children {{image: url("{arrow}");}}' if arrow else "")
         self.tree.setStyleSheet(f"""
+            {disclosure}
             QTreeWidget {{background: {colors.field}; border: 1px solid {colors.border};
                          border-radius: 9px; padding: 4px; selection-background-color: {colors.action};
                          selection-color: {colors.action_text};}}
@@ -277,6 +226,7 @@ class StoragePanel(QWidget):
                                    border: none; padding: 4px; font-weight: 600;}}
             QTreeWidget::indicator {{width: 13px; height: 13px; border-radius: 4px;
                                     border: 1px solid {colors.border}; background: {colors.field};}}
+            QTreeWidget::indicator:indeterminate {{background: {colors.secondary}; border: 3px solid {colors.control};}}
             QTreeWidget::indicator:checked {{background: {colors.action}; border: 2px solid {colors.control};}}
         """)
 
@@ -294,13 +244,14 @@ class StoragePanel(QWidget):
         self.stop.setVisible(self.busy)
         self.refresh.setVisible(not self.busy)
         self.drive.setEnabled(not self.busy)
+        self.history.setEnabled(self.operation != "cleanup")
         self.verify.setEnabled(ready)
         self.tree.setEnabled(ready)
         self.review.setEnabled(ready and bool(self.selected))
         self.review.setText(f"Review ({len(self.selected)})" if self.selected else "Review")
         current = self.tree.currentItem()
         self.reveal.setEnabled(ready and current is not None and isinstance(current.data(0, ROLE), (File, Folder)))
-        self.clear.setEnabled(ready and bool(self.selected))
+        self.clear.setEnabled(ready and bool(self.selected or self.excluded))
 
     def cancel(self) -> None:
         self.delay.stop()
@@ -323,6 +274,9 @@ class StoragePanel(QWidget):
             job.deleteLater()
             if job.error:
                 self.status.setText(job.error)
+                if name == "cleanup" and self.activity:
+                    self.activity.finish(history.Report("", "", tuple(self.activity.records.values()), job.error))
+                    self.activity = None
             elif not job.isInterruptionRequested() or name == "cleanup":
                 done(job.result)
             else:
@@ -336,7 +290,10 @@ class StoragePanel(QWidget):
         job.start()
 
     def progress(self, value) -> None:
-        if isinstance(value, Summary):
+        if isinstance(value, history.Record):
+            if self.activity:
+                self.activity.receive(value)
+        elif isinstance(value, Summary):
             self.display(value)
         elif isinstance(value, list):
             selected = self.drive.currentData()
@@ -356,6 +313,7 @@ class StoragePanel(QWidget):
         self.summary = None
         self.tree.clear()
         self.selected.clear()
+        self.excluded.clear()
         self.ring.parts = []
         self.ring.update()
         self.metrics.clear()
@@ -534,18 +492,21 @@ class StoragePanel(QWidget):
             scan, query = self.scan, self.query()
 
             def select(files: list[File]) -> None:
-                if not files or len(files) > MAX_SELECTION or len(self.selected.keys() | {f.key for f in files}) > MAX_SELECTION:
-                    self.description.setText(f"Choose a smaller folder with 1–{MAX_SELECTION} eligible files.")
+                if not files or len(files) > MAX_SELECTION or len(self.selected.keys() | self.excluded.keys() | {f.key for f in files}) > MAX_SELECTION:
+                    self.description.setText(f"Choose a smaller folder with 1–{MAX_SELECTION} matching files.")
                     with QSignalBlocker(self.tree):
                         item.setCheckState(0, Qt.CheckState.Unchecked)
                     return
                 for file in files:
                     self.mark(file, checked)
+                count = sum(not f.eligible for f in files)
+                if checked:
+                    self.description.setText(f"{len(files)-count} eligible files · {count} protected or unavailable. Folders stay in place.")
                 self.sync_checks()
 
-            self.run("folder", lambda job: query.page(scan, job.isInterruptionRequested, parent=entry, select=True), select)
+            self.run("folder", lambda job: query.page(scan, job.isInterruptionRequested, parent=entry, select=True, include_excluded=True), select)
         elif isinstance(entry, File) and entry.eligible:
-            if checked and len(self.selected) >= MAX_SELECTION:
+            if checked and len(self.selected) + len(self.excluded) >= MAX_SELECTION:
                 with QSignalBlocker(self.tree):
                     item.setCheckState(0, Qt.CheckState.Unchecked)
                 self.description.setText(f"Review up to {MAX_SELECTION} files at once.")
@@ -554,10 +515,11 @@ class StoragePanel(QWidget):
         self.controls()
 
     def mark(self, entry: File, checked: bool) -> None:
+        group = self.selected if entry.eligible else self.excluded
         if checked:
-            self.selected[entry.key] = entry
+            group[entry.key] = entry
         else:
-            self.selected.pop(entry.key, None)
+            group.pop(entry.key, None)
 
     def sync_checks(self) -> None:
         with QSignalBlocker(self.tree):
@@ -571,6 +533,7 @@ class StoragePanel(QWidget):
 
     def clear_selection(self) -> None:
         self.selected.clear()
+        self.excluded.clear()
         self.sync_checks()
 
     def check_duplicates(self) -> None:
@@ -587,34 +550,48 @@ class StoragePanel(QWidget):
         entry = item.data(0, ROLE) if item else None
         if not isinstance(entry, (Folder, File)):
             return
-        path = str(entry.path)
-        platform = sys.platform
         try:
-            if platform == "darwin":
-                subprocess.Popen(["/usr/bin/open", "-R", path])
-            elif os.name == "nt":
-                subprocess.Popen(["explorer.exe", "/select,", path])
-            else:
-                QDesktopServices.openUrl(QUrl.fromLocalFile(str(entry.path.parent)))
+            reveal(entry.path)
         except OSError:
             self.status.setText("Couldn’t reveal this file.")
+
+    def open_history(self) -> None:
+        dialog = Activity(self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.open()
 
     def confirm(self) -> None:
         scan = self.scan
         if not scan or self.busy or not self.selected:
             return
-        dialog = Review(tuple(self.selected.values()), self)
+        proposed = tuple(self.selected.values())
+        excluded = tuple(self.excluded.values())
+        items = tuple(describe(file) for file in proposed + excluded)
+        dialog = Review(items, self)
         accepted = dialog.exec()
-        files = dialog.selected()
+        selected = dialog.selected()
         dialog.deleteLater()
-        if accepted and files and scan is self.scan:
-            self.status.setText("Rechecking approved files…")
-            self.run("cleanup", lambda job: cleanup.apply(scan, files, job.isInterruptionRequested), self.completed)
+        if not accepted or not selected or scan is not self.scan or self.busy or not self.isVisible():
+            return
+        keys = {i.path for i in selected}
+        files = tuple(file for file in proposed if str(file.path) in keys)
+        self.activity = Activity(self, selected + tuple(i for i in items if not i.eligible))
+        self.activity.stop_requested.connect(self.cancel)
+        self.activity.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.activity.open()
+        self.status.setText("Rechecking approved files…")
+        self.run("cleanup", lambda job: cleanup.apply(scan, files, job.isInterruptionRequested,
+                 job.progress.emit, excluded=excluded), self.completed)
 
-    def completed(self, result: cleanup.Outcome) -> None:
+    def completed(self, result: history.Report) -> None:
         self.selected.clear()
+        self.excluded.clear()
         self.tree.clear()
         self.scan = None
-        self.status.setText(f"Moved {result.moved} to {BIN}. Refresh to rescan. Space remains in use until emptied.")
-        if result.errors:
-            QMessageBox.warning(self, "Files not moved", "\n".join(result.errors))
+        self.summary = None
+        self.details.setEnabled(False)
+        self.description.clear()
+        self.status.setText(result.warning or f"Moved {result.moved} to {BIN}. Refresh to rescan. See History for details.")
+        if self.activity:
+            self.activity.finish(result)
+            self.activity = None

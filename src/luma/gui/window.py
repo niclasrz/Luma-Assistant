@@ -2051,6 +2051,12 @@ class LumaWindow(QMainWindow):
         application_settings().sync()
 
     def _shutdown_timed_out(self) -> None:
+        center = self._command_center
+        if center and (center.storage.operation == "cleanup"
+                       or (center.maintenance is not None and center.maintenance.activity is not None)):
+            # Never force an exit between a staged rename and its Trash handoff or rollback.
+            self._shutdown_deadline.start()
+            return
         pending = self.shutdown_pending()
         if not pending:
             self._finish_shutdown_if_ready()

@@ -6,13 +6,14 @@ import os
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
 from luma.maintenance import MaintenanceError
 from luma.maintenance.native import file_id, move, read_file
 from luma.maintenance.scope import RECOVERY, Identity, Scope
+from luma.storage import history
+from luma.storage.details import describe
 from luma.storage.policy import Risk, area, category, folder_category, policy
 from luma.storage.query import FIELDS, MAX_SELECTION, File, file_row
 from luma.storage.scan import Cancel, Inventory, open_files
@@ -123,15 +124,15 @@ def native_trash(path: Path) -> None:
         raise MaintenanceError("System trash unavailable.")
 
 
-def trash_one(scan: Inventory, entry: File) -> None:
-    source, identity = check_file(scan, entry)
+def _trash(source: Scope, identity: Identity, entry: File, stage: Path) -> str:
     name = entry.path.name
     # The shell accepts paths, not handles. Isolate this one name with the
     # existing exclusive, same-device rename, then verify the moved inode.
-    stage = source.path / (RECOVERY + uuid4().hex)
+    moved = False
+    note = ""
     stage.mkdir(mode=0o700)
     try:
-        target = Scope.grant(stage, home=scan.home)
+        target = Scope.grant(stage, home=source.home)
         if file_id(source, (name,)) != identity:
             raise MaintenanceError("The selected file changed.")
         move(source, (name,), (name,), identity, {}, target_scope=target)
@@ -143,6 +144,7 @@ def trash_one(scan: Inventory, entry: File) -> None:
             if current != file_id(target, (name,)):
                 raise MaintenanceError("Staged file changed.")
             native_trash(stage / name)
+            moved = True
         except Exception:
             move(target, (name,), (name,), current, {}, target_scope=source)
             raise
@@ -151,35 +153,57 @@ def trash_one(scan: Inventory, entry: File) -> None:
         try:
             stage.rmdir()
         except OSError as error:
-            raise MaintenanceError(f"Check recovery folder {stage}") from error
+            if not moved:
+                raise MaintenanceError(f"Check recovery folder {stage}. {error}") from error
+            note = f"Moved. Check leftover staging folder {stage}. {error}"
+    return note
 
 
-@dataclass(frozen=True)
-class Outcome:
-    moved: int
-    errors: tuple[str, ...]
-
-
-def apply(scan: Inventory, approved: tuple[File, ...], cancel: Cancel) -> Outcome:
-    if not 0 < len(approved) <= MAX_SELECTION or len(set(approved)) != len(approved):
+def apply(scan: Inventory, approved: tuple[File, ...], cancel: Cancel,
+          notify: history.Notify = lambda _: None, *, excluded: tuple[File, ...] = ()) -> history.Report:
+    entries = approved + excluded
+    if (not approved or len(entries) > MAX_SELECTION or len({e.key for e in entries}) != len(entries)
+            or any(e.eligible for e in excluded)):
         raise MaintenanceError("Invalid selection.")
-    errors = []
-    moved = 0
-    opened = open_files()
-    for entry in approved:
+    batch = history.Batch(tuple(describe(e) for e in entries), notify)
+
+    def process() -> None:
         if cancel():
-            break
+            return
+        # No cancellation point inside a rename, Trash handoff or rollback.
         try:
-            if os.path.normcase(str(entry.path)) in opened:
-                raise MaintenanceError("Currently in use.")
-            if entry.digest and content(scan, entry, cancel) != entry.digest:
-                raise MaintenanceError("Contents changed.")
+            opened = open_files(cancel)
+        except InterruptedError:
+            return
+        for entry in approved:
             if cancel():
                 break
-            trash_one(scan, entry)
-            moved += 1
-        except InterruptedError:
-            break
-        except (OSError, MaintenanceError, RuntimeError) as error:
-            errors.append(f"{entry.path} — {error}")
-    return Outcome(moved, tuple(errors))
+            if not entry.eligible:
+                continue
+            path = str(entry.path)
+            if os.path.normcase(path) in opened:
+                batch.update(path, history.SKIPPED, "Currently in use.")
+                continue
+            stage = entry.path.parent / (RECOVERY + uuid4().hex)
+            batch.update(path, history.ACTIVE, f"Temporary recovery folder {stage}")
+            try:
+                if entry.digest and content(scan, entry, cancel) != entry.digest:
+                    raise MaintenanceError("Contents changed.")
+                source, identity = check_file(scan, entry)
+            except InterruptedError:
+                batch.update(path, history.CANCELLED, "Stopped during verification.")
+                break
+            except (OSError, MaintenanceError, RuntimeError) as error:
+                batch.update(path, history.SKIPPED, str(error))
+                continue
+            if cancel():
+                batch.update(path, history.CANCELLED, "Stopped before moving.")
+                break
+            try:
+                note = _trash(source, identity, entry, stage)
+            except (OSError, MaintenanceError, RuntimeError) as error:
+                batch.update(path, history.FAILED, str(error))
+            else:
+                batch.update(path, history.TRASHED, note)
+
+    return batch.run(process)

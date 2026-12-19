@@ -48,7 +48,7 @@ def old_file(root: Path, name: str, payload: bytes = b"one") -> Path:
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setattr(scan, "open_files", lambda *args: set())
-    monkeypatch.setattr(cleanup, "open_files", set)
+    monkeypatch.setattr(cleanup, "open_files", lambda *_: set())
     root = tmp_path.resolve() / "Test"
     root.mkdir()
     return root
@@ -265,7 +265,7 @@ def test_typed_panel_chart_drilldown_review_cancel_and_approve(home, monkeypatch
         def approve():
             dialog = QApplication.activeModalWidget()
             assert isinstance(dialog, Review)
-            dialog.checks[0][0].click()
+            next(iter(dialog.leaves.values())).setCheckState(0, Qt.CheckState.Unchecked)
             assert len(dialog.selected()) == 1
             dialog.approve.click()
         def recycle(path):
@@ -362,3 +362,177 @@ def test_scan_is_interruptible_off_ui_thread(app, home, monkeypatch):
         center.cancel_jobs()
         wait_panel(panel)
         center.close()
+
+
+def test_cleanup_keeps_every_outcome_and_exports_exact_scope(home, monkeypatch):
+    import csv
+
+    from luma.storage import history as h
+
+    paths = [old_file(home, f"Downloads/{name}") for name in (
+        "=formula, test.txt", "changed.txt", "busy.txt", "denied.txt", "model.gguf", "ignored.txt")]
+    cache = inventory(home)
+    indexed = {entry.path: entry for entry in files(cache)}
+    paths[1].write_bytes(b"changed after review")
+    monkeypatch.setattr(cleanup, "open_files", lambda *_: {os.path.normcase(str(paths[2]))})
+    events = []
+
+    def recycle(path):
+        if path.name == paths[3].name:
+            raise OSError("Disposable refusal")
+        path.rename(home / path.name)
+
+    monkeypatch.setattr(cleanup, "native_trash", recycle)
+    report = cleanup.apply(cache, tuple(indexed[path] for path in paths[:4]), running, events.append,
+                           excluded=(indexed[paths[4]],))
+    assert not report.warning
+    assert [r.state for r in report.records] == [h.TRASHED, h.SKIPPED, h.SKIPPED, h.FAILED, h.PROTECTED]
+    assert report.moved == 1 and report.recovered == 0
+    assert events[0].state == h.ACTIVE and events[0].item.path == str(paths[0])
+    assert "Disposable refusal" in report.records[3].detail
+    assert all(p.exists() for p in paths[1:]) and not paths[0].exists()
+    assert h.batches()[0][0] == report.identifier and h.load(report.identifier) == report
+    target = home / "results.csv"
+    h.export(report, target)
+    with target.open(encoding="utf-8-sig", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert [row["Original path"] for row in rows] == list(map(str, paths[:5]))
+    assert rows[0]["Name"].startswith("'=") and rows[0]["Recovered bytes"] == "0"
+    assert h.BIN in rows[0]["Restoration at cleanup"]
+    with pytest.raises(FileExistsError):
+        h.export(report, target)
+
+
+def test_cancel_during_native_move_finishes_just_that_file(home, monkeypatch):
+    from luma.storage import history as h
+
+    for name in ("one", "two", "three"):
+        old_file(home, f"Downloads/{name}.txt")
+    cache = inventory(home)
+    approved = tuple(files(cache))
+    sent = []
+
+    def recycle(path):
+        sent.append(path.name)
+        path.rename(home / path.name)
+
+    monkeypatch.setattr(cleanup, "native_trash", recycle)
+    report = cleanup.apply(cache, approved, lambda: bool(sent))
+    assert sent == [approved[0].path.name]
+    assert [r.state for r in report.records] == [h.TRASHED, h.CANCELLED, h.CANCELLED]
+    assert h.load(report.identifier) == report
+    assert all(e.path.exists() for e in approved[1:])
+
+
+def test_history_failure_blocks_moves_and_interrupted_intents_are_visible(home, monkeypatch):
+    import sqlite3
+
+    from luma.storage import history as h
+    from luma.storage.details import describe
+
+    path = old_file(home, "Downloads/original.txt")
+    cache = inventory(home)
+    approved = tuple(files(cache))
+    batch = h.Batch(tuple(map(describe, approved)), lambda _: None)
+
+    def stop():
+        batch.update(str(path), h.ACTIVE, "Inspect the staging path.")
+        raise RuntimeError("Interrupted before confirmation")
+
+    assert batch.run(stop).warning
+    interrupted = h.load(batch.identifier)
+    assert interrupted.warning and interrupted.records[0].state == h.UNKNOWN
+    assert interrupted.recovered is None
+
+    def fail(*_):
+        raise sqlite3.OperationalError("Disk full")
+
+    monkeypatch.setattr(h, "private_database", fail)
+    monkeypatch.setattr(cleanup, "native_trash", lambda _: pytest.fail("No history, no move"))
+    report = cleanup.apply(cache, approved, running)
+    assert report.warning and report.moved == 0 and path.exists()
+
+
+def test_nested_review_protected_rows_reveal_and_live_cancel(home, monkeypatch, app):
+    from luma.gui import cleanup_dialogs
+    from luma.storage import history as h
+    from luma.storage.details import describe
+
+    first = old_file(home, "Downloads/Work/Notes.pdf")
+    second = old_file(home, "Downloads/Work/Sketch.pdf")
+    protected = old_file(home, "Downloads/Work/Model.gguf")
+    wheel = old_file(home, "Library/Caches/pip/old.whl")
+    cache = inventory(home)
+    root = Query().page(cache, running, tree=True)[0]
+    assert isinstance(root, Folder)
+    entries = Query().page(cache, running, parent=root, select=True, include_excluded=True)
+    assert len(entries) == 4
+    items = tuple(describe(f) for f in files(cache))
+    center = CommandCenter()
+    review = Review(items, center.storage)
+    calls = []
+    monkeypatch.setattr(cleanup_dialogs, "reveal", calls.append)
+    review.tree.setCurrentItem(review.leaves[str(first)])
+    review.show_file.click()
+    assert calls == [first]
+    assert str(first) in review.details.toPlainText() and "Regeneration" in review.details.toPlainText()
+    folder = review.folders[first.parent]
+    assert folder.isExpanded()
+    folder.setCheckState(0, Qt.CheckState.Unchecked)
+    assert [i.path for i in review.selected()] == [str(wheel)]
+    assert review.selected()[0].application.startswith("pip")
+    folder.setCheckState(0, Qt.CheckState.Checked)
+    review.leaves[str(second)].setCheckState(0, Qt.CheckState.Unchecked)
+    assert {i.path for i in review.selected()} == {str(first), str(wheel)}
+    assert folder.checkState(0) == Qt.CheckState.PartiallyChecked
+    assert not review.by_path[str(protected)].eligible
+    review.reject()
+
+    activity = cleanup_dialogs.Activity(center.storage, items)
+    stopped = []
+    activity.stop_requested.connect(lambda: stopped.append(True))
+    activity.show()
+    activity.receive(h.Record(review.by_path[str(first)], h.ACTIVE))
+    assert activity.current.text() == str(first)
+    assert activity.progress.value() == 25
+    activity.close_button.click()
+    assert stopped and activity.isVisible() and not activity.close_button.isEnabled()
+    activity.finish(h.Report("test", "today", tuple(h.Record(i, h.CANCELLED) for i in items)))
+    assert activity.save.isEnabled() and activity.close_button.isEnabled()
+    activity.close()
+    center.close()
+
+
+def test_recovery_review_limits_approval_and_keeps_undo(home, app):
+    from luma.gui.maintenance_panel import MaintenancePanel
+    from luma.maintenance.plans import inspect, preview
+    from luma.maintenance.scope import Scope
+    from luma.storage import history as h
+
+    first = old_file(home, "Downloads/first.txt")
+    second = old_file(home, "Downloads/second.txt")
+    parent = CommandCenter()
+    panel = MaintenancePanel(parent)
+    scope = Scope.grant(first.parent, home=home)
+    plan = preview(inspect(scope, "preview", running), (first.name, second.name), running)
+    panel.review_plan(plan)
+    parent.present()
+    panel.show()
+
+    def approve():
+        dialog = QApplication.activeModalWidget()
+        if isinstance(dialog, Review):
+            dialog.leaves[str(second)].setCheckState(0, Qt.CheckState.Unchecked)
+            dialog.approve.click()
+
+    QTimer.singleShot(35, approve)
+    panel.apply.click()
+    deadline = time.monotonic() + 6
+    while panel.busy and time.monotonic() < deadline:
+        QTest.qWait(10)
+    assert not panel.busy and second.exists() and not first.exists()
+    report = h.load(h.batches()[0][0])
+    assert len(report.records) == 1 and report.records[0].state == h.STAGED
+    assert Path(report.records[0].item.destination).read_bytes() == b"one"
+    assert panel._journal().restore_preview(scope, running) is not None
+    parent.close()

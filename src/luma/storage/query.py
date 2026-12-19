@@ -91,7 +91,7 @@ class Query:
         return " AND ".join(clauses), values
 
     def page(self, scan: Inventory, cancel: Cancel, *, tree: bool = False, parent: Folder | None = None,
-             offset: int = 0, select: bool = False) -> list[Row]:
+             offset: int = 0, select: bool = False, include_excluded: bool = False) -> list[Row]:
         db = scan.db
         db.set_progress_handler(lambda: int(cancel()), 2000)
         db.create_function("extension", 1, lambda s: Path(s).suffix.casefold())
@@ -126,8 +126,11 @@ class Query:
                     """, (parent_id, *values[:-1])).fetchone()[0]
                     offset = max(0, offset - before)
             if select and parent:
-                condition += " AND f.rowid BETWEEN ? AND ? AND risk IN (?,?)"
-                values.extend((parent.first, parent.last, Risk.SAFE, Risk.REVIEW))
+                condition += " AND f.rowid BETWEEN ? AND ?"
+                values.extend((parent.first, parent.last))
+                if not include_excluded:
+                    condition += " AND risk IN (?,?)"
+                    values.extend((Risk.SAFE, Risk.REVIEW))
             order = ORDER[self.order]
             limit = MAX_SELECTION + 1 if select else PAGE + 1 - len(result)
             rows = db.execute(f"""
