@@ -32,7 +32,8 @@ def old_file(root: Path, name: str, payload: bytes = b"one") -> Path:
     file = root / name
     file.parent.mkdir(exist_ok=True, parents=True)
     file.write_bytes(payload)
-    if os.name == "nt" and file.suffix in (".pdf", ".txt"):
+    windows = os.name == "nt"
+    if windows and file.suffix in (".pdf", ".txt"):
         # Elevated Windows runners can assign the Administrators group as
         # owner. The cleanup fixtures must belong to the actual test account.
         import subprocess
