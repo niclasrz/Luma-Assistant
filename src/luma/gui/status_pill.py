@@ -218,6 +218,8 @@ class Indication:
         # Status captions use validated values, independently of result previews.
         status, value = self.status, self.value
         counted = 0 <= self.done <= self.total <= 9999 and self.total
+        if status is Status.AWAKE and value:
+            return value
         if status is Status.CONVERTING:
             target = f"Converting to {value}" if _FORMAT.fullmatch(value) else "Converting"
             if counted:
@@ -264,6 +266,7 @@ class StatusPill(QObject):
         if hasattr(renderer, "on_seek"):
             renderer.on_seek = self._seek  # type: ignore[attr-defined]
         self._media: Playback | None = None
+        self._awake = ""
         self._expanded = False
         self._tasks = True
         self._controls = True
@@ -393,8 +396,14 @@ class StatusPill(QObject):
             self._brief = source, replace(brief, text="")
         self._render(force=True)
 
+    def awake(self, label: str) -> None:
+        if self._awake != label:
+            self._awake = label
+            self._render()
+
     def clear(self) -> None:
         self._active.clear()
+        self._awake = ""
         self._media = None
         self._expanded = False
         self._brief = None
@@ -428,6 +437,8 @@ class StatusPill(QObject):
                 media = replace(media, position=None)
             actions = (*media.actions, COLLAPSE) if self._expanded else (EXPAND,)
             chosen = Indication(Status.PLAYBACK, actions=actions, playback=media, expanded=self._expanded)
+        if chosen is None and self._awake and self._tasks:
+            chosen = Indication(Status.AWAKE, value=self._awake)
         if chosen is None:
             if self._visible is not None:
                 self.renderer.hide()

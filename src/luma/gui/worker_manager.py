@@ -31,6 +31,7 @@ class WorkerManager(QObject):
     tool_requested = Signal(str)
     selection_ready = Signal(object, str)
     wake_detected = Signal()
+    wake_capture_ended = Signal()
     listening_started = Signal()
     # Luma opened the microphone itself, briefly, for the answer to a question it asked.
     answer_listening = Signal()
@@ -486,7 +487,10 @@ class WorkerManager(QObject):
         if self.sender() is not self.wake_word_worker:
             return
         self.wake_word_worker = None
+        was_capturing = self._wake_capturing
         self._wake_capturing = False
+        if was_capturing:
+            self.wake_capture_ended.emit()
         stalled, self._wake_stalled = self._wake_stalled, False
         if self._shutting_down:
             self._finish_shutdown_if_possible()

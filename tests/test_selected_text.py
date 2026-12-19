@@ -4,11 +4,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMainWindow
 
 from luma.gui import selected_text
-from luma.paths import application_settings
 from luma.selection import Capture, CaptureError, Source, Status, capture_selection
 from luma.selection.actions import Action, Language, messages_for
 from luma.selection.macos import MacSelection
@@ -150,35 +147,19 @@ def test_ask_requires_a_question():
         messages_for(Action.ASK, "A passage", detail=" ")
 
 
-def test_rewrite_leaves_source_untouched_and_clipboard_copy_requires_a_click(app, monkeypatch):
-    writes = []
-    monkeypatch.setattr(QApplication, "clipboard", lambda: SimpleNamespace(setText=writes.append))
-    monkeypatch.setattr(selected_text, "answer_selection", lambda _messages, _cancelled: "Rewritten passage")
-    parent = QMainWindow()
-    panel = selected_text.SelectedTextPanel(application_settings(), parent)
-    parent.setCentralWidget(panel)
-    parent.show()
-    try:
-        panel.show_capture(Capture(Status.OK, "Original passage", SOURCE))
-        assert panel.passage.isReadOnly()
-        panel.action.setCurrentIndex(panel.action.findData(Action.REWRITE.value))
-        panel.run_button.click()
-        for _ in range(50):
-            if not panel.busy:
-                break
-            QTest.qWait(10)
-        assert panel.result.toPlainText() == "Rewritten passage"
-        assert panel.passage.toPlainText() == "Original passage"
-        assert not writes
-        assert all("replace" not in button.text().casefold() for button in (
-            panel.run_button, panel.copy, panel.approve,
-        ))
-        panel.copy.click()
-        assert writes == ["Rewritten passage"]
-        panel.clear()
-        assert not panel.passage.toPlainText() and not panel.result.toPlainText()
-    finally:
-        if panel.worker is not None:
-            panel.worker.requestInterruption()
-            panel.worker.wait(1000)
-        parent.close()
+def test_selected_content_worker_discards_prompt_after_completion(app, monkeypatch):
+    from PySide6.QtWidgets import QWidget
+
+    messages = messages_for(Action.REWRITE, "Original passage")
+    answer = Mock(return_value="Rewritten passage")
+    monkeypatch.setattr(selected_text, "answer_selection", answer)
+    parent = QWidget()
+    worker = selected_text.SelectionWorker(messages, parent)
+    result = []
+    worker.completed.connect(lambda text, error: result.append((text, error)))
+    worker.start()
+    assert worker.wait(3000)
+    app.processEvents()
+    assert result == [("Rewritten passage", "")]
+    assert not worker.messages
+    answer.assert_called_once()

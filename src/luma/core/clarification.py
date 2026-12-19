@@ -13,7 +13,7 @@ from luma.core.command import Intent
 from luma.core.execution import ActionResult
 
 LIFETIME = 120
-CANCEL = frozenset({"cancel", "cancel request", "never mind", "abbrechen", "vergiss es"})
+CANCEL = frozenset({"cancel", "cancel request", "never mind", "decline", "abbrechen", "ablehnen", "vergiss es"})
 
 
 def normalize(text: str) -> str:
@@ -70,7 +70,8 @@ class PendingRequest:
 
     @property
     def actions(self) -> tuple[str, ...]:
-        return (*tuple(choice.label for choice in self.choices), "Cancel")
+        dismissal = "Decline" if self.missing == "approval" else "Cancel"
+        return (*tuple(choice.label for choice in self.choices), dismissal)
 
 
 class Clarifications:

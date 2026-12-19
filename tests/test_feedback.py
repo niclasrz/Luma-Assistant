@@ -113,6 +113,38 @@ def test_feedback_shutdown_releases_player(app, tmp_path, monkeypatch):
     assert not controller.shutting_down and controller._sound is None
 
 
+def test_preview_reports_the_specific_blocker_and_plays_after_recording(app, tmp_path, monkeypatch):
+    settings = QSettings(str(tmp_path / "preview.ini"), QSettings.Format.IniFormat)
+    controller = InteractionFeedback(settings)
+    player = Player()
+    monkeypatch.setattr(controller, "_create_player", lambda: player)
+    messages = []
+    controller.preview_message.connect(messages.append)
+
+    settings.setValue("feedback/quiet", True)
+    controller.preview(Cue.STARTUP)
+    assert messages[-1] == "Quiet mode is on. Turn it off to hear previews."
+    settings.setValue("feedback/quiet", False)
+    settings.setValue("feedback/sounds", False)
+    controller.preview(Cue.STARTUP)
+    assert messages[-1] == "Turn on Interaction sounds to hear previews."
+    settings.setValue("feedback/sounds", True)
+    settings.setValue("feedback/volume", 0)
+    controller.preview(Cue.STARTUP)
+    assert messages[-1] == "Raise Sound volume to hear previews."
+
+    settings.setValue("feedback/volume", 70)
+    controller.capture_active(True)
+    controller.preview(Cue.STARTUP)
+    assert messages[-1] == "Luma is recording. Try the preview when recording ends."
+    assert controller._sound is None
+    controller.capture_active(False)
+    controller.preview(Cue.STARTUP)
+    player.state = player.Status.Ready
+    controller._play_pending()
+    assert player.plays == 1 and player.volume == 0.7
+
+
 def test_each_event_has_its_own_haptic_rhythm(app, tmp_path, monkeypatch):
     settings = QSettings(str(tmp_path / "haptics.ini"), QSettings.Format.IniFormat)
     controller = InteractionFeedback(settings)

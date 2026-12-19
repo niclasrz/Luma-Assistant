@@ -11,6 +11,7 @@ from luma.agenda import request as calendar
 from luma.core.clarification import Choice, PendingRequest, Resolution, normalize
 from luma.core.command import Command, Intent, file_selection_command
 from luma.core.execution import ActionResult
+from luma.diagnostics import Request, session_request
 from luma.maintenance import MaintenanceError, native
 from luma.maintenance.scope import Identity, Scope, safe_name
 from luma.nlu import everyday
@@ -122,18 +123,23 @@ def file_question(original: str, search: FileSearch) -> PendingRequest:
                           accept, advance, choices, "approved indexed files", rows)
 
 
-def reminder_message(text: str) -> str | None:
-    match = re.fullmatch(r"remind me to (.{1,160})", text.strip().rstrip(".!?"), flags=re.IGNORECASE)
+def reminder_draft(text: str) -> calendar.MissingTime | None:
+    match = re.fullmatch(r"remind me (?:(today|tomorrow) )?to (.{1,160})",
+                         re.sub(r"^(?:hey )?luma(?:,\s*|\s+)", "", text.strip(), flags=re.IGNORECASE).rstrip(".!?"),
+                         flags=re.IGNORECASE)
     if match is None:
         return None
-    if re.search(r"\b(?:today|tomorrow|tonight|at \d|in \d|on (?:mon|tues|wednes|thurs|fri|satur|sun)day)\b",
-                 match[1], re.IGNORECASE):
+    day, message = match.groups()
+    if day is None and (ending := re.fullmatch(r"(.+?) (today|tomorrow)", message, flags=re.IGNORECASE)):
+        message, day = ending.groups()
+    if re.search(r"\b(?:tonight|at \d|in \d|on (?:mon|tues|wednes|thurs|fri|satur|sun)day)\b", message, re.IGNORECASE):
         return None
-    return match[1]
+    draft = calendar.MissingTime(message)
+    return calendar.update_timing(draft, day, datetime.now().astimezone()) if day else draft
 
 
-def reminder_question(original: str, message: str, draft: calendar.MissingTime | None = None) -> PendingRequest:
-    timing = draft or calendar.MissingTime(message)
+def reminder_question(original: str, timing: calendar.MissingTime) -> PendingRequest:
+    message = timing.title
 
     def accept(text: str) -> calendar.MissingTime | None:
         now = datetime.now().astimezone()
@@ -151,7 +157,7 @@ def reminder_question(original: str, message: str, draft: calendar.MissingTime |
     def advance(value: object) -> Resolution | PendingRequest:
         assert isinstance(value, calendar.MissingTime)
         if value.day is None or value.start is None:
-            return reminder_question(original, message, value)
+            return reminder_question(original, value)
         day = "today" if value.day == datetime.now().date() else "tomorrow"
         command = f"remind me {day} at {value.start:%H:%M} to {message}"
         return PendingRequest(
@@ -163,8 +169,11 @@ def reminder_question(original: str, message: str, draft: calendar.MissingTime |
         )
 
     field = "time" if timing.day is not None else "date" if timing.start is not None else "date and time"
-    return PendingRequest(Intent.SCHEDULE, original, timing, field, "When should I remind you?",
-                          accept, advance, (), "explicit reminder approval", (message, "Choose today or tomorrow."))
+    question = "What time should I remind you?" if timing.day is not None else "When should I remind you?"
+    detail = f"{timing.day:%a, %d %b}" if timing.day is not None else "Choose today or tomorrow."
+    choices = (Choice("Choose time", "", editor="time"),) if timing.day is not None else ()
+    return PendingRequest(Intent.SCHEDULE, original, timing, field, question,
+                          accept, advance, choices, "explicit reminder approval", (message, detail))
 
 
 def ambiguous_price(text: str) -> bool:
@@ -248,4 +257,52 @@ def move_question(original: str, source: Path | None = None) -> PendingRequest:
         "Which file should I move?" if source is None else "Where should I move it?", accept, advance,
         (Choice("Select file", "", editor="file"),) if source is None else (Choice("Choose folder", "", editor="folder"),),
         "explicit approval of source and destination", (source.name,) if source else (),
+    )
+
+
+def power_question(original: str, request: Request) -> PendingRequest:
+    from luma.diagnostics.power import until_seconds
+
+    german = normalize(original).startswith(("halte ", "wachhalten", "lass "))
+
+    def accept(text: str) -> str | None:
+        text = normalize(text).removeprefix("actually ").removeprefix("make it ").removeprefix("stattdessen ")
+        if re.fullmatch(r"\d{1,2}:\d{2}", text):
+            text = f"until {text}"
+        reply = session_request(text)
+        if reply is None or (reply.session == "until" and until_seconds(reply.target) is None):
+            return None
+        return text if reply.seconds or reply.session else None
+
+    def advance(value: object) -> Resolution:
+        return Resolution(Intent.DIAGNOSTICS, Command(Intent.DIAGNOSTICS, f"{original} || {value}"))
+
+    choices = (
+        Choice("30 min", "30 minutes"), Choice("1 h", "1 hour"),
+        Choice("Unbegrenzt" if german else "Indefinitely", "indefinitely"),
+        Choice("Uhrzeit wählen" if german else "Choose time", "", editor="time"),
+    )
+    return PendingRequest(Intent.DIAGNOSTICS, original, request, "duration",
+                          "Wie lange soll dein Mac wach bleiben?" if german else "How long should Keep Awake run?",
+                          accept, advance, choices, "explicit temporary sleep request")
+
+
+def selection_language_question(original: str) -> PendingRequest:
+    languages = {"english": "English", "englisch": "English", "german": "German", "deutsch": "German"}
+    return PendingRequest(
+        Intent.SELECTED_SUMMARY, original, "translate", "language", "Translate into which language?",
+        lambda text: languages.get(normalize(text).removeprefix("into ").removeprefix("to ")),
+        lambda value: Resolution(Intent.SELECTED_SUMMARY, Command(Intent.SELECTED_SUMMARY, f"Translate:{value}")),
+        (Choice("English", "English"), Choice("German", "German")),
+    )
+
+
+def screen_question(original: str) -> PendingRequest:
+    aliases = {"window": "window", "active window": "window", "display": "region", "region": "region",
+               "choose area": "region", "screenshot": "image", "image": "image"}
+    return PendingRequest(
+        Intent.SCREEN, original, original, "screen source", "Which content should I look at?",
+        lambda text: aliases.get(normalize(text)),
+        lambda value: Resolution(Intent.SCREEN, Command(Intent.SCREEN, f"visual:{value}:{original}")),
+        (Choice("Active window", "window"), Choice("Choose area", "region"), Choice("Screenshot", "image")),
     )

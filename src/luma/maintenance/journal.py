@@ -7,6 +7,7 @@ import os
 import sqlite3
 import stat
 import time
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import astuple, dataclass
 from pathlib import Path
@@ -35,6 +36,8 @@ from luma.maintenance.scope import (
     validate_relative,
 )
 
+Progress = Callable[[Step, str, str], None]
+
 
 def _pack(identity: Identity) -> str:
     return json.dumps(astuple(identity))
@@ -48,29 +51,33 @@ class Outcome:
     uncertain: bool = False
 
 
+def private_database(path: Path) -> sqlite3.Connection:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    parent = path.parent
+    info = parent.lstat()
+    if (linked(info) or parent.absolute() != parent.resolve()
+            or (os.name != "nt" and (info.st_mode & 0o077 or info.st_uid != os.getuid()))):
+        raise MaintenanceError("The private maintenance journal directory is unsafe.")
+    if path.is_symlink():
+        raise MaintenanceError("The maintenance journal cannot be a link.")
+    flags = os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(path, flags, 0o600)
+    try:
+        info = os.fstat(descriptor)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or linked(info)
+                or (os.name != "nt" and (info.st_mode & 0o077 or info.st_uid != os.getuid()))):
+            raise MaintenanceError("The maintenance journal file is unsafe.")
+    finally:
+        os.close(descriptor)
+    return sqlite3.connect(path, timeout=0.25)
+
+
 class Journal:
     def __init__(self, path: Path) -> None:
         self.path = path
 
     def _db(self) -> sqlite3.Connection:
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        parent = self.path.parent
-        info = parent.lstat()
-        if (linked(info) or parent.absolute() != parent.resolve()
-                or (os.name != "nt" and (info.st_mode & 0o077 or info.st_uid != os.getuid()))):
-            raise MaintenanceError("The private maintenance journal directory is unsafe.")
-        if self.path.is_symlink():
-            raise MaintenanceError("The maintenance journal cannot be a link.")
-        flags = os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
-        descriptor = os.open(self.path, flags, 0o600)
-        try:
-            info = os.fstat(descriptor)
-            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or linked(info)
-                    or (os.name != "nt" and (info.st_mode & 0o077 or info.st_uid != os.getuid()))):
-                raise MaintenanceError("The maintenance journal file is unsafe.")
-        finally:
-            os.close(descriptor)
-        db = sqlite3.connect(self.path, timeout=0.25)
+        db = private_database(self.path)
         try:
             db.execute("PRAGMA synchronous=FULL")
             db.execute("""CREATE TABLE IF NOT EXISTS steps (
@@ -101,7 +108,8 @@ class Journal:
             )
         return identifier
 
-    def apply(self, plan: Plan, approval: Approval, cancelled: Cancel) -> Outcome:
+    def apply(self, plan: Plan, approval: Approval, cancelled: Cancel,
+              progress: Progress = lambda *_: None) -> Outcome:
         approval.take(plan)
         if cancelled():
             return Outcome((), (), cancelled=True)
@@ -114,11 +122,11 @@ class Journal:
         lock = FileLock(str(self.path.with_suffix(".lock")), timeout=0.15)
         try:
             with lock:
-                return self._apply(plan, cancelled)
+                return self._apply(plan, cancelled, progress)
         except Timeout as error:
             raise MaintenanceError("Another maintenance batch is active.") from error
 
-    def _apply(self, plan: Plan, cancelled: Cancel) -> Outcome:
+    def _apply(self, plan: Plan, cancelled: Cancel, progress: Progress) -> Outcome:
         moved = []
         skipped = []
         directories = dict(plan.directories)
@@ -127,6 +135,7 @@ class Journal:
             if cancelled():
                 return Outcome(tuple(moved), tuple(skipped), cancelled=True)
             scope = plan.scope
+            progress(step, "checking", "")
             try:
                 scope.check()
                 validate_relative(step.source)
@@ -145,10 +154,12 @@ class Journal:
                 for parts in (step.source, step.destination):
                     if len(parts) == 2 and parts[0] not in ready:
                         ready[parts[0]] = prepare_directory(scope, parts[0], directories[parts[0]])
-            except (OSError, MaintenanceError):
+            except (OSError, MaintenanceError) as error:
+                progress(step, "skipped", str(error))
                 skipped.append(step.source[-1])
                 continue
             if cancelled():
+                progress(step, "cancelled", "Stopped before moving.")
                 return Outcome(tuple(moved), tuple(skipped), cancelled=True)
             # A committed intent always precedes the native move.
             try:
@@ -157,7 +168,7 @@ class Journal:
                 return Outcome(tuple(moved), tuple(skipped), uncertain=True)
             try:
                 move(scope, step.source, step.destination, step.identity, ready)
-            except (OSError, MaintenanceError):
+            except (OSError, MaintenanceError) as error:
                 try:
                     unchanged = file_id(scope, step.source) == step.identity
                 except (OSError, MaintenanceError):
@@ -168,6 +179,7 @@ class Journal:
                     self._outcome(step_id, "skipped")
                 except (OSError, MaintenanceError, sqlite3.Error):
                     return Outcome(tuple(moved), tuple(skipped), uncertain=True)
+                progress(step, "failed", str(error))
                 skipped.append(step.source[-1])
                 continue
             try:
@@ -183,6 +195,7 @@ class Journal:
                 self._outcome(step_id, "moved", final, step.restores)
             except (OSError, MaintenanceError, sqlite3.Error):
                 return Outcome(tuple(moved), tuple(skipped), uncertain=True)
+            progress(step, "moved", "")
             moved.append(step)
         return Outcome(tuple(moved), tuple(skipped))
 

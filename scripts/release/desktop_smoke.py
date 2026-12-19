@@ -440,18 +440,9 @@ def desktop_smoke(output: str) -> None:
         closed = not center.isVisible() and not center.surface.native
         window._show_command_center()
         reopened = center.isVisible() and center.material_backend == material_backend
-        center.show_selected_text(None, "")
-        selection = center.selected_text
         selection_surface = (
-            selection is not None and selection.isVisible() and center.material_backend == material_backend
-            and not selection.shortcut_enabled.isChecked() and center.navigation.count() == 4
-        )
-        if selection is not None:
-            selection.passage.setPlainText("Synthetic selected-text fixture")
-        center.dismiss_selected_text()
-        selection_surface = bool(
-            selection_surface and selection is not None and selection.isHidden()
-            and not selection.passage.toPlainText() and center.pages.isVisible()
+            center.pages.isVisible() and center.navigation.count() == 5 and center.material_backend == material_backend
+            and all(action.text() != "Selected Text…" for action in window.context_menu.menu.actions())
         )
         if sys.platform == "win32":
             from luma.selection.windows import create_automation
@@ -485,20 +476,20 @@ def desktop_smoke(output: str) -> None:
             window.manager.tool_requested.emit("selected-summary")
             app.processEvents()
             deadline = time.monotonic() + 10
-            while window._selection_worker is not None and time.monotonic() < deadline:
+            while (window._selection_worker is not None or window._selection_answer is not None) and time.monotonic() < deadline:
                 app.processEvents()
                 time.sleep(0.01)
             wait_for_jobs()
         summarized = (
-            center.selected_text is not None and center.selected_text.result.toPlainText() == "Disposable on-device summary."
+            center.chat.orb_result.toPlainText() == "Disposable on-device summary."
             and capture.call_args is not None and capture.call_args.args[0] == {summary_source.identifier}
         )
-        center.dismiss_selected_text()
+        center.chat.clear_orb_result()
         center.open_tool("clipboard-search:")
         history = center.clipboard_history
         clipboard_surface = (
             history is not None and history.isVisible() and not history.enabled and history.paused
-            and history.store is None and center.navigation.count() == 4 and center.material_backend == material_backend
+            and history.store is None and center.navigation.count() == 5 and center.material_backend == material_backend
         )
         center.dismiss_clipboard_history()
         fixture = text_item("Synthetic clipboard fixture")
@@ -588,7 +579,7 @@ def desktop_smoke(output: str) -> None:
             raise RuntimeError("The screen OCR command did not open the compact panel.")
         screen_surface = (
             screen_panel.isVisible() and screen_panel._image is None and not screen_panel.busy
-            and center.navigation.count() == 4 and center.material_backend == material_backend
+            and center.navigation.count() == 5 and center.material_backend == material_backend
         )
         frame = Image.new("RGB", (1550, 450), "white")
         draw = ImageDraw.Draw(frame)
@@ -604,6 +595,11 @@ def desktop_smoke(output: str) -> None:
             english in extracted and german in extracted
             and screen_panel._image is None and screen_panel.preview.pixmap.isNull()
         )
+        screen_ocr_detail = {
+            "fixture_text": extracted, "status": screen_panel.status.text(),
+            "mode": screen_panel.mode, "language": screen_panel.language.currentData(),
+            "image_released": screen_panel._image is None and screen_panel.preview.pixmap.isNull(),
+        }
         center.dismiss_screen()
         screen_surface = screen_surface and center.pages.isVisible() and not screen_panel.output.toPlainText()
         screen_native = False
@@ -633,7 +629,7 @@ def desktop_smoke(output: str) -> None:
         center.chat.question.setText("Focus synthetic unsupported application.")
         center.chat.send_button.click()
         wait_for_jobs()
-        window_command = "Name a supported application" in center.voice_status.text() and center.navigation.count() == 4
+        window_command = "Name a supported application" in center.voice_status.text() and center.navigation.count() == 5
         center.chat.question.setText("How much free storage do I have?")
         center.chat.send_button.click()
         wait_for_jobs()
@@ -649,7 +645,7 @@ def desktop_smoke(output: str) -> None:
         center.chat.send_button.click()
         app.processEvents()
         panel = center.maintenance
-        maintenance = panel is not None and panel.isVisible() and center.navigation.count() == 4
+        maintenance = panel is not None and panel.isVisible() and center.navigation.count() == 5
         if panel is not None and maintenance:
             scope = Scope.grant(synthetic_downloads, home=synthetic_home)
             panel._show_snapshot(inspect(scope, "downloads", lambda: False))
@@ -676,6 +672,7 @@ def desktop_smoke(output: str) -> None:
             maintenance = (maintenance and not moved.exists() and note.is_file()
                            and note.read_text(encoding="utf-8") == "Disposable maintenance fixture")
         center.select(center.chat)
+        settings.setValue("awake/battery", 10)
         center.chat.question.setText("Keep the computer awake for one minute.")
         center.chat.send_button.click()
         app.processEvents()
@@ -735,7 +732,7 @@ def desktop_smoke(output: str) -> None:
             released = window._notch is None
             center._save_overlay_option(PILL_ENABLED, True)
             notch_checks = {
-                "status_overlay_optional": initially_shown and released and center.navigation.count() == 4,
+                "status_overlay_optional": initially_shown and released and center.navigation.count() == 5,
             }
             if app.platformName() == "windows":
                 import asyncio
@@ -848,6 +845,8 @@ def desktop_smoke(output: str) -> None:
             diagnostics["hardware"] = hardware
         if not results["conversation_roundtrip"]:
             diagnostics["chat_detail"] = chat_detail
+        if not screen_ocr:
+            diagnostics["ocr_fixture_detail"] = screen_ocr_detail
         Path(output).write_text(json.dumps(diagnostics, indent=2), encoding="utf-8")
         if not all(results.values()):
             raise SystemExit(1)

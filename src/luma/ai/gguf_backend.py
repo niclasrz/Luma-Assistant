@@ -1,7 +1,8 @@
-"""Optional local CPU GGUF inference for Windows."""
+"""Optional local CPU GGUF inference."""
 
 from collections.abc import Callable, Generator
 from contextlib import closing
+from importlib import import_module
 from pathlib import Path
 
 from luma.ai.backend import ChatMessage, LocalRuntimeUnavailableError
@@ -33,11 +34,11 @@ class GGUFBackend:
             raise InterruptedError("Local response cancelled.")
         if self.model is None:
             try:
-                from llama_cpp import Llama  # pyright: ignore[reportMissingImports]
+                runtime = import_module("llama_cpp")
             except (ImportError, OSError) as error:
                 raise LocalRuntimeUnavailableError(
-                    "This Windows build needs the optional local AI runtime to use chat. "
-                    "See Windows local AI setup in the README."
+                    "This build needs the local GGUF runtime to load this model. "
+                    "Choose a compatible profile in Model Setup."
                 ) from error
             if self.config.local_path is not None:
                 from luma.ai.custom_models import check_resources
@@ -46,7 +47,7 @@ class GGUFBackend:
                 check_resources(path, "llama_cpp", self.config.context_tokens)
             else:
                 path = installed_model(self.config.model_name)
-            self.model = Llama(
+            self.model = runtime.Llama(
                 model_path=str(path),
                 n_ctx=self.config.context_tokens,
                 n_gpu_layers=0,

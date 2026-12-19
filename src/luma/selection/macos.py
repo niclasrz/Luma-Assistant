@@ -1,6 +1,7 @@
 """Read a bounded selection from the focused text control through HIServices."""
 
 import ctypes
+import os
 from importlib import import_module
 from pathlib import PurePosixPath
 
@@ -19,7 +20,8 @@ def request_accessibility() -> bool:
 
 
 class MacSelection:
-    def __init__(self) -> None:
+    def __init__(self, target_pid: int | None = None) -> None:
+        self.target_pid = target_pid
         self.ax = import_module("ApplicationServices")
         self.workspace = import_module("AppKit").NSWorkspace.sharedWorkspace()
         toolbox = ctypes.CDLL("/System/Library/Frameworks/Carbon.framework/Frameworks/HIToolbox.framework/HIToolbox")
@@ -29,6 +31,10 @@ class MacSelection:
 
     def source(self) -> Source:
         app = self.workspace.frontmostApplication()
+        if self.target_pid is not None:
+            if app is None or int(app.processIdentifier()) not in {os.getpid(), self.target_pid}:
+                raise CaptureError(Status.STALE)
+            app = import_module("AppKit").NSRunningApplication.runningApplicationWithProcessIdentifier_(self.target_pid)
         if app is None or app.isTerminated():
             raise CaptureError(Status.STALE)
         identifier = app.bundleIdentifier()

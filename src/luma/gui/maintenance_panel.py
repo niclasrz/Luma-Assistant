@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QStandardPaths, Qt, QThread, QUrl, Signal, Slot
@@ -21,12 +22,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from luma.gui.cleanup_dialogs import Activity, Review
 from luma.maintenance import MaintenanceError, Mode
 from luma.maintenance.journal import Journal, Outcome
 from luma.maintenance.native import DirectoryId, directory_id
-from luma.maintenance.plans import Approval, Plan, Snapshot, inspect, preview
+from luma.maintenance.plans import Approval, Plan, Snapshot, Step, inspect, preview
 from luma.maintenance.scope import RECOVERY, Cancel, Scope
 from luma.maintenance.updates import UpdateReport, check_updates
+from luma.storage import history
+from luma.storage.details import recovery_items
 
 _TITLES = {
     "updates": "App updates", "large": "Large files", "storage": "Storage in the selected folder",
@@ -77,6 +81,7 @@ class MaintenancePanel(QWidget):
         self.plan: Plan | None = None
         self.recovery: tuple[Path, DirectoryId] | None = None
         self._generation = 0
+        self.activity: Activity | None = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.title = QLabel()
@@ -303,6 +308,9 @@ class MaintenancePanel(QWidget):
         plan = self.plan
         if plan is None or self.busy:
             return
+        if plan.action == "quarantine":
+            self._review_cleanup(plan)
+            return
         decision = QMessageBox.question(
             self, "Approve the reviewed file moves?",
             f"Move {len(plan.steps)} selected file(s) to the exact destinations shown in the preview?",
@@ -313,6 +321,48 @@ class MaintenancePanel(QWidget):
         approval = Approval(plan)
         self._start(lambda cancelled: self._journal().apply(plan, approval, cancelled), "Moving the approved files…",
                     lambda result: self._show_outcome(plan, result))
+
+    def _review_cleanup(self, proposed: Plan) -> None:
+        review = Review(recovery_items(proposed), self)
+        accepted = review.exec()
+        items = review.selected()
+        review.deleteLater()
+        if not accepted or not items or self.plan is not proposed or self.busy or not self.isVisible():
+            return
+        paths = {item.path for item in items}
+        steps = tuple(step for step in proposed.steps if str(proposed.scope.path.joinpath(*step.source)) in paths)
+        plan = replace(proposed, steps=steps)
+        approval = Approval(plan)
+        activity = self.activity = Activity(self, items)
+        activity.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        activity.stop_requested.connect(self._cancel)
+        activity.open()
+        batch = history.Batch(items, activity.progress_received.emit)
+
+        def progress(step: Step, state: str, detail: str) -> None:
+            states = {"checking": history.ACTIVE, "skipped": history.SKIPPED, "moved": history.STAGED,
+                      "cancelled": history.CANCELLED, "failed": history.FAILED}
+            batch.update(str(plan.scope.path.joinpath(*step.source)), states[state], detail)
+
+        def stage(cancelled: Cancel) -> tuple[Outcome, history.Report]:
+            result = Outcome((), (), uncertain=True)
+
+            def execute() -> None:
+                nonlocal result
+                result = self._journal().apply(plan, approval, cancelled, progress)
+                if result.uncertain:
+                    raise MaintenanceError("Recovery move or journal write could not be verified.")
+
+            return result, batch.run(execute)
+
+        def finish(value: object) -> None:
+            assert isinstance(value, tuple)
+            result, report = value
+            self.activity = None
+            activity.finish(report)
+            self._show_outcome(plan, result)
+
+        self._start(stage, "Moving approved files to recovery…", finish)
 
     def _show_outcome(self, plan: Plan, result: object) -> None:
         assert isinstance(result, Outcome)
@@ -369,9 +419,12 @@ class MaintenancePanel(QWidget):
         worker = self.worker = MaintenanceJob(operation, self)
 
         def result(value: object, error: str) -> None:
-            if generation == self._generation:
+            if generation == self._generation or self.activity is not None:
                 if error:
                     self.status.setText(error)
+                    if self.activity:
+                        self.activity.finish(history.Report("", "", tuple(self.activity.records.values()), error))
+                        self.activity = None
                 else:
                     complete(value)
 

@@ -30,6 +30,7 @@ def v2_checks(window, center) -> dict[str, bool | None]:
         write_profiles,
     )
     from luma.core import controller
+    from luma.diagnostics import Request
     from luma.gui import update_settings, voice_worker
     from luma.gui.feedback import CUE_LABELS, Cue
     from luma.gui.model_setup import ModelSetupDialog
@@ -39,7 +40,7 @@ def v2_checks(window, center) -> dict[str, bool | None]:
     from luma.search.matcher import FileMatch, FileSearch
     from luma.version import RELEASE_VERSION
 
-    def wait(condition, seconds=4) -> bool:
+    def wait(condition, seconds: float = 4) -> bool:
         deadline = monotonic() + seconds
         while monotonic() < deadline:
             if condition():
@@ -143,8 +144,48 @@ def v2_checks(window, center) -> dict[str, bool | None]:
     send("Cancel")
 
 
+    if os.environ.get("LUMA_SMOKE_V2_POWER") == "1":
+        from datetime import UTC
+        from subprocess import check_output
+
+        settings.setValue("awake/battery", 10)
+        center.select(center.settings_group)
+        center.settings_group.navigation.setCurrentText("Keep Awake")
+        assert wait(lambda: center.power_settings.isVisible())
+
+        def snapshot(stage):
+            assertions = check_output(("/usr/bin/pmset", "-g", "assertions"), text=True)
+            return {
+                "stage": stage, "utc": datetime.now(UTC).isoformat(),
+                "requests": [line.strip() for line in assertions.splitlines() if "Luma Keep Awake" in line],
+            }
+
+        before = snapshot("before")
+        window._start_power_session(Request("keep", 900))
+        timed = snapshot("timed system request")
+        save(center.grab(), "keep-awake")
+        center.power_settings.stop.click()
+        stopped = snapshot("after stop")
+        settings.setValue("awake/system", False)
+        settings.setValue("awake/display", True)
+        window._start_power_session(Request("keep", session="indefinite"))
+        display = snapshot("indefinite display request")
+        display_stopped = window._power is not None and window._power.stop()
+        restored = snapshot("after display release")
+        folder = os.environ.get("LUMA_SMOKE_SCREENSHOTS")
+        if folder:
+            (Path(folder) / "v2-native-power.json").write_text(
+                json.dumps([before, timed, stopped, display, restored], indent=2), encoding="utf-8",
+            )
+        result["native_power_timed_and_indefinite"] = (
+            not before["requests"] and not stopped["requests"] and not restored["requests"] and display_stopped
+            and any("PreventUserIdleSystemSleep" in line for line in timed["requests"])
+            and not any("PreventUserIdleDisplaySleep" in line for line in timed["requests"])
+            and any("PreventUserIdleDisplaySleep" in line for line in display["requests"])
+        )
+
     center.select(center.settings_group)
-    center.settings_group.navigation.setCurrentText("Appearance")
+    center.settings_group.navigation.setCurrentText("Updates")
     wait(lambda: center.settings_group.isVisible())
     fake = Release("1.0.0", "stable", "Controlled update metadata for the packaged smoke test.",
                    "LumaAssistant-1.0.0-macOS-arm64.zip", 100_000_000, "1" * 64, "macos")
@@ -185,17 +226,64 @@ def v2_checks(window, center) -> dict[str, bool | None]:
         result["real_output_preview_events_and_mute"] = None
     feedback.settings.setValue("feedback/sounds", False)
 
+    if os.environ.get("LUMA_SMOKE_V2_ACOUSTIC") == "1":
+        import wave
+
+        import sounddevice
+
+
+        microphone = next((i for i, device in enumerate(sounddevice.query_devices())
+                           if "MacBook" in device["name"] and device["max_input_channels"]), None)
+        acoustic = {}
+        settings.setValue("feedback/sounds", True)
+        settings.setValue("feedback/volume", 55)
+        for cue in (Cue.STARTUP, Cue.LISTENING, Cue.ACCEPTED, Cue.ATTENTION, Cue.RESPONSE, Cue.ERROR):
+            settings.setValue(f"feedback/events/{cue.value}", True)
+            with wave.open(str(resource_path("assets", "sounds", f"{cue.value}.wav")), "rb") as audio:
+                rate = audio.getframerate()
+                reference = np.frombuffer(audio.readframes(audio.getnframes()), dtype="<i2")
+            expected = reference.reshape(-1, 2).mean(axis=1) / 32768
+            heard = []
+            try:
+                with sounddevice.InputStream(device=microphone, samplerate=rate, channels=1, callback=lambda data, *_, received=heard: received.append(data[:, 0].copy())):
+                    QApplication.processEvents()
+                    sleep(0.12)
+                    feedback.play(cue)
+                    wait(lambda received=heard, frames=rate: sum(map(len, received)) >= frames, 1.5)
+                signal = np.concatenate(heard)
+                size = 1 << (len(signal) + len(expected) - 1).bit_length()
+                product = np.fft.rfft(signal, size) * np.fft.rfft(expected[::-1], size)
+                correlation = np.fft.irfft(product, size)[len(expected) - 1:len(signal)]
+                start = int(np.argmax(np.abs(correlation)))
+                power = np.linalg.norm(expected) * np.linalg.norm(signal[start:start + len(expected)])
+                match = float(abs(correlation[start]) / power) if power else 0.0
+                acoustic[cue.value] = round(match, 3)
+            except (sounddevice.PortAudioError, ValueError):
+                acoustic[cue.value] = 0.0
+            feedback.stop()
+        folder = os.environ.get("LUMA_SMOKE_SCREENSHOTS")
+        if folder:
+            (Path(folder) / "v2-acoustic.json").write_text(json.dumps(acoustic, indent=2), encoding="utf-8")
+        result["acoustic_keyword_events"] = all(match > .23 for match in acoustic.values())
+        settings.setValue("feedback/sounds", False)
+
     settings.setValue(PILL_ENABLED, True)
     window._configure_notch()
     send("Add an appointment called Packaging Island tomorrow")
     native = window._notch is not None and window._notch._visible is not None and (
         window._notch._visible.actions == ("All day", "Choose time", "Cancel")
     )
-    if native:
-        screen = window.screen()
-        size = screen.size()
-        width = min(size.width(), 520)
-        save(screen.grabWindow(0, (size.width() - width) // 2, 0, width, 148), "island")
+    folder = os.environ.get("LUMA_SMOKE_SCREENSHOTS")
+    if native and folder and window._notch is not None:
+        from importlib import import_module
+
+        renderer = window._notch.renderer
+        if QApplication.platformName() == "cocoa":
+            panel = getattr(renderer, "_panel", None)
+            if panel is not None:
+                QTest.qWait(320)
+                Path(folder).mkdir(parents=True, exist_ok=True)
+                import_module("notch_smoke")._save_native_view(panel, Path(folder) / "v2-island.png")
     result["native_island_clarification"] = native if os.environ.get("LUMA_SMOKE_V2_ISLAND") == "1" else None
     send("Cancel")
 
@@ -223,6 +311,29 @@ def v2_checks(window, center) -> dict[str, bool | None]:
         save(models.grab(), "custom-model")
         result["custom_model_local_inference_and_profile_removal"] = None
     models.close()
+
+    from luma.gui import storage_panel
+    from luma.storage.scan import Inventory
+
+    root = (data_directory() / "Storage fixture").resolve()
+    downloads = root / "Downloads"
+    downloads.mkdir(parents=True)
+    (downloads / "Example.txt").write_text("Disposable local file")
+    panel = center.storage
+    panel.drive.setItemData(0, str(root))
+    with patch.object(storage_panel, "volumes", return_value=[root]), patch.object(
+        storage_panel, "Inventory", side_effect=lambda path: Inventory(path, root),
+    ):
+        send("Why is my storage full?")
+        result["storage_typed_scan"] = (
+            center.is_selected(panel) and wait(lambda: not panel.busy, 20)
+            and panel.scan is not None and panel.scan.summary.count == 1
+            and panel.tree.topLevelItemCount() == 1
+        )
+        if result["storage_typed_scan"]:
+            panel.drive.setItemText(0, "Storage fixture")
+            save(center.grab(), "storage")
+        panel.cancel()
     return result
 
 

@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from luma.gui.chat_panel import ChatPanel
+from luma.gui.selected_text import APPROVALS_KEY
 from luma.integrations.credentials import CredentialError, remove_secret, save_secret
 from luma.markets.twelve_data import KEY_SLOT as TWELVE_DATA_KEY_SLOT
 from luma.memory.conversations import RETENTION_DAYS, ConversationStore
@@ -95,6 +96,9 @@ class PrivacySettings(QWidget):
         clipboard = QPushButton("Clipboard history…")
         clipboard.clicked.connect(self.clipboard_requested.emit)
         layout.addWidget(clipboard)
+        clear_selection = QPushButton("Clear selected-content app approvals")
+        clear_selection.clicked.connect(lambda: application_settings().remove(APPROVALS_KEY))
+        layout.addWidget(clear_selection)
 
         history = QGroupBox("Conversation history")
         history_form = QFormLayout(history)

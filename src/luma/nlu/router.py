@@ -14,6 +14,7 @@ from luma.diagnostics import parse as diagnostic_request
 from luma.maintenance import mode_for
 from luma.markets import request as market_request
 from luma.nlu import everyday
+from luma.storage.requests import storage_request
 from luma.weather import locate as weather_context
 from luma.weather import request as weather_request
 from luma.window_management import parse as window_request
@@ -78,17 +79,34 @@ def route_command(text: str) -> Command:
         return Command(Intent.ANSWER_EVENT, answer.choice)
     if (maintenance := mode_for(tool_request)) is not None:
         return Command(Intent.MAINTENANCE, maintenance)
+    if (storage := storage_request(tool_request)) is not None:
+        return Command(Intent.MAINTENANCE, storage)
     if tool_request in {
         "convert the image i just copied to heic", "convert clipboard image to heic",
         "wandle das kopierte bild in heic um",
     }:
         return Command(Intent.CLIPBOARD_HEIC)
     tool_request = tool_request.replace("’", "'")
+    from luma.selection.actions import request_action
+
+    if (selection := request_action(tool_request)) is not None:
+        action, language = selection
+        return Command(Intent.SELECTED_SUMMARY, f"{action.value}:{language.value if language else ''}")
     if tool_request in {
         "summarize this selected paragraph", "summarize this selected text", "summarize the selection",
         "fasse den ausgewählten absatz zusammen", "fasse den ausgewählten text zusammen",
     } or everyday.selection_summary(tool_request):
         return Command(Intent.SELECTED_SUMMARY)
+    if tool_request in {
+        "what should i do next", "why isn't this working", "where should i click",
+        "help me understand this error", "does this configuration look correct",
+        "how do i complete this installation",
+    }:
+        return Command(Intent.SCREEN, "context")
+    if tool_request in {"what am i looking at", "explain the active window", "explain this window"}:
+        return Command(Intent.SCREEN, "visual:window")
+    if tool_request in {"look at this screenshot", "explain this screenshot"}:
+        return Command(Intent.SCREEN, "visual:image")
     screen = {
         "extract the text from this screenshot": "extract", "extract text from this screenshot": "extract",
         "capture screen": "extract", "screen capture": "extract",

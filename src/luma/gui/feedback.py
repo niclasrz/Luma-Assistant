@@ -32,6 +32,8 @@ class Cue(StrEnum):
     APPROVED = "approved"
     CANCELLED = "cancelled"
     UPDATE = "update"
+    AWAKE_START = "awake_start"
+    AWAKE_END = "awake_end"
 
 
 CUE_LABELS = {
@@ -39,6 +41,7 @@ CUE_LABELS = {
     Cue.LISTENING: "Listening", Cue.ACCEPTED: "Request accepted", Cue.RESPONSE: "Answer ready",
     Cue.ATTENTION: "Clarification", Cue.TASK: "Task completed", Cue.APPROVED: "Action approved",
     Cue.CANCELLED: "Cancellation", Cue.ERROR: "Error", Cue.UPDATE: "Update available",
+    Cue.AWAKE_START: "Keep Awake started", Cue.AWAKE_END: "Keep Awake ended",
 }
 
 
@@ -56,6 +59,8 @@ _HAPTICS: dict[Cue, tuple[tuple[str, int], ...]] = {
     Cue.APPROVED: ((_ALIGNMENT, 0), (_LEVEL, 80)),
     Cue.CANCELLED: ((_LEVEL, 0), (_GENERIC, 85)),
     Cue.UPDATE: ((_LEVEL, 0), (_ALIGNMENT, 140), (_LEVEL, 240)),
+    Cue.AWAKE_START: ((_ALIGNMENT, 0), (_LEVEL, 65)),
+    Cue.AWAKE_END: ((_LEVEL, 0), (_ALIGNMENT, 115)),
 }
 
 
@@ -99,11 +104,17 @@ class InteractionFeedback(QObject):
         default = self.enabled("mic_cues") if cue in (Cue.WAKE, Cue.LISTENING) else True
         return self.enabled(f"events/{cue.value}", default)
 
+    def _mute_reason(self) -> str:
+        if not self.enabled("sounds", True):
+            return "Turn on Interaction sounds to hear previews."
+        if self.enabled("quiet"):
+            return "Quiet mode is on. Turn it off to hear previews."
+        if self.volume == 0:
+            return "Raise Sound volume to hear previews."
+        return ""
+
     def _allows_sound(self, cue: Cue, *, preview: bool = False) -> bool:
-        return (
-            self.enabled("sounds", True) and not self.enabled("quiet") and self.volume > 0
-            and not self._capturing and (preview or self.cue_enabled(cue))
-        )
+        return not self._capturing and (not self._mute_reason() if preview else self.sound_enabled(cue))
 
     def _create_player(self) -> QSoundEffect | None:
         if QGuiApplication.platformName() in {"offscreen", "minimal"}:
@@ -133,8 +144,11 @@ class InteractionFeedback(QObject):
             self.stop()
             return
         self.stop()
-        if not self._allows_sound(cue, preview=True):
-            self.preview_message.emit("Sound is muted or the microphone is recording.")
+        blocked = self._mute_reason()
+        if not blocked and self._capturing:
+            blocked = "Luma is recording. Try the preview when recording ends."
+        if blocked:
+            self.preview_message.emit(blocked)
             return
         self._preview = cue
         if self._play_sound(cue, preview=True):
@@ -219,7 +233,7 @@ class InteractionFeedback(QObject):
             self.stop()
 
     def sound_enabled(self, cue: Cue) -> bool:
-        return self.enabled("sounds", True) and not self.enabled("quiet") and self.volume > 0 and self.cue_enabled(cue)
+        return not self._mute_reason() and self.cue_enabled(cue)
 
     def stop(self) -> None:
         self._load_timeout.stop()
