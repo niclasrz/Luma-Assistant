@@ -137,6 +137,9 @@ def test_content_verification_change_and_rollback(home, monkeypatch):
     old_file(home, "Downloads/b.pdf")
     old_file(home, "Downloads/c.pdf", b"two")
     cache = inventory(home)
+    with pytest.raises(InterruptedError):
+        cleanup.duplicates(cache, lambda: True, lambda _: None)
+    assert not files(cache, Query("duplicates"))
     assert cleanup.duplicates(cache, running, lambda _: None) == 2
     matched = files(cache, Query("duplicates"))
     assert {f.path.name for f in matched} == {"a.pdf", "b.pdf"}
@@ -283,6 +286,14 @@ def test_panel_level_persistence_and_escape(app):
         outside = center.findChild(QCheckBox, "dismiss_outside")
         assert top and outside and top.isChecked() and not outside.isChecked()
         pinned = level()
+        if pinned is not None:
+            from importlib import import_module
+
+            native = import_module("objc").objc_object(c_void_p=int(center.winId())).window()
+            native.setLevel_(0)
+            app.applicationStateChanged.emit(Qt.ApplicationState.ApplicationInactive)
+            app.processEvents()
+            assert level() == pinned
         top.click()
         normal = level()
         if pinned is not None:

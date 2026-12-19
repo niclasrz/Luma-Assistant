@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <aclapi.h>
+#include <shellapi.h>
 #include <shobjidl.h>
 #include <wrl/client.h>
 #include <vector>

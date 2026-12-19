@@ -178,6 +178,11 @@ class CommandCenter(QMainWindow):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
         self.floating = FloatingPanel(self)
+        application = QApplication.instance()
+        if isinstance(application, QApplication):
+            # Cocoa resets Qt tool windows to normal level at the end of
+            # deactivation. Restore only their level after Qt has finished.
+            application.applicationStateChanged.connect(self._apply_floating, Qt.ConnectionType.QueuedConnection)
         self.setWindowTitle("Luma Assistant")
         self.setAccessibleName("Luma Assistant panel")
         self.settings = application_settings()
@@ -380,8 +385,8 @@ class CommandCenter(QMainWindow):
         self.reposition()
         self.show()
         self._apply_floating()
-        self.raise_()
         if activate:
+            self.raise_()
             self.activateWindow()
             if self.clipboard_history is not None and not self.clipboard_history.isHidden():
                 self.clipboard_history.query.setFocus(Qt.FocusReason.ShortcutFocusReason)

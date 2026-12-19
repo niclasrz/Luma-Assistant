@@ -66,7 +66,8 @@ def content(scan: Inventory, entry: File, cancel: Cancel) -> str:
 def duplicates(scan: Inventory, cancel: Cancel, report: Callable[[int], None]) -> int:
     """Explicit opt-in. Only read same-sized personal files, never cloud placeholders."""
     db = scan.db
-    db.execute("DELETE FROM copies")
+    db.execute("CREATE TEMP TABLE IF NOT EXISTS hashes(file INTEGER PRIMARY KEY, digest TEXT)")
+    db.execute("DELETE FROM hashes")
     db.set_progress_handler(lambda: int(cancel()), 2000)
     checked = 0
     try:
@@ -86,11 +87,18 @@ def duplicates(scan: Inventory, cancel: Cancel, report: Callable[[int], None]) -
                 raise
             except (OSError, MaintenanceError):
                 continue
-            db.execute("INSERT INTO copies VALUES(?,?)", (entry.key, digest))
+            db.execute("INSERT INTO hashes VALUES(?,?)", (entry.key, digest))
             checked += 1
             if checked % 50 == 0:
                 report(checked)
-        db.execute("DELETE FROM copies WHERE digest IN (SELECT digest FROM copies GROUP BY digest HAVING COUNT(*)=1)")
+        db.execute("DELETE FROM hashes WHERE digest IN (SELECT digest FROM hashes GROUP BY digest HAVING COUNT(*)=1)")
+        if cancel():
+            raise InterruptedError
+        # Never expose partially compared or unique files as duplicates.
+        db.set_progress_handler(None, 0)
+        db.execute("DELETE FROM copies")
+        db.execute("INSERT INTO copies SELECT file,digest FROM hashes")
+        db.execute("DROP TABLE hashes")
         db.commit()
         return db.execute("SELECT count(*) FROM copies").fetchone()[0]
     finally:
