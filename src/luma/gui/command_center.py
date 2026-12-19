@@ -57,6 +57,7 @@ from luma.gui.converter import ImageConverterPanel
 from luma.gui.display_options import system_display_options, watch_display_options
 from luma.gui.feedback import CUE_LABELS, Cue, InteractionFeedback
 from luma.gui.files_panel import FilesPanel
+from luma.gui.floating import FloatingPanel
 from luma.gui.media_converter import MediaConverterPanel
 from luma.gui.model_setup import ModelSetupDialog
 from luma.gui.now_playing import (
@@ -81,6 +82,7 @@ from luma.gui.status_pill import (
     island_enabled,
     island_without_notch,
 )
+from luma.gui.storage_panel import StoragePanel
 from luma.gui.update_settings import Updates, add_update_settings
 from luma.knowledge import Citation
 from luma.maintenance import COMMANDS
@@ -174,6 +176,8 @@ class CommandCenter(QMainWindow):
         flags = windows_flags or Qt.WindowType.FramelessWindowHint
         super().__init__(parent, Qt.WindowType.Tool | flags)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
+        self.floating = FloatingPanel(self)
         self.setWindowTitle("Luma Assistant")
         self.setAccessibleName("Luma Assistant panel")
         self.settings = application_settings()
@@ -264,6 +268,8 @@ class CommandCenter(QMainWindow):
         self.calendar = CalendarPanel(self)
         self.automations = automations if automations is not None else AutomationManager(self)
         self.files = FilesPanel(self.automations.index, self, configure=configure_folders)
+        self.storage = StoragePanel()
+        self.storage.job_finished.connect(self.job_finished)
         self.privacy = PrivacySettings(self.chat, memory)
         self.privacy.clipboard_requested.connect(self.show_clipboard_history)
         for panel in (self.converter, self.pdf_converter, self.media, self.files):
@@ -295,7 +301,7 @@ class CommandCenter(QMainWindow):
         ))
         for name, panel in (
             ("Assistant", self.chat), ("Converter", self.converters),
-            ("Calendar", self.calendar), ("Settings", self.settings_group),
+            ("Calendar", self.calendar), ("Storage", self.storage), ("Settings", self.settings_group),
         ):
             self._add_page(name, panel)
         self.navigation.currentIndexChanged.connect(self.pages.setCurrentIndex)
@@ -336,7 +342,7 @@ class CommandCenter(QMainWindow):
         self.reposition()
 
     def _add_page(self, name: str, panel: QWidget) -> None:
-        self._page_ids[panel] = self.pages.addWidget(_scroll_page(panel) if panel is self.calendar else panel)
+        self._page_ids[panel] = self.pages.addWidget(_scroll_page(panel) if panel in (self.calendar, self.storage) else panel)
         self.navigation.addItem(name)
 
     def select(self, panel: QWidget) -> None:
@@ -356,6 +362,7 @@ class CommandCenter(QMainWindow):
 
     def _page_changed(self, index: int) -> None:
         self.navigation.setCurrentIndex(index)
+        self._apply_floating()
         self.reposition()
 
     def is_selected(self, panel: QWidget) -> bool:
@@ -372,6 +379,7 @@ class CommandCenter(QMainWindow):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, not activate)
         self.reposition()
         self.show()
+        self._apply_floating()
         self.raise_()
         if activate:
             self.activateWindow()
@@ -413,7 +421,11 @@ class CommandCenter(QMainWindow):
         self.setMinimumSize(minimum)
         height = 390 if showing_transient else 184 if compact_chat else 316 if chat_selected else 378
         size = (self._preferred_size or QSize(424, height)).expandedTo(minimum)
-        if target is None:
+        storage = self.is_selected(self.storage)
+        if storage:
+            saved = self.settings.value("storage/size")
+            size = saved if isinstance(saved, QSize) and saved.isValid() else QSize(660, 728)
+        if target is None or storage:
             size = size.boundedTo(area.size())
             placement = QRect(area.center() - QPoint(size.width() // 2, size.height() // 2), size)
         else:
@@ -436,6 +448,9 @@ class CommandCenter(QMainWindow):
         return needed
 
     def _remember_size(self) -> None:
+        if self.is_selected(self.storage):
+            self.settings.setValue("storage/size", self.size())
+            return
         self._preferred_size = self.size()
         self.settings.setValue("command_center_size", self._preferred_size)
         self.reposition()
@@ -510,6 +525,7 @@ class CommandCenter(QMainWindow):
             assert isinstance(layout, QVBoxLayout)
             layout.addWidget(self.screen_panel, 1)
         self.pages.hide()
+        self._apply_floating()
         self.show_status("")
         self.screen_panel.show()
         self.screen_panel.begin(mode, question=question)
@@ -534,6 +550,7 @@ class CommandCenter(QMainWindow):
             assert isinstance(layout, QVBoxLayout)
             layout.addWidget(panel, 1)
         self.pages.hide()
+        self._apply_floating()
         self.show_status("")
         panel.show()
         panel.begin(mode)
@@ -550,6 +567,7 @@ class CommandCenter(QMainWindow):
             self.maintenance.clear()
             self.maintenance.hide()
             self.pages.show()
+            self._apply_floating()
             self.reposition()
 
     def dismiss_screen(self) -> None:
@@ -557,6 +575,7 @@ class CommandCenter(QMainWindow):
             self.screen_panel.clear()
             self.screen_panel.hide()
             self.pages.show()
+            self._apply_floating()
             self.reposition()
 
     def _ensure_clipboard_history(self) -> ClipboardHistoryPanel:
@@ -580,6 +599,7 @@ class CommandCenter(QMainWindow):
         if panel.isHidden():
             self.select(self.chat)
             self.pages.hide()
+            self._apply_floating()
             panel.show()
         self.show_status("")
         self.present()
@@ -591,6 +611,7 @@ class CommandCenter(QMainWindow):
             panel.dismiss()
             panel.hide()
             self.pages.show()
+            self._apply_floating()
             self.reposition()
 
     def _use_history_image(self, image: ClipboardImage) -> None:
@@ -636,6 +657,16 @@ class CommandCenter(QMainWindow):
         self.theme.setCurrentText(chosen if chosen in ("System", "Light", "Dark") else "System")
         self.theme.currentTextChanged.connect(self._save_theme)
         form.addRow("Color theme", self.theme)
+        for key, title, default in (
+            ("assistant_on_top", "Keep Assistant on top", True),
+            ("tools_on_top", "Keep other tools on top", False),
+            ("dismiss_outside", "Dismiss Assistant on outside click", False),
+        ):
+            option = QCheckBox(title)
+            option.setObjectName(key)
+            option.setChecked(self.settings.value(key, default, type=bool) is True)
+            option.toggled.connect(lambda checked, name=key: self._save_floating(name, checked))
+            form.addRow(option)
         platform = QGuiApplication.platformName()
         if platform in {"cocoa", "windows"}:
             shortcut = self.panel_shortcut = QComboBox()
@@ -878,6 +909,8 @@ class CommandCenter(QMainWindow):
 
     @property
     def busy(self) -> bool:
+        if self.storage.busy:
+            return True
         if self.maintenance is not None and self.maintenance.busy:
             return True
         if self.screen_panel is not None and self.screen_panel.busy:
@@ -890,6 +923,7 @@ class CommandCenter(QMainWindow):
         ))
 
     def cancel_jobs(self) -> None:
+        self.storage.cancel()
         self.dismiss_maintenance()
         self.dismiss_screen()
         self.dismiss_clipboard_history()
@@ -927,6 +961,9 @@ class CommandCenter(QMainWindow):
             self._ensure_clipboard_history().resume()
         elif tool.startswith("clipboard-search:"):
             self.show_clipboard_history(tool.removeprefix("clipboard-search:"))
+        elif tool == "maintenance-storage" or tool.startswith("maintenance-storage:"):
+            self.storage.request(tool.partition(":")[2] or "all")
+            self.select(self.storage)
         elif tool == "maintenance-desktop":
             self.desktop_organize_requested.emit()
         elif tool.startswith("maintenance-"):
@@ -1059,6 +1096,7 @@ class CommandCenter(QMainWindow):
         super().changeEvent(event)
         if event.type() == QEvent.Type.ActivationChange and self.isVisible() and not self.isActiveWindow():
             self._cancel_held_voice()
+            self._apply_floating()
         if getattr(self, "_theme_ready", False):
             if event.type() == QEvent.Type.ApplicationPaletteChange and self.theme.currentText() == "System":
                 self._apply_theme()
@@ -1074,6 +1112,7 @@ class CommandCenter(QMainWindow):
         colors = PanelColors.for_theme(self._dark, self._display_options.high_contrast)
         self.surface.colors = colors
         colors.apply(self)
+        self.storage.set_colors(colors)
         self._apply_material()
         self._theme_ready = True
 
@@ -1120,8 +1159,25 @@ class CommandCenter(QMainWindow):
             self._apply_theme()
             self.reposition()
 
+    def _save_floating(self, key: str, checked: bool) -> None:
+        self.settings.setValue(key, checked)
+        self._apply_floating()
+
+    def _apply_floating(self) -> None:
+        if not self.isVisible():
+            return
+        assistant = self.is_selected(self.chat) and not self.pages.isHidden()
+        key = "assistant_on_top" if assistant else "tools_on_top"
+        pinned = self.settings.value(key, assistant, type=bool) is True
+        dismiss = assistant and self.settings.value("dismiss_outside", False, type=bool) is True
+        self.floating.apply(pinned, dismiss)
+        sync = getattr(self._backdrop, "sync_level", None)
+        if sync is not None:
+            sync()
+
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
+        self._apply_floating()
         if self._stop_display_observer is not None:
             self._stop_display_observer()
         self._stop_display_observer = watch_display_options(self._refresh_display_options)
@@ -1134,6 +1190,7 @@ class CommandCenter(QMainWindow):
             self.voice_cancel_requested.emit()
 
     def hideEvent(self, event: QHideEvent) -> None:
+        self.floating.stop()
         self.dismiss_clipboard_history()
         self.dismiss_screen()
         self.dismiss_maintenance()

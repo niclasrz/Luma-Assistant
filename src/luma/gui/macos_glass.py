@@ -85,6 +85,9 @@ class MacGlass:
     def _resize(self, _notification) -> None:
         self._backdrop.setFrame_display_(self._window.frame(), True)
 
+    def sync_level(self) -> None:
+        self._backdrop.setLevel_(self._window.level())
+
     def set_dark(self, dark: bool) -> None:
         name = self._appkit.NSAppearanceNameDarkAqua if dark else self._appkit.NSAppearanceNameAqua
         appearance = self._appkit.NSAppearance.appearanceNamed_(name)

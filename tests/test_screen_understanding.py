@@ -97,7 +97,7 @@ def test_picker_denial_cancel_and_late_frame_do_not_trigger_ocr(app, monkeypatch
         with pytest.raises(ValueError):
             frame.getpixel((0, 0))
         engine.assert_not_called()
-        assert center.navigation.count() == 4
+        assert center.navigation.count() == 5
     finally:
         center.close()
 

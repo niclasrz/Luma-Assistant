@@ -534,7 +534,15 @@ def _command_registry(
     def maintenance(item: ActionRequest) -> ActionResult:
         if on_tool_opened is None:
             return ActionResult("Open Luma’s desktop panel to review maintenance.", False, "ui_unavailable", log=False)
+        if item.command.target in ("storage:ask", "storage:fragen"):
+            from luma.storage.requests import storage_question
+
+            return _ask(storage_question(item.input_text, item.command.target == "storage:fragen"), on_tool_opened)
         on_tool_opened(f"maintenance-{item.command.target}")
+        if (item.command.target or "").startswith("storage"):
+            if item.command.target == "storage:models":
+                return ActionResult("Opened local models. File dates alone cannot verify whether a model is unused.", True, log=False)
+            return ActionResult("Opened Storage for local review. Nothing has been moved.", True, log=False)
         if item.command.target == "desktop":
             return ActionResult("Looking at your Desktop. Nothing moves until you approve.", True, log=False)
         return ActionResult("Opened a maintenance review in Luma.", True, log=False)

@@ -311,6 +311,29 @@ def v2_checks(window, center) -> dict[str, bool | None]:
         save(models.grab(), "custom-model")
         result["custom_model_local_inference_and_profile_removal"] = None
     models.close()
+
+    from luma.gui import storage_panel
+    from luma.storage.scan import Inventory
+
+    root = (data_directory() / "Storage fixture").resolve()
+    downloads = root / "Downloads"
+    downloads.mkdir(parents=True)
+    (downloads / "Example.txt").write_text("Disposable local file")
+    panel = center.storage
+    panel.drive.setItemData(0, str(root))
+    with patch.object(storage_panel, "volumes", return_value=[root]), patch.object(
+        storage_panel, "Inventory", side_effect=lambda path: Inventory(path, root),
+    ):
+        send("Why is my storage full?")
+        result["storage_typed_scan"] = (
+            center.is_selected(panel) and wait(lambda: not panel.busy, 20)
+            and panel.scan is not None and panel.scan.summary.count == 1
+            and panel.tree.topLevelItemCount() == 1
+        )
+        if result["storage_typed_scan"]:
+            panel.drive.setItemText(0, "Storage fixture")
+            save(center.grab(), "storage")
+        panel.cancel()
     return result
 
 

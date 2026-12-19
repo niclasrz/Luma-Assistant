@@ -35,7 +35,7 @@ def _wait(condition: Callable[[], bool], timeout: float) -> bool:
     return condition()
 
 
-def _acoustic(window: "LumaWindow", language: str, expected: int, *, wake: bool = False) -> str:
+def _acoustic(window: "LumaWindow", language: str, expected: int, *, wake: bool = False, storage: bool = False) -> str:
     import sounddevice
 
     if MacOSMicrophonePermission().status() is not PermissionStatus.GRANTED:
@@ -49,6 +49,8 @@ def _acoustic(window: "LumaWindow", language: str, expected: int, *, wake: bool 
         "de": ("Anna", "Was ist acht mal sieben?"),
     }
     voice, phrase = phrases[language]
+    if storage:
+        phrase = "Find old installers." if language == "en" else "Finde alte Installationsdateien."
     if wake:
         phrase = "Luma. Luma. What is nine plus eight?"
     settings = window.window_settings.settings
@@ -64,6 +66,13 @@ def _acoustic(window: "LumaWindow", language: str, expected: int, *, wake: bool 
 
     def answer(text: str) -> None:
         state["seen"] = True
+        if storage:
+            center = window._command_center
+            state["result"] = bool(
+                center and center.is_selected(center.storage) and center.storage.filter.currentData() == "installers"
+                and "Opened Storage" in text
+            )
+            return
         state["result"] = bool(re.search(rf"(?<!\d){expected}(?!\d)\s*\.?$", text))
 
     def failed(_text: str) -> None:
@@ -99,7 +108,7 @@ def _acoustic(window: "LumaWindow", language: str, expected: int, *, wake: bool 
         if state["result"]:
             return "verified"
         if state["seen"]:
-            return "failed: recognized command did not produce the expected calculator result"
+            return "failed: recognized command did not produce the expected result"
         return "failed: audio or recognition did not produce a command"
     finally:
         if playback is not None and playback.poll() is None:
@@ -253,6 +262,17 @@ def exercise(window: "LumaWindow", data: Path, existing_models: Path) -> dict[st
     models.symlink_to(existing_models, target_is_directory=True)
     os.environ["HF_HUB_OFFLINE"] = "1"
     results = {}
+    if os.environ.get("LUMA_SMOKE_HARDWARE_AUDIO") == "storage":
+        center = window._command_center
+        if center is None:
+            return {"storage": "blocked: Assistant panel unavailable"}
+        # Acoustic acceptance tests routing, without scanning the user's disk.
+        center.storage.started = True
+        for language in ("en", "de"):
+            center.select(center.chat)
+            center.storage.request("all")
+            results[language] = _acoustic(window, language, 0, storage=True)
+        return results
     checks = [
         ("global_shortcut", _global_shortcut),
         ("screen_capture_and_ocr", _fixture_capture),

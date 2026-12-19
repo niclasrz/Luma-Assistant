@@ -28,7 +28,7 @@ def macos_version(value: str) -> tuple[int, ...]:
 def verify(distribution=True):
     info = plistlib.loads((APP / "Contents/Info.plist").read_bytes())
     expected = {"CFBundleIdentifier": "com.niclasrz.lumaassistant",
-                "CFBundleShortVersionString": "0.1.3", "CFBundleVersion": "5"}
+                "CFBundleShortVersionString": "0.1.3", "CFBundleVersion": "6"}
     for key, value in expected.items():
         if info.get(key) != value:
             raise RuntimeError(f"Incorrect bundle metadata: {key}")

@@ -90,7 +90,7 @@ def test_command_center_contains_integrated_converter(app):
     center = CommandCenter()
     try:
         assert [center.navigation.itemText(index) for index in range(center.navigation.count())] == [
-            "Assistant", "Converter", "Calendar", "Settings",
+            "Assistant", "Converter", "Calendar", "Storage", "Settings",
         ]
         center.show_converter()
         assert center.is_selected(center.converter)

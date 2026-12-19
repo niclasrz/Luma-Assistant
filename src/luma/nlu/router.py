@@ -14,6 +14,7 @@ from luma.diagnostics import parse as diagnostic_request
 from luma.maintenance import mode_for
 from luma.markets import request as market_request
 from luma.nlu import everyday
+from luma.storage.requests import storage_request
 from luma.weather import locate as weather_context
 from luma.weather import request as weather_request
 from luma.window_management import parse as window_request
@@ -78,6 +79,8 @@ def route_command(text: str) -> Command:
         return Command(Intent.ANSWER_EVENT, answer.choice)
     if (maintenance := mode_for(tool_request)) is not None:
         return Command(Intent.MAINTENANCE, maintenance)
+    if (storage := storage_request(tool_request)) is not None:
+        return Command(Intent.MAINTENANCE, storage)
     if tool_request in {
         "convert the image i just copied to heic", "convert clipboard image to heic",
         "wandle das kopierte bild in heic um",

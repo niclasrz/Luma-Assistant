@@ -441,7 +441,7 @@ def desktop_smoke(output: str) -> None:
         window._show_command_center()
         reopened = center.isVisible() and center.material_backend == material_backend
         selection_surface = (
-            center.pages.isVisible() and center.navigation.count() == 4 and center.material_backend == material_backend
+            center.pages.isVisible() and center.navigation.count() == 5 and center.material_backend == material_backend
             and all(action.text() != "Selected Text…" for action in window.context_menu.menu.actions())
         )
         if sys.platform == "win32":
@@ -489,7 +489,7 @@ def desktop_smoke(output: str) -> None:
         history = center.clipboard_history
         clipboard_surface = (
             history is not None and history.isVisible() and not history.enabled and history.paused
-            and history.store is None and center.navigation.count() == 4 and center.material_backend == material_backend
+            and history.store is None and center.navigation.count() == 5 and center.material_backend == material_backend
         )
         center.dismiss_clipboard_history()
         fixture = text_item("Synthetic clipboard fixture")
@@ -579,7 +579,7 @@ def desktop_smoke(output: str) -> None:
             raise RuntimeError("The screen OCR command did not open the compact panel.")
         screen_surface = (
             screen_panel.isVisible() and screen_panel._image is None and not screen_panel.busy
-            and center.navigation.count() == 4 and center.material_backend == material_backend
+            and center.navigation.count() == 5 and center.material_backend == material_backend
         )
         frame = Image.new("RGB", (1550, 450), "white")
         draw = ImageDraw.Draw(frame)
@@ -629,7 +629,7 @@ def desktop_smoke(output: str) -> None:
         center.chat.question.setText("Focus synthetic unsupported application.")
         center.chat.send_button.click()
         wait_for_jobs()
-        window_command = "Name a supported application" in center.voice_status.text() and center.navigation.count() == 4
+        window_command = "Name a supported application" in center.voice_status.text() and center.navigation.count() == 5
         center.chat.question.setText("How much free storage do I have?")
         center.chat.send_button.click()
         wait_for_jobs()
@@ -645,7 +645,7 @@ def desktop_smoke(output: str) -> None:
         center.chat.send_button.click()
         app.processEvents()
         panel = center.maintenance
-        maintenance = panel is not None and panel.isVisible() and center.navigation.count() == 4
+        maintenance = panel is not None and panel.isVisible() and center.navigation.count() == 5
         if panel is not None and maintenance:
             scope = Scope.grant(synthetic_downloads, home=synthetic_home)
             panel._show_snapshot(inspect(scope, "downloads", lambda: False))
@@ -732,7 +732,7 @@ def desktop_smoke(output: str) -> None:
             released = window._notch is None
             center._save_overlay_option(PILL_ENABLED, True)
             notch_checks = {
-                "status_overlay_optional": initially_shown and released and center.navigation.count() == 4,
+                "status_overlay_optional": initially_shown and released and center.navigation.count() == 5,
             }
             if app.platformName() == "windows":
                 import asyncio
