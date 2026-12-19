@@ -527,10 +527,8 @@ def test_recovery_review_limits_approval_and_keeps_undo(home, app):
 
     QTimer.singleShot(35, approve)
     panel.apply.click()
-    deadline = time.monotonic() + 6
-    while panel.busy and time.monotonic() < deadline:
-        QTest.qWait(10)
-    assert not panel.busy and second.exists() and not first.exists()
+    wait_panel(panel)
+    assert second.exists() and not first.exists()
     report = h.load(h.batches()[0][0])
     assert len(report.records) == 1 and report.records[0].state == h.STAGED
     assert Path(report.records[0].item.destination).read_bytes() == b"one"
